@@ -46,13 +46,13 @@ def test_window_colours_match_the_stylesheet(name, selector):
 
 
 @pytest.mark.parametrize("stored, os_dark, expected", [
-    ("cream", True, "#FDFCFC"),
-    ("dark", False, "#0C0A09"),
-    ("auto", False, "#FDFCFC"),
-    ("auto", True, "#0C0A09"),
-    ("auto", None, "#FDFCFC"),
-    (None, None, "#FDFCFC"),
-    ("purple", True, "#FDFCFC"),
+    ("cream", True, "#FAF8F4"),
+    ("dark", False, "#121110"),
+    ("auto", False, "#FAF8F4"),
+    ("auto", True, "#121110"),
+    ("auto", None, "#FAF8F4"),
+    (None, None, "#FAF8F4"),
+    ("purple", True, "#FAF8F4"),
 ])
 def test_window_background_follows_the_theme(stored, os_dark, expected):
     assert theme.window_background(stored, os_dark) == expected
@@ -104,7 +104,7 @@ def test_system_theme_has_a_light_branch():
     # The light values apply to every body, System included, so a light OS
     # never falls through to night colours.
     light = _css_block(":root,\nbody {")
-    assert re.search(r"--bg:\s*#FDFCFC", light)
+    assert re.search(r"--bg:\s*#FAF8F4", light)
     # System's night values only apply inside the dark-OS media query.
     media = CSS.index("@media (prefers-color-scheme: dark)")
     assert CSS.index('body[data-theme="auto"]') > media

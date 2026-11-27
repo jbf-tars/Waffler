@@ -112,7 +112,8 @@ def test_the_sheet_is_a_dialog_with_one_line_one_button_and_one_quiet_action():
 def test_it_is_dark_whatever_the_theme():
     css = code_only(read("meetings.css"))
     rule = css[css.index(".gr {"):css.index("}", css.index(".gr {"))]
-    assert "--gr-bg: #12100E" in rule and "background: var(--gr-bg)" in rule and "position: fixed" in rule
+    assert "--gr-bg: #121110" in rule   # the new look's night background
+    assert "background: var(--gr-bg)" in rule and "position: fixed" in rule
     assert "body[data-theme" not in css[css.index(".gr {"):], "no lighter version for the light theme"
 
 

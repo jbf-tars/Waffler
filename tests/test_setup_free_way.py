@@ -539,10 +539,10 @@ def test_the_cards_follow_the_theme_and_keep_readable_colours():
     block = css[css.index("/* ── The two ways"):css.index("/* ── Type")]
     assert "#" not in re.sub(r"/\*.*?\*/", "", block, flags=re.S).replace("#0C0A09", ""), \
         "colours come from the theme's tokens, so both themes are covered"
-    for token in ("var(--text)", "var(--text-2)", "var(--honey)", "var(--surface-2)"):
+    for token in ("var(--text)", "var(--text-2)", "var(--surface-2)"):
         assert token in block, token
-    # The card itself is the shared .panel (var(--card)).
-    assert "background: var(--card);" in read("components.css")[read("components.css").index("\n.panel {"):][:120]
+    # The new look: the cards are edged by a hairline, not filled (rule 2).
+    assert "box-shadow: inset 0 0 0 1px var(--line);" in block
     assert "var(--faint)" not in block, "--faint is not for text anyone has to read"
 
 

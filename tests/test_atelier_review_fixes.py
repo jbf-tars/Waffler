@@ -115,42 +115,27 @@ def test_the_changelog_no_longer_claims_what_was_said_always_differed():
 
 # ── Setup: every step on squared paper ───────────────────────────────────────
 
-def test_every_setup_picture_is_on_squared_paper_you_can_see():
+def test_every_setup_picture_is_on_a_plain_quiet_panel():
+    # The new look (Waffler new look/the-look.md, rule 6): no textures. The
+    # squared paper behind setup's pictures is gone; a plain quiet fill stays.
     css = read("setup.css")
     art = rule(css, ".ob-art")
-    assert "var(--stage-grid)" in art and "background-color: var(--stage);" in art
+    assert "background: var(--surface);" in art and "gradient" not in art
     assert ".webp" not in css, "no photographs behind setup"
-    tokens = read("tokens.css")
-    m = re.search(r"--stage-grid:\s+rgba\(122, 87, 23, ([0-9.]+)\);", tokens)
-    # --stage-line (0.065) could not be seen at 1x or 2x on the cream stage.
-    assert m and float(m.group(1)) >= 0.1
-    assert tokens.count("--stage-grid:") == 3, "light, dark, and dark for System"
-
-
-def test_setup_labels_are_sentence_case_not_mono_capitals():
-    css = read("setup.css")
-    for sel in (".ob-pl", ".ob .eyebrow"):
-        r = rule(css, sel)
-        assert "text-transform: none;" in r and "var(--f-ui)" in r, sel
-    for sel in (".ob-chip", ".ob-footnote", ".ob-holdcap", ".ob-ghostcap", ".ob-flab, .ob-flab2"):
-        assert "var(--f-mono)" not in rule(css, sel), sel
-
-
-def test_the_microphone_select_is_drawn_like_the_other_fields():
     sel = rule(read("setup.css"), ".ob-micselect")
     assert "appearance: none;" in sel and "var(--ring-ctl)" in sel
 
 
 # ── The Journal margin ───────────────────────────────────────────────────────
 
-def test_the_margin_is_never_taller_than_the_window():
+def test_the_margin_keeps_only_its_notices():
+    # The new look (rule 1): no figures, no week's bars, no streak on Home.
+    # The margin's notices stay, above the entries, only when there is one.
     css = read("style.css")
     rail = rule(css, ".j-rail")
-    assert "position: sticky;" in rail
-    assert "max-height: calc(100vh - var(--bar-h));" in rail and "overflow-y: auto;" in rail
-    narrow = css[css.index("@media (max-width: 900px) {"):]
-    narrow = narrow[:narrow.index("\n}\n")]
-    assert "max-height: none;" in narrow
+    assert "order: -1;" in rail
+    assert ".j-rail .j-today, .j-rail .j-week, .j-rail .j-streak { display: none !important; }" in css
+    assert ".j-rail:not(:has(.j-notices > *)) { display: none; }" in css
 
 
 def test_a_margin_notice_uses_the_full_width_under_its_icon():

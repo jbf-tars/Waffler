@@ -287,13 +287,13 @@ def test_dictated_text_finds_its_own_direction():
 
 # ── Small windows ────────────────────────────────────────────────────────────
 
-def test_the_stats_row_is_short_in_a_small_window():
+def test_home_has_no_stats_row_at_any_width():
+    # The new look (rule 1): no figures or week's bars on Home, wide or narrow.
     css = read("style.css")
-    block = css[css.index("/* Narrower windows: the margin becomes a row above the entries. */"):]
-    block = block[:block.index("/* ── First run")]
-    assert ".j-weekline:not([hidden]) { display: none; }" in block
-    assert re.search(r"\.j-rail \{ align-items: center; padding: 12px 24px; \}", block)
-    assert re.search(r"\.j-spark \{ height: 30px; \}", block)
+    assert ".j-rail .j-today, .j-rail .j-week, .j-rail .j-streak { display: none !important; }" in css
+    narrow = css[css.index("@media (max-width: 900px) {"):]
+    narrow = narrow[:narrow.index("\n}\n")]
+    assert ".j-spark" not in narrow and ".j-week" not in narrow
 
 
 def test_the_settings_menu_ends_with_its_last_section_and_no_colophon():

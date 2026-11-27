@@ -253,8 +253,10 @@ def test_the_key_card_drawn_for_real_from_no_key_to_refused_to_working():
 def test_the_two_ways_are_a_stack_with_the_chosen_one_marked():
     css = read("meetings.css")
     assert ".hir { display: grid; grid-template-columns: minmax(0, 1fr);" in css, "one column: a third way is one more card"
-    on = re.search(r"\.hir-card\.is-on \{([^}]*)\}", css).group(1)
-    assert "background: var(--card)" in on and "inset 0 0 0 2px var(--text)" in on
+    # The new look (rule 2): the two ways are rows between hairlines, not
+    # cards; the radio says which one is chosen.
+    card = re.search(r"\.hir-card \{([^}]*)\}", css).group(1)
+    assert "border-bottom: 1px solid var(--line)" in card and "box-shadow" not in card
     hir = read("howitruns.js")
     assert "$('hirLocal').classList.toggle('is-on', local); $('hirCloud').classList.toggle('is-on', !local);" in hir
     assert "const v = L.speechRowView(s);" in hir
