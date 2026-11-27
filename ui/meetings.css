@@ -104,7 +104,14 @@ body:not([data-page="home"]) .j-rec { display: none; }
 .j-ask-answer[hidden] { display: none; }
 .j-ask-close { position: absolute; top: 8px; right: 8px; }
 body:not([data-page="home"]) .j-ask { display: none; }
-.journal { padding-bottom: 96px; }
+/* Behind the floating Ask bar and Record a meeting: the page's own colour,
+   clear to solid over 110 px, so rows scrolling under them fade out instead
+   of showing through around them. It never takes a click. The list ends
+   far enough up that its last row clears the bar. */
+.journal::after { content: ""; position: fixed; left: 0; right: 12px; bottom: 0; z-index: 4; height: 110px;
+  background: linear-gradient(to bottom, transparent, var(--bg)); pointer-events: none; }
+body:not([data-page="home"]) .journal::after { display: none; }
+.journal { padding-bottom: 120px; }
 @media (max-width: 860px) { .j-ask { right: calc(20px + 200px + 12px); left: 20px; } }
 @media (max-width: 620px) { .j-rec { min-width: 46px; padding: 0 18px; } .j-rec-label { display: none; } .j-ask { right: calc(20px + 46px + 12px); } }
 

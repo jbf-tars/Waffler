@@ -966,7 +966,7 @@ mark.hl {
 .settings-panel .select {
   flex: none;
   width: auto;
-  min-width: 200px;
+  min-width: 140px;
   max-width: 42%;
   height: 32px;
   font: 400 13px/1 var(--f-ui);
