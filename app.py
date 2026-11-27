@@ -10951,7 +10951,7 @@ def main():
             _theme, os_prefers_dark() if _theme == "auto" else None)
     except Exception as _e:
         _log_to_file(f"[theme] window background fell back to cream: {_e}")
-        _window_bg = "#FDFCFC"
+        _window_bg = "#FAF8F4"
 
     # Started at sign-in (src/login_item.py passes --hidden): wait in the
     # tray or menu bar with the hotkey ready instead of opening the window

@@ -20,10 +20,10 @@ THEMES = ("cream", "dark", "auto")
 DEFAULT_THEME = "cream"
 
 # Must equal --bg for each theme in ui/tokens.css (a test checks this).
-# 3.15: the website's eggshell and warm night.
+# The new look (27 November 2026): warm paper and a soft near-black.
 BACKGROUNDS = {
-    "cream": "#FDFCFC",
-    "dark": "#0C0A09",
+    "cream": "#FAF8F4",
+    "dark": "#121110",
 }
 
 

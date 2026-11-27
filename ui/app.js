@@ -2693,7 +2693,7 @@ const _TOAST_BADGES = {
 function showToast(msg, type, ms) {
   clearTimeout(toastTimer);
   const badge = _TOAST_BADGES[type] || '';
-  $toast.innerHTML = `<span class="toast-mark${badge ? ' has-badge' : ''}" aria-hidden="true">${WI.waffle({ levels: 'empty', size: 22 })}${badge}</span>`
+  $toast.innerHTML = `<span class="toast-mark${badge ? ' has-badge' : ''}" aria-hidden="true">${WI.mark(22)}${badge}</span>`
     + `<span class="toast-text">${escHtml(msg)}</span>`;
   // Over the setup wizard a message goes to the top centre: at the bottom it
   // sat on the wizard's Next and Finish Setup buttons, so the first click
