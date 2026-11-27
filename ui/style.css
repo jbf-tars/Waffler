@@ -27,6 +27,10 @@ html, body {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  /* clip, not just hidden: a hidden box can still be scrolled by code (a
+     scrollIntoView in the Journal), which would slide the top bar up and let
+     the list show where the bar's bottom edge should be. */
+  overflow: clip;
 }
 .app > .topbar { flex-shrink: 0; }
 
@@ -34,6 +38,13 @@ html, body {
 .journal {
   flex: 1 1 auto;
   min-height: 0;
+  /* Its own stacking context, under the top bar. Home's floating controls
+     (Ask, Record a meeting, the fade behind them) are fixed elements inside
+     this scroller at z-index 4 and 5, the top bar's own 5; without this they
+     and the rows composited with them could be painted over the bar's
+     bottom edge while the list scrolls (seen in WebView2). Isolated, nothing
+     in the Journal can rise above the bar, whatever its z-index. */
+  isolation: isolate;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--ring-strong) transparent;
