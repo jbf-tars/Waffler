@@ -29,7 +29,11 @@ LicenseFile=..\..\LICENSE
 PrivilegesRequired=lowest
 OutputDir=dist-installer
 OutputBaseFilename=Waffler-Setup-{#MyAppVersion}
-SetupIconFile=
+; Waffler's icon on the installer, and on its entry in Add/Remove Programs
+; (the uninstall key's DisplayIcon; without it Windows shows the uninstaller's
+; Inno Setup icon). tests/test_windows_installer_icon.py.
+SetupIconFile=..\..\icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
