@@ -34,9 +34,18 @@ OutputBaseFilename=Waffler-Setup-{#MyAppVersion}
 ; Inno Setup icon). tests/test_windows_installer_icon.py.
 SetupIconFile=..\..\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
+; The wizard in the app's dark look (Inno Setup 6.6 or later; CI's runner has
+; 6.7.1): the windows11 style forced dark, no bevel lines, the app's dark
+; brown background (#12100E, the dark --bg in ui/meetings.css), and Waffler's
+; own pictures instead of Inno's box and disc, at every DPI.
+; scripts/installer_images.py makes them from icon_master_1024.png.
+WizardStyle=modern dark windows11 hidebevels
+WizardBackColor=#12100E
+WizardImageBackColor=#12100E
+WizardImageFile=wizard\large-164x314.png,wizard\large-192x386.png,wizard\large-246x459.png,wizard\large-273x556.png,wizard\large-328x604.png,wizard\large-355x700.png,wizard\large-410x797.png
+WizardSmallImageFile=wizard\small-55x55.png,wizard\small-64x68.png,wizard\small-83x80.png,wizard\small-92x97.png,wizard\small-110x106.png,wizard\small-119x123.png,wizard\small-138x140.png
 Compression=lzma
 SolidCompression=yes
-WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
 ; v3.14.73 — when updating over a running Waffler, force-close every running
 ; instance (main + overlay subprocess) via Restart Manager before copying
