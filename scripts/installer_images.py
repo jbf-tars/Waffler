@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Waffler's pictures for the Windows installer's wizard
 (installer/windows/wizard): the app icon in the corner of each page, and the
-app's dark background with the mark on it beside the last page, at every size
+app's dark brown background with the waffle on it beside the last page, at every size
 Inno Setup picks from for the screen's DPI (WizardSmallImageFile and
 WizardImageFile in installer/windows/Waffler.iss).
 
@@ -17,7 +17,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "installer" / "windows" / "wizard"
-BG = (0x12, 0x11, 0x10)                 # the app's dark background
+BG = (0x12, 0x10, 0x0E)                 # the app's dark brown (ui/meetings.css, dark --bg)
 # Inno Setup's sizes for 100, 125, 150, 175, 200, 225 and 250% DPI.
 LARGE = [(164, 314), (192, 386), (246, 459), (273, 556), (328, 604), (355, 700), (410, 797)]
 SMALL = [(55, 55), (64, 68), (83, 80), (92, 97), (110, 106), (119, 123), (138, 140)]
