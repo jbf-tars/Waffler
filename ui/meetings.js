@@ -53,7 +53,7 @@
   const TOKENS = [
     // colours, shadows (the light and night themes)
     '--bg', '--surface', '--surface-2', '--card', '--line', '--ring', '--ring-strong', '--ring-ctl', '--tog-on-ring',
-    '--dots', '--chevron', '--text', '--text-2', '--muted', '--faint', '--honey', '--honey-light', '--honey-deep', '--honey-tint',
+    '--dots', '--text', '--text-2', '--muted', '--faint', '--honey', '--honey-light', '--honey-deep', '--honey-tint',
     '--honey-wash', '--accent-ink', '--focus', '--tape', '--ok', '--ok-tint', '--danger', '--danger-tint', '--rec',
     '--rec-grid', '--waffle', '--waffle-grid',
     '--on-ink-ok', '--on-ink-err', '--btn-pri-bg', '--btn-pri-fg', '--btn-pri-hover', '--btn-sec-bg', '--btn-sec-hover',
@@ -152,11 +152,7 @@
       .filter((l) => l && !/^#{1,4}\s/.test(l))
       .map((l) => l.replace(/^[-*•]\s+/, '').replace(/\*\*/g, '').replace(/^\[[ xX]\]\s*/, ''))
       .filter((l) => l && !/^(none\.?|no (clear |specific )?(actions?|action items?|next steps?|follow[- ]?ups?)\b.{0,30})$/i.test(l));
-    // Each point ends as a sentence, so two never run together on one line
-    // ("Beta ships Monday. The pricing page stays"): a full stop is added
-    // only where a point has no ending of its own.
-    return lines.map((l, i) => (i < lines.length - 1 && !/[.?!…:;]$/.test(l) ? l + '.' : l))
-      .join(' ').replace(/\s+/g, ' ').trim();
+    return lines.join(' ').replace(/\s+/g, ' ').trim();
   }
   window._meetingGist = gist;
 

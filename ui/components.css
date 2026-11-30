@@ -6,7 +6,7 @@
  * class (or a class and a modifier) so a screen never restyles it.
  *
  * Motion: hover changes colour only. The only thing that moves on its own is
- * the red live dot, and only while Waffler is recording.
+ * the red waffle record mark, and only while Waffler is recording.
  */
 
 /* ── Icons ─────────────────────────────────────────────────────────────── */
@@ -25,13 +25,12 @@
 .ic-sm { width: 13px; height: 13px; }
 .ic-lg { width: 20px; height: 20px; }
 .icon-sprite { position: absolute; overflow: hidden; pointer-events: none; }
-.waffle, .mark { display: block; flex: none; }
-.mark { border-radius: 50%; -webkit-user-drag: none; user-select: none; }
+.waffle { display: block; flex: none; }
 
 /* ── Buttons ───────────────────────────────────────────────────────────────
    .btn plus one kind and one size:
-     .btn-pri     honey: the one main action on a screen
-     .btn-sec     a hairline button: everything else
+     .btn-pri     ink: the one main action on a screen
+     .btn-sec     white: everything else
      .btn-quiet   an underlined link, for "Later", "Show transcript"
      .btn-danger  red text on a white button; always asks first
    Sizes: .btn-sm 32 px, .btn-md 36 px (default), .btn-lg 44 px.            */
@@ -55,6 +54,7 @@
               box-shadow var(--dur-fast) var(--ease), text-decoration-color var(--dur-fast) var(--ease);
 }
 .btn .ic { width: 15px; height: 15px; }
+.btn:active:not(:disabled) { transform: scale(0.98); }
 .btn-sm { height: 32px; padding: 0 13px; font-size: 13px; border-radius: 7px; }
 .btn-md { height: 36px; padding: 0 15px; }
 .btn-lg { height: 44px; padding: 0 20px; font-size: 15px; border-radius: 10px; }
@@ -81,8 +81,8 @@
 
 .btn:disabled,
 .btn[aria-disabled="true"] {
-  background: var(--surface);
-  color: var(--faint);
+  background: var(--surface-2);
+  color: var(--muted);
   box-shadow: none;
   cursor: default;
 }
@@ -137,33 +137,26 @@
 .input::placeholder { color: var(--muted); opacity: 1; }
 .input:focus,
 .select:focus,
-.input.is-focus { box-shadow: inset 0 0 0 1.5px var(--focus); }
+.input.is-focus { box-shadow: inset 0 0 0 1.5px var(--focus), 0 0 0 3px rgba(122, 87, 23, 0.12); }
 .input[aria-invalid="true"],
-.input.is-bad { box-shadow: inset 0 0 0 1.5px var(--danger); }
-.input-mono { font: var(--t-mono); font-size: 13px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.input.is-bad { box-shadow: inset 0 0 0 1.5px var(--danger), 0 0 0 3px rgba(180, 35, 24, 0.10); }
+.input-mono { font: var(--t-mono); font-size: 13px; letter-spacing: 0; }
 .input-lg { height: 48px; padding: 0 14px; font-size: 15px; }
 .select {
   width: auto;
-  min-width: 0;
-  max-width: 100%;
+  min-width: 190px;
   height: 34px;
-  padding: 0 30px 0 12px;
+  padding: 0 32px 0 12px;
   font: var(--t-desc);
   cursor: pointer;
   appearance: none;
   -webkit-appearance: none;
-  /* It hugs its text; where field-sizing is not known it is as wide as its
-     longest choice, within its row. The chevron is the icons' own line
-     (tokens.css --chevron), in each theme's muted grey. */
-  field-sizing: content;
-  background-image: var(--chevron);
-  background-position: right 10px center;
-  background-size: 14px 14px;
+  /* The chevron is drawn in the muted text colour of each theme. */
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
+  background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
-  text-overflow: ellipsis;
 }
-.select::-ms-expand { display: none; }
-.select option { background: var(--card); color: var(--text); }
 
 /* ── Toggle ────────────────────────────────────────────────────────────────
    <input type="checkbox" class="tog" role="switch">: a real checkbox, so
@@ -193,13 +186,13 @@
   border-radius: 50%;
   background: #FFFFFF;
   /* The knob's edge, so off reads as a knob in a track, not a blank pill. */
-  box-shadow: 0 0 0 1px var(--ring-ctl);
+  box-shadow: 0 0 0 1px var(--ring-ctl), 0 1px 2px rgba(0, 0, 0, 0.25);
   transition: transform var(--dur-ui) var(--ease);
 }
 .tog:checked,
-.tog[aria-checked="true"] { background: var(--text); box-shadow: inset 0 0 0 1px var(--text); }
+.tog[aria-checked="true"] { background: var(--honey); box-shadow: inset 0 0 0 1px var(--tog-on-ring); }
 .tog:checked::after,
-.tog[aria-checked="true"]::after { box-shadow: none; background: var(--bg); }
+.tog[aria-checked="true"]::after { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); }
 .tog:checked::after,
 .tog[aria-checked="true"]::after { transform: translateX(15px); }
 .tog:disabled { opacity: 0.5; cursor: default; }
@@ -213,18 +206,18 @@
   gap: 2px;
   height: 36px;
   padding: 3px;
-  border-radius: var(--r-input);
+  border-radius: var(--r-pill);
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 0.5px var(--ring);
 }
 .seg > button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 30px;
-  padding: 0 14px;
+  padding: 0 16px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-pill);
   background: transparent;
   color: var(--text-2);
   font: var(--t-body);
@@ -245,40 +238,39 @@
 }
 
 /* ── Cards and rows ────────────────────────────────────────────────────── */
-/* Rows, not cards: these sit on the page, edged by hairlines. Only a thing
-   that floats (a sheet, a menu) is raised, and it has one soft shadow. */
+/* A white card (a Journal entry). */
 .card {
-  background: transparent;
-  border-radius: 0;
-  box-shadow: none;
+  background: var(--card);
+  border-radius: var(--r-card-sm);
+  box-shadow: var(--shadow-bubble);
 }
+/* The site's cream shell with a white panel inside (Settings groups). */
 .group {
-  background: transparent;
-  border-radius: 0;
-  box-shadow: none;
-  padding: 0;
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: inset 0 0 0 0.5px var(--ring);
+  padding: 6px;
 }
 .panel {
-  background: transparent;
-  border-radius: 0;
-  box-shadow: inset 0 1px 0 var(--line), inset 0 -1px 0 var(--line);
+  background: var(--card);
+  border-radius: 15px;
+  box-shadow: 0 0 0 0.5px var(--ring), 0 1px 2px rgba(12, 10, 9, 0.03);
 }
-.waffle { color: var(--text-2); }
 .row {
   position: relative;
   display: flex;
   align-items: center;
   gap: 14px;
-  min-height: 56px;
-  padding: 12px 16px;
+  min-height: 60px;
+  padding: 11px 16px;
 }
-/* One hairline between rows. */
+/* Dotted separators between rows, as on the site. */
 .row + .row::before,
 .dots-h {
   content: "";
   display: block;
-  height: 1px;
-  background: var(--line);
+  height: 2px;
+  background: radial-gradient(circle, var(--dots) 0 1px, transparent 1.2px) 0 0 / 6px 2px repeat-x;
 }
 .row + .row::before { position: absolute; left: 16px; right: 16px; top: 0; }
 .row-main { flex: 1; min-width: 0; }
@@ -293,14 +285,14 @@
   width: 36px;
   height: 36px;
   border-radius: var(--r-tile);
-  background: transparent;
-  color: var(--text-2);
-  box-shadow: none;
+  background: var(--card);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--ring-strong);
 }
 .itile .ic { width: 18px; height: 18px; }
-.itile.is-warn { background: transparent; color: var(--text); box-shadow: none; }
-.itile.is-err  { background: transparent; color: var(--danger); box-shadow: none; }
-.itile.is-ok   { background: transparent; color: var(--ok); box-shadow: none; }
+.itile.is-warn { background: var(--honey-tint); color: var(--text); box-shadow: none; }
+.itile.is-err  { background: var(--danger-tint); color: var(--danger); box-shadow: none; }
+.itile.is-ok   { background: var(--ok-tint); color: var(--ok); box-shadow: none; }
 
 /* ── Type helpers ──────────────────────────────────────────────────────── */
 /* Read by screen readers, not shown: headings and live messages. */
@@ -318,9 +310,9 @@
 /* Headings and dialogs that take focus from the code (tabindex="-1") show
    no ring; they are never reached with Tab. */
 [tabindex="-1"]:focus { outline: none; }
-.eyebrow { font: var(--t-label); letter-spacing: 0; text-transform: none; color: var(--muted); }
-.mono { font-family: var(--f-mono); letter-spacing: 0; font-variant-numeric: tabular-nums; }
-.serif-date { font: var(--t-accent); color: var(--muted); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+.eyebrow { font: var(--t-label); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.mono { font-family: var(--f-mono); letter-spacing: 0; }
+.serif-date { font: var(--t-accent); color: var(--muted); letter-spacing: 0; }
 .muted { color: var(--muted); }
 
 /* ── Keycaps ───────────────────────────────────────────────────────────────
@@ -333,20 +325,21 @@
   height: 22px;
   min-width: 22px;
   padding: 0 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--kc-bg);
   color: var(--kc-fg);
   box-shadow: var(--kc-shadow);
-  font: 500 11.5px/1 var(--f-mono);
+  font: 500 11px/1 var(--f-mono);
   letter-spacing: 0;
   white-space: nowrap;
 }
 .kc .ic { width: 12px; height: 12px; }
 .kc-md { height: 26px; min-width: 26px; padding: 0 9px; border-radius: 7px; font-size: 12px; }
 .kc.is-down {
-  background: var(--honey);
-  color: var(--btn-pri-fg);
-  box-shadow: none;
+  transform: translateY(1px);
+  background: var(--honey-tint);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px rgba(12, 10, 9, 0.22), 0 1px 0 rgba(12, 10, 9, 0.08);
 }
 .keys { display: inline-flex; align-items: center; gap: 4px; }
 .keys .plus { font: 400 11px/1 var(--f-mono); color: var(--muted); }
@@ -354,46 +347,45 @@
 .holdkey {
   display: inline-grid;
   place-items: center;
-  height: 64px;
-  padding: 0 28px;
-  border-radius: 12px;
-  background: var(--kc-bg);
-  color: var(--kc-fg);
+  height: 72px;
+  padding: 0 30px;
+  border-radius: 36px;
+  background: linear-gradient(#2A2622, #0C0A09);
+  color: #FDFCFC;
   font: 500 20px/1 var(--f-mono);
   letter-spacing: 0;
   white-space: nowrap;
-  box-shadow: var(--kc-shadow);
-  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 2px 0 #000, 0 10px 22px -8px rgba(12, 10, 9, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .holdkey.is-down {
-  background: var(--honey);
-  color: var(--btn-pri-fg);
-  box-shadow: none;
+  transform: translateY(2px);
+  background: linear-gradient(#3A2A10, #2A1F0E);
+  color: #E8C86C;
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 3px 8px -4px rgba(12, 10, 9, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 6px rgba(232, 200, 108, 0.28);
 }
 
 /* ── Chips and dots ────────────────────────────────────────────────────── */
-/* No pills as decoration: a status is plain small grey text. */
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: auto;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-  font: 400 12.5px/16px var(--f-ui);
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 12px/16px var(--f-ui);
   letter-spacing: 0;
   white-space: nowrap;
 }
 .chip .ic { width: 12px; height: 12px; }
-.chip-honey { background: transparent; color: var(--muted); }
-.chip-warn  { background: transparent; color: var(--text); }
-.chip-ok    { background: transparent; color: var(--ok); }
-.chip-err   { background: transparent; color: var(--danger); }
+.chip-honey { background: var(--honey); color: #0C0A09; }        /* ink on honey, 8.9:1 */
+.chip-warn  { background: var(--honey-tint); color: var(--text); }
+.chip-ok    { background: var(--ok-tint); color: var(--ok); }
+.chip-err   { background: var(--danger-tint); color: var(--danger); }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
 .dot-ok { background: var(--ok); }
-.dot-honey { background: var(--text-2); }
+.dot-honey { background: var(--honey); }
 .dot-err { background: var(--danger); }
 
 /* ── Status ────────────────────────────────────────────────────────────────
@@ -408,12 +400,12 @@
   flex: none;
   height: 34px;
   color: var(--text-2);
-  font: 400 13px/1 var(--f-ui);
+  font: 450 13px/1 var(--f-ui);
   white-space: nowrap;
 }
 .status-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex: none;
   border-radius: 50%;
   background: var(--faint);
@@ -421,11 +413,11 @@
 .status-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .status-t {
   color: var(--muted);
-  font: 400 13px/1 var(--f-ui);
+  font: 450 13px/1 var(--f-ui);
   font-variant-numeric: tabular-nums;
 }
 .status-t:empty { display: none; }
-.status-sep { width: 1px; height: 14px; flex: none; background: var(--line); }
+.status-sep { width: 1px; height: 16px; flex: none; background: var(--ring-strong); }
 /* The keys show only at Ready: how to start. */
 .status-keys { flex: none; }
 .status:not(.idle) .status-keys,
@@ -438,43 +430,64 @@ body[data-page="home"] .status.paused .status-t,
 body[data-page="home"] .status.processing .status-t { display: none; }
 
 .status.idle .status-dot,
-.status.done .status-dot { background: var(--ok); }
+.status.done .status-dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-tint); }
 .status.paused .status-dot,
 .status.processing .status-dot,
 .status.not-sent .status-dot { background: var(--honey); }
 .status.error .status-dot { background: var(--danger); }
-/* ── The record mark and the live dot ──────────────────────────────────────
-   Waffler's record control wears the mark (ui/mark.svg, one file, so the
-   final logo can be swapped in): a flat honey circle. While Waffler records,
-   the mark gives way to the live dot, the one place the recording red is
-   used, and it breathes slowly. The dictation's own signs of recording (the
-   status, Home's live strip, the setup's chip) are the same dot. */
-.wrec {
-  display: inline-block;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: url("mark.svg") center / contain no-repeat;
-}
-.wrec.is-rec,
-.is-on > .wrec {
-  background: radial-gradient(circle closest-side, var(--rec) 0 44%, transparent 46%);
-}
+/* ── The waffle record mark ────────────────────────────────────────────────
+   Waffler's own record button, in place of a red dot: a round-cornered
+   waffle, sixteen pockets. Gold: press to record. The same waffle in red,
+   breathing slowly: recording now, press to stop. One drawing, any size (set
+   width and height); the pockets are 3 of 24 wide, 2 apart, 3 from the edge.
+   The dictation's own signs of recording (the status, Home's live strip, the
+   setup's chip) are the red one too. src/pill.py has the same numbers for
+   the meeting bar, and the Meetings tab's stylesheet repeats this rule. */
+.wrec,
 .dot-rec,
 .status.listening .status-dot,
 .status.recording .status-dot,
 .j-live[data-state="listening"] .j-live-dot,
 .ob-recchip:not(.ob-recchip-honey):not(.ob-recchip-off) i {
+  --wrec-body: var(--waffle);
+  --wrec-cell: var(--waffle-grid);
+  --wrec-c: linear-gradient(var(--wrec-cell), var(--wrec-cell));
   display: inline-block;
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--rec);
-  box-shadow: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 27%;
+  background:
+    var(--wrec-c) 14.29% 14.29% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 38.10% 14.29% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 61.90% 14.29% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 85.71% 14.29% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 14.29% 38.10% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 38.10% 38.10% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 61.90% 38.10% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 85.71% 38.10% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 14.29% 61.90% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 38.10% 61.90% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 61.90% 61.90% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 85.71% 61.90% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 14.29% 85.71% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 38.10% 85.71% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 61.90% 85.71% / 12.5% 12.5% no-repeat,
+    var(--wrec-c) 85.71% 85.71% / 12.5% 12.5% no-repeat,
+    var(--wrec-body);
+  box-shadow: inset 0 0 0 1px var(--wrec-cell);
 }
-/* The one thing that moves: the live dot breathes while Waffler records,
+.wrec.is-rec,
+.is-on > .wrec,
+.dot-rec,
+.status.listening .status-dot,
+.status.recording .status-dot,
+.j-live[data-state="listening"] .j-live-dot,
+.ob-recchip:not(.ob-recchip-honey):not(.ob-recchip-off) i {
+  --wrec-body: var(--rec);
+  --wrec-cell: var(--rec-grid);
+}
+/* The one thing that moves: the red waffle breathes while Waffler records,
    and only for people who have not asked their computer for less motion. */
 @media (prefers-reduced-motion: no-preference) {
   .wrec.is-rec,
@@ -487,8 +500,14 @@ body[data-page="home"] .status.processing .status-t { display: none; }
 }
 @keyframes wrec-pulse {
   0%, 100% { opacity: 1; }
-  50%      { opacity: 0.55; }
+  50%      { opacity: 0.72; }
 }
+/* The small signs: 14 px is the least at which the pockets still show. */
+.dot-rec,
+.status.listening .status-dot,
+.status.recording .status-dot,
+.j-live[data-state="listening"] .j-live-dot,
+.ob-recchip:not(.ob-recchip-honey):not(.ob-recchip-off) i { width: 14px; height: 14px; }
 
 /* ── Notice card ───────────────────────────────────────────────────────────
    One card for things the window has to say: an update, a failed update, a
@@ -501,14 +520,14 @@ body[data-page="home"] .status.processing .status-t { display: none; }
   align-items: flex-start;
   gap: 12px;
   padding: 12px 12px 12px 14px;
-  border-radius: var(--r-card-sm);
-  background: var(--surface);
+  border-radius: 14px;
+  background: var(--card);
   color: var(--text);
-  box-shadow: none;
+  box-shadow: var(--shadow-bubble);
 }
-.notice-honey { background: var(--surface); box-shadow: none; }
-.notice-err { background: var(--danger-tint); box-shadow: none; }
-.notice .itile { width: 24px; height: 32px; border-radius: 0; }
+.notice-honey { background: var(--honey-wash); box-shadow: inset 0 0 0 0.5px rgba(196, 138, 46, 0.4); }
+.notice-err { background: var(--danger-tint); box-shadow: inset 0 0 0 0.5px rgba(180, 35, 24, 0.3); }
+.notice .itile { width: 32px; height: 32px; border-radius: 9px; }
 .notice-body { flex: 1; min-width: 0; padding-top: 1px; }
 .notice-title { font: 500 14px/20px var(--f-ui); }
 .notice-desc { margin-top: 2px; font: var(--t-desc); color: var(--text-2); }
@@ -520,5 +539,3 @@ body[data-page="home"] .status.processing .status-t { display: none; }
 .notice:not(:has(.notice-desc)) { align-items: center; }
 .notice:not(:has(.notice-desc)) .notice-body { padding-top: 0; }
 .notice:not(:has(.notice-desc)) .rbtn { margin-top: 0; }
-.panel > .row { padding-left: 0; padding-right: 0; }
-.panel > .row + .row::before { left: 0; right: 0; }

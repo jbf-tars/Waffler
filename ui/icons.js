@@ -122,22 +122,16 @@
       + '</svg>';
   }
 
-  // ── The mark ─────────────────────────────────────────────────────────────
-  // Waffler's mark, flat, from one file: ui/mark.svg. The final logo is
-  // swapped in by replacing that file; nothing else names it.
-  const MARK = 'mark.svg';
-  function mark(size, cls) {
-    const s = size ? ` width="${size}" height="${size}"` : '';
-    return `<img class="mark${cls ? ' ' + cls : ''}" src="${MARK}"${s} alt="" aria-hidden="true" draggable="false">`;
-  }
-
-  // ── The level meter ──────────────────────────────────────────────────────
-  // Setup's microphone meter: a 4 x 4 grid whose cells fill with how loud the
-  // room is, 0 to 1, top row first. Flat and drawn in the text colour around
-  // it (currentColor): quiet cells, solid for what is filled. No body, rim,
-  // highlight or sheen.
-
-  const ROWS = 4, COLS = 4, CELL = 11, GAP = 3, RIM = 5, PAD = 3;
+  // ── The waffle ─────────────────────────────────────────────────────────
+  // The website's waffle.ts, whose numbers come from the recording overlay
+  // (src/overlay_process.py): a 69 x 69 body with a 4 x 4 grid of 11 px
+  // cells, 3 px gaps, rim 5, pad 3, corner radius 10. Levels are how full of
+  // syrup each cell is, 0 to 1, top row first. "logo" is the brand mark.
+  const C = {
+    body: '#D4A843', rim: '#B08530', cell: '#C49838', hilite: '#E8C86C', shadow: '#9A7825',
+    syrup: '#5C2E0E', syrupLight: '#7A3F14', sheen: '#8B4518',
+  };
+  const ROWS = 4, COLS = 4, CELL = 11, GAP = 3, RIM = 5, PAD = 3, CORNER = 10;
   const W = RIM * 2 + PAD * 2 + COLS * CELL + (COLS - 1) * GAP;  // 69
   const LEVELS = {
     logo: [0.45, 0.3, 0.45, 0.3, 0.55, 0.42, 0.55, 0.55, 0.78, 0.93, 0.52, 0.83, 1, 1, 1, 0.8],
@@ -149,16 +143,26 @@
     const levels = Array.isArray(o.levels) ? o.levels : (LEVELS[o.levels] || LEVELS.logo);
     const size = o.size ? ` width="${o.size}" height="${o.size}"` : '';
     const O = RIM + PAD;
-    let bg = '', fill = '';
+    let bg = '', hi = '', sd = '', dark = '', light = '', sheen = '';
     levels.slice(0, ROWS * COLS).forEach((lvl, i) => {
       const x = O + (i % COLS) * (CELL + GAP), y = O + Math.floor(i / COLS) * (CELL + GAP);
       const fh = Math.floor(Math.max(0, Math.min(1, +lvl || 0)) * CELL);
       bg += `M${x} ${y}h${CELL}v${CELL}h-${CELL}z`;
-      if (fh > 0) fill += `M${x} ${y + CELL - fh}h${CELL}v${fh}h-${CELL}z`;
+      hi += `M${x} ${y}H${x + CELL}M${x} ${y}V${y + CELL}`;
+      sd += `M${x} ${y + CELL}H${x + CELL}M${x + CELL} ${y}V${y + CELL}`;
+      const fill = `M${x + 1} ${y + CELL - fh}h${CELL - 2}v${fh}h-${CELL - 2}z`;
+      if (fh > 0) { if (lvl > 0.6) dark += fill; else light += fill; }
+      if (fh > 3) sheen += `M${x + 2} ${y + CELL - fh + 1}H${x + CELL - 2}`;
     });
     return `<svg class="waffle${o.cls ? ' ' + o.cls : ''}" viewBox="0 0 ${W} ${W}"${size} aria-hidden="true" focusable="false">`
-      + `<path d="${bg}" fill="currentColor" fill-opacity="0.16"/>`
-      + (fill ? `<path d="${fill}" fill="currentColor"/>` : '')
+      + `<rect x="1" y="1" width="${W - 2}" height="${W - 2}" rx="${CORNER}" fill="${C.body}" stroke="${C.rim}" stroke-width="2"/>`
+      + `<path d="M2 ${CORNER}A${CORNER - 2} ${CORNER - 2} 0 0 1 ${CORNER} 2H${W - CORNER}" fill="none" stroke="${C.hilite}" stroke-width="1"/>`
+      + `<path d="${bg}" fill="${C.cell}"/>`
+      + `<path d="${hi}" fill="none" stroke="${C.hilite}" stroke-width="1"/>`
+      + `<path d="${sd}" fill="none" stroke="${C.shadow}" stroke-width="1"/>`
+      + (light ? `<path d="${light}" fill="${C.syrupLight}"/>` : '')
+      + (dark ? `<path d="${dark}" fill="${C.syrup}"/>` : '')
+      + (sheen ? `<path d="${sheen}" fill="none" stroke="${C.sheen}" stroke-width="1"/>` : '')
       + '</svg>';
   }
 
@@ -168,11 +172,10 @@
     if (!doc.getElementById('wafflerIconSprite')) doc.body.insertAdjacentHTML('afterbegin', sprite());
     doc.querySelectorAll('[data-waffle]').forEach((el) => {
       if (el.firstElementChild) return;
-      const kind = el.getAttribute('data-waffle') || 'logo', size = +el.getAttribute('data-size') || 0;
-      el.innerHTML = kind === 'logo' ? mark(size) : waffle({ levels: kind, size });
+      el.innerHTML = waffle({ levels: el.getAttribute('data-waffle') || 'logo', size: +el.getAttribute('data-size') || 0 });
     });
   }
   if (typeof document !== 'undefined') mount(document);
 
-  return { NAMES: Object.keys(PATHS), has, icon, sprite, waffle, mark, MARK, mount };
+  return { NAMES: Object.keys(PATHS), has, icon, sprite, waffle, mount };
 });

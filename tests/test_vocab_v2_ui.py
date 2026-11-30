@@ -316,7 +316,7 @@ def test_the_new_styles_use_the_themes_tokens_not_colours_of_their_own():
     css = read("style.css")
     block = css[css.index("/* Vocabulary v2 (S10)"):css.index("/* Snippets: under the words.")]
     assert not re.search(r"#[0-9A-Fa-f]{3,6}\b", block), "a hard-coded colour"
-    assert "var(--accent-ink)" in block and "var(--surface)" in block
+    assert "var(--accent-ink)" in block and "var(--honey-wash)" in block
 
 
 def test_no_em_dash_in_what_the_window_says():

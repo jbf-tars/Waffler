@@ -74,10 +74,7 @@ def test_the_intended_families_are_declared_locally():
     css = _read(FONT_CSS)
     faces = re.findall(r"@font-face\s*\{([^}]*)\}", css)
     families = {re.search(r"font-family:\s*['\"]([^'\"]+)", f).group(1) for f in faces}
-    # The new look: the system sans with Inter as its fallback, and the serif.
-    # No Geist and no monospace in the interface.
-    assert {"Inter", "Source Serif 4"} <= families
-    assert not {"Geist", "Geist Mono"} & families
+    assert {"Inter", "Source Serif 4", "Geist", "Geist Mono"} <= families
     italic = [f for f in faces if "Source Serif 4" in f and re.search(r"font-style:\s*italic", f)]
     assert italic, "Source Serif 4 italic is used by the Journal dates and timestamps; it must be bundled"
 

@@ -1,21 +1,21 @@
-"""The record mark: one flat mark from one file, and the live dot.
+"""The record button is Waffler's own: a waffle, not a red dot.
 
-The new look (Waffler new look/the-look.md, rule 10) replaces the shaded
-waffle inside the window with a flat mark: a honey circle with a plain
-microphone, kept behind ONE file name, ui/mark.svg, so the final logo can be
-swapped in by replacing that file. While Waffler records, the mark gives way
-to the live dot, the only place the recording red is used (rule 4).
+One rule, the same on the phone and the watch: a GOLD waffle means "start
+recording"; the SAME waffle in RED means "recording now, press to stop".
+Wherever the desktop app starts or shows a recording it draws that mark:
 
-  * the page (ui/components.css .wrec, ui/icons.js mark()): the top bar,
-    Home's "Record a meeting", About, the toast, setup; and the dictation's
-    own signs of recording (the status, Home's live strip, setup's chip);
+  * the page (ui/components.css .wrec): Home's "Record a meeting", and the
+    dictation's own signs of recording (the status, Home's live strip, the
+    setup's chip);
   * the Meetings tab (ui/meetings-app, built from natter-notes): New
-    recording, Add more, Finish, and the meeting being recorded in the list.
+    recording, Record / Add more, Finish, and the meeting being recorded in
+    the list;
+  * the meeting bar (src/pill.py has the numbers, src/overlay_process.py
+    draws them) and the menu bar's clock.
 
-The meeting bar and the menu bar are drawn natively (src/pill.py) and keep
-their waffle until the final logo is chosen; those tests are unchanged.
 No behaviour changed: the names a screen reader says, the keys and what a
-press does are as they were.
+press does are as they were. These tests pin the two states and that no plain
+red circle is left as a record control.
 """
 import re
 import subprocess
@@ -44,65 +44,74 @@ def _pockets(decls):
             for x, y, w in re.findall(r"var\(--wrec-c\)\s+([\d.]+)%\s+([\d.]+)%\s*/\s*([\d.]+)%\s+[\d.]+%\s+no-repeat", decls)]
 
 
-# ── one mark, one file ───────────────────────────────────────────────────────
+# ── the colours ──────────────────────────────────────────────────────────────
 
-MARK = "mark.svg"
-
-
-def test_the_mark_is_one_flat_file():
-    svg = read(MARK)
-    assert svg.lstrip().startswith("<svg") and "#F0C24B" in svg       # honey
-    assert "gradient" not in svg and "filter" not in svg and "<image" not in svg
-    icons = code_only(read("icons.js"))
-    assert icons.count("'mark.svg'") == 1, "the file is named once"
-    assert "kind === 'logo' ? mark(size)" in icons                      # every [data-waffle="logo"] slot
-    comp = code_only(read("components.css"))
-    assert comp.count('url("mark.svg")') == 1
-    assert "WI.mark(22)" in code_only(read("app.js"))                   # the toast
-    # Nothing in the window loads the old shaded picture.
-    for name in ("index.html", "app.js", "style.css", "components.css", "setup.css", "meetings.css"):
-        assert "logo-icon.png" not in read(name), name
+def test_the_waffle_is_gold_and_its_recording_twin_is_the_apps_red():
+    css = read("tokens.css")
+    light = css[css.index(":root,\nbody {"):css.index("/* ── Night theme")]
+    assert re.search(r"--waffle:\s*%s;" % GOLD, light) and re.search(r"--waffle-grid:\s*%s;" % GOLD_GRID, light)
+    assert re.search(r"--rec:\s*#D94040;", light)               # the recording colour the page already had
+    grid = re.search(r"--rec-grid:\s*(#[0-9A-F]{6});", light).group(1)
+    r, g, b = (int(grid[i:i + 2], 16) for i in (1, 3, 5))
+    assert (r, g, b) < (0xD9, 0x40, 0x40) and r > g + 60 and r > b + 60, "a darker red, still red"
+    # The same in the night theme: the mark is one thing in both.
+    rest = css[css.index("/* ── Night theme"):]
+    for name in ("--waffle", "--waffle-grid", "--rec", "--rec-grid"):
+        assert not re.search(r"(?m)^\s*%s\s*:" % name, rest), name
 
 
-def test_the_record_control_wears_the_mark_and_recording_is_the_live_dot():
-    rules = dict((s, d) for s, d in _css_rules_of("components.css"))
-    rest = rules[".wrec"]
-    assert 'url("mark.svg")' in rest and "border-radius: 50%" in rest
-    live = rules[".wrec.is-rec,\n.is-on > .wrec"] if ".wrec.is-rec,\n.is-on > .wrec" in rules else \
-        next(d for s, d in _css_rules_of("components.css") if s.startswith(".wrec.is-rec") and "is-on" in s)
-    assert "var(--rec)" in live and "mark.svg" not in live
+# ── the drawing ──────────────────────────────────────────────────────────────
+
+def test_the_mark_is_a_round_cornered_waffle_of_sixteen_pockets():
+    (sel, decls), = [(s, d) for s, d in _rules("components.css", ".wrec") if "--wrec-c:" in d]
+    assert sel.startswith(".wrec,")
+    assert "--wrec-body: var(--waffle);" in decls and "--wrec-cell: var(--waffle-grid);" in decls
+    assert "border-radius: 27%" in decls and "var(--wrec-body);" in decls
+    assert "box-shadow: inset 0 0 0 1px var(--wrec-cell)" in decls        # a rim, so gold holds on a cream button
+    pockets = _pockets(decls)
+    assert len(pockets) == 16 and len(set(pockets)) == 16
+    # 3 of 24 wide, 2 apart, 3 from the edge: the same numbers as the meeting bar's (src/pill.py).
+    import pill
+    assert (pill.REC_UNITS, pill.REC_PAD, pill.REC_CELL, pill.REC_GAP, pill.REC_GRID) == (24, 3, 3, 2, 4)
+    want = [100.0 * (pill.REC_PAD + i * (pill.REC_CELL + pill.REC_GAP)) / (pill.REC_UNITS - pill.REC_CELL) for i in range(4)]
+    assert sorted({x for x, _, _ in pockets}) == pytest.approx(want, abs=0.01)
+    assert sorted({y for _, y, _ in pockets}) == pytest.approx(want, abs=0.01)
+    assert {w for _, _, w in pockets} == {100.0 * pill.REC_CELL / pill.REC_UNITS}
 
 
-@pytest.mark.parametrize("selector", [
-    ".status.listening .status-dot",
-    ".status.recording .status-dot",
-    '.j-live[data-state="listening"] .j-live-dot',
-    ".ob-recchip:not(.ob-recchip-honey):not(.ob-recchip-off) i",
-    ".dot-rec",
-])
-def test_a_dictation_being_recorded_shows_the_live_dot(selector):
-    dots = [d for s, d in _css_rules_of("components.css")
-            if selector in " ".join(s.split()) and "background: var(--rec)" in d]
-    assert dots and "width: 8px" in dots[0] and "border-radius: 50%" in dots[0], selector
-
-
-def test_the_live_dot_breathes_only_for_people_who_have_not_asked_for_less_motion():
+def test_recording_is_the_same_waffle_in_red_breathing_slowly():
+    (sel, decls), = [(s, d) for s, d in _rules("components.css", ".wrec.is-rec") if "--wrec-body" in d]
+    assert ".is-on > .wrec" in sel
+    assert "--wrec-body: var(--rec);" in decls and "--wrec-cell: var(--rec-grid);" in decls
+    assert "background" not in decls and "border-radius" not in decls     # the same drawing, only its colours
     css = code_only(read("components.css"))
+    frames = css[css.index("@keyframes wrec-pulse"):]
+    frames = frames[:frames.index("}\n}") + 3]
+    assert "opacity: 1" in frames and "opacity: 0.72" in frames and "transform" not in frames
+    assert "status-rec" not in css                                        # the old ring round the dot
+
+
+def test_it_breathes_only_for_people_who_have_not_asked_for_less_motion():
+    css = code_only(read("components.css"))
+    moving = [(s, d) for s, d in _css_rules_of("components.css") if "wrec-pulse" in d]
+    (sel, decls), = moving
+    assert decls.strip() == "animation: wrec-pulse 2.4s ease-in-out infinite;"      # slow
+    # ...the very marks that are red, and inside the media rule, nowhere else.
+    (red_sel, _), = [(s, d) for s, d in _rules("components.css", ".wrec.is-rec") if "--wrec-body" in d]
+    assert sel == red_sel
     media = css[css.index("@media (prefers-reduced-motion: no-preference)"):]
-    assert "animation: wrec-pulse 2.4s ease-in-out infinite;" in media[:media.index("}")]
+    assert media.index("wrec-pulse 2.4s") < media.index("@keyframes wrec-pulse")
     assert css.count("animation: wrec-pulse") == 1
-    frames = css[css.index("@keyframes wrec-pulse"):][:120]
-    assert "opacity: 1" in frames and "transform" not in frames         # it fades; nothing moves
-    assert "animation-iteration-count: 1 !important" in code_only(read("style.css"))
+    assert "animation-iteration-count: 1 !important" in code_only(read("style.css"))   # and the page's one rule
 
 
-def test_the_recording_red_is_only_the_live_dot():
+def test_no_plain_red_circle_is_left_on_the_page():
     for name in SHEETS:
         for sel, decls in _css_rules_of(name):
-            if "var(--rec)" in decls:
-                ok = ("wrec" in sel or "status-dot" in sel or "j-live-dot" in sel or "dot-rec" in sel
-                      or "ob-recchip" in sel)
-                assert ok, f"{name}: {sel} uses the recording red outside the live dot"
+            round_ = re.search(r"border-radius:\s*(50%|999px)", decls)
+            assert not (round_ and "var(--rec)" in decls), f"{name}: {sel} is a red circle"
+            if "var(--rec)" in decls and "--wrec-body" not in decls:
+                pytest.fail(f"{name}: {sel} uses the recording red outside the waffle")
     html = read("index.html")
     for gone in ("j-rec-dot", "j-rec-stop", "mt-dot ", "mt-rec", "mt-live"):
         assert gone not in html and gone not in read("meetings.css") and gone not in read("meetings.js"), gone
@@ -118,20 +127,39 @@ def test_homes_button_wears_the_mark_and_says_what_it_always_said():
     assert '<span class="wrec j-rec-mark" aria-hidden="true"></span>' in button
     assert '<span class="j-rec-label" id="jRecordLabel">Record a meeting</span>' in button
     src = code_only(read("meetings.js"))
-    assert "jr.classList.toggle('is-on', !!s.recording);" in src         # .is-on > .wrec: the live dot
+    assert "jr.classList.toggle('is-on', !!s.recording);" in src         # .is-on > .wrec: the red one
     assert "jr.setAttribute('aria-label', s.recording ? 'Finish the meeting and write the notes' : 'Record a meeting');" in src
     assert "$('jRecordLabel').textContent = s.recording ? 'Finish' : 'Record a meeting';" in src
     assert "$('jRecord').addEventListener('click', toggle);" in src
 
 
-def test_homes_button_is_the_one_honey_action_and_does_not_turn_red():
+def test_homes_button_is_large_and_the_pill_does_not_turn_red():
     rules = {}
     for sel, decls in _css_rules_of("meetings.css"):
         rules.setdefault(sel, decls)            # the first rule, not a narrow window's
+    assert "width: 30px; height: 30px" in rules[".j-rec .wrec"]
     assert "background: var(--btn-pri-bg)" in rules[".j-rec"]
-    assert "background: var(--btn-pri-fg)" in rules[".j-rec .wrec"]     # an ink dot on honey
-    assert "background: var(--rec)" in rules[".j-rec.is-on > .wrec"]    # the live dot while it records
+    for sel, decls in _css_rules_of("meetings.css"):
+        if ".j-rec.is-on" in sel:
+            assert "background" not in decls, sel                       # red on red would hide the waffle
     assert "danger-solid" not in code_only(read("meetings.css")).split("/* Ask. */")[0].split(".j-rec {")[1]
+
+
+# ── the dictation's own signs of recording ───────────────────────────────────
+
+@pytest.mark.parametrize("selector", [
+    ".status.listening .status-dot",
+    ".status.recording .status-dot",
+    '.j-live[data-state="listening"] .j-live-dot',
+    ".ob-recchip:not(.ob-recchip-honey):not(.ob-recchip-off) i",
+    ".dot-rec",
+])
+def test_a_dictation_being_recorded_shows_the_red_waffle(selector):
+    drawn = [d for s, d in _rules("components.css", ".wrec") if "--wrec-c:" in d and selector in " ".join(s.split())]
+    red = [d for s, d in _rules("components.css", ".wrec.is-rec") if selector in " ".join(s.split())]
+    assert drawn and red, selector
+    small = [d for s, d in _css_rules_of("components.css") if selector in s and "width: 14px; height: 14px" in d]
+    assert small, "14 px: the least at which the pockets show"
 
 
 def test_the_other_states_keep_their_dots():
@@ -343,41 +371,53 @@ def _built_rule(selector):
     return ";".join(found)
 
 
-def test_the_meetings_tab_loads_the_same_mark_file():
-    """The frame has its own stylesheet, so the rule is repeated there, loading
-    the same ui/mark.svg (two folders up from meetings-app/assets/)."""
-    theirs = _built_rule(".in-waffler .wrec").replace(" ", "")
-    assert 'url("../../mark.svg")' in theirs or "url(../../mark.svg)" in theirs
-    assert (ROOT / "ui" / "meetings-app" / "assets").is_dir() and (ROOT / "ui" / MARK).is_file()
+def test_the_meetings_tab_draws_the_same_waffle():
+    """The frame has its own stylesheet, so the rule is repeated there: the
+    same sixteen pockets, the same tokens, the same breath."""
+    theirs = _built_rule(".in-waffler .wrec")
+    (_, ours), = [(s, d) for s, d in _rules("components.css", ".wrec") if "--wrec-c:" in d]
+    assert _pockets(theirs) == _pockets(ours) and len(_pockets(theirs)) == 16
+    flat = theirs.replace(" ", "")
+    assert "--wrec-body:var(--waffle)" in flat and "--wrec-cell:var(--waffle-grid)" in flat
+    assert "border-radius:27%" in flat and "box-shadow:inset0001pxvar(--wrec-cell)" in flat
     red = _built_rule(".in-waffler .wrec.is-rec").replace(" ", "")
-    assert "background:var(--rec)" in red
+    assert "--wrec-body:var(--rec)" in red and "--wrec-cell:var(--rec-grid)" in red
+    # It breathes only inside the rule for people who have not asked for less motion.
     css = _built("css")
     tight = css.replace(" ", "")
     assert tight.count("animation:wrec-pulse") == 1
     assert ("@media(prefers-reduced-motion:no-preference){.in-waffler.wrec.is-rec"
             "{animation:wrec-pulse2.4sease-in-outinfinite}}") in tight
+    frames = css[css.index("@keyframes wrec-pulse"):][:120].replace(" ", "")
+    assert "opacity:1" in frames and "opacity:.72" in frames
+    # The three tokens it needs are handed to the frame.
     sent = code_only(read("meetings.js"))
-    assert "'--rec'" in sent
+    for name in ("'--rec'", "'--rec-grid'", "'--waffle'", "'--waffle-grid'"):
+        assert name in sent, name
 
 
 def test_every_record_control_in_the_meetings_tab_wears_it():
     js_ = _built("js")
-    # One component: the mark inside Waffler, the old dot in stand-alone Natter.
+    # One component: the waffle inside Waffler, the old dot in stand-alone Natter.
     assert '"wrec is-rec":"wrec"' in js_ and '"dot live":"dot"' in js_
+    # The live dot beside the timer is drawn only outside Waffler (the phone's page,
+    # which Waffler never shows, keeps its own).
     assert re.search(r'!\w+&&\w+\.jsx\("span",\{className:"dot live"\}\),\w+\.jsx\("span",\{className:"timer"', js_)
     for words in ("New recording", "Add more", "Finish", "Ctrl N"):
         assert words in js_, words
     assert "Finish recording and write the notes" in js_               # the stop control's title, as it was
-    # On a honey button the mark is a small ink dot; in the list, the live dot.
-    assert "width:8px;height:8px" in _built_rule(".in-waffler .rail .record .wrec").replace(" ", "")
-    assert "width:8px;height:8px" in _built_rule(".in-waffler .item .t .wrec").replace(" ", "")
+    sizes = {".in-waffler .rail .record .wrec": "18px", ".in-waffler .welcome .record .wrec": "20px",
+             ".in-waffler .item .t .wrec": "14px"}
+    for selector, px in sizes.items():
+        assert f"width:{px};height:{px}" in _built_rule(selector).replace(" ", ""), selector
     assert "opacity:.45" in _built_rule(".in-waffler .record:disabled .wrec").replace(" ", "").replace("0.45", ".45")
 
 
-def test_finish_in_the_meetings_tab_is_the_honey_button_with_the_live_dot():
+def test_finish_in_the_meetings_tab_is_the_ordinary_button_with_the_red_waffle():
     stop = _built_rule(".in-waffler .stop").replace(" ", "")
     assert "background:var(--btn-pri-bg)" in stop and "color:var(--btn-pri-fg)" in stop
-    assert "danger-solid" not in stop, "not a red button"
+    assert "danger-solid" not in stop, "not a red button: the red waffle would not show on it"
+    assert "background: var(--btn-pri-bg)" in [d for s, d in _css_rules_of("meetings.css") if s == ".j-rec"][0]
     for selector, decls in _built_rules():
-        if ".in-waffler" in selector and "var(--rec)" in decls:
-            assert "wrec" in selector, f"{selector}: a red of its own"
+        if ".in-waffler" in selector:
+            assert not ("var(--rec)" in decls and "--wrec-body" not in decls), f"{selector}: a red of its own"

@@ -233,10 +233,7 @@ def test_control_edges_reach_three_to_one_in_both_themes():
     assert "box-shadow: inset 0 0 0 1px var(--ring-ctl), var(--shadow-btn);" in comp
     style = read("style.css")
     snav = style[style.index('.snav-item[aria-current="true"] {'):]
-    # The new look (no outlines on the menu): the open section is marked by
-    # more than colour, its heavier weight, as well as the fill and ink.
-    on = snav[:snav.index("}")]
-    assert "font-weight: 500;" in on and "background: var(--surface-2);" in on and "color: var(--text);" in on
+    assert "var(--ring-ctl)" in snav[:snav.index("}")]
 
 
 def test_the_window_reflows_below_560_px():

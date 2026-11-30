@@ -121,18 +121,18 @@ def test_toasts_and_the_hotkey_dialog_sit_above_the_wizard():
 
 
 def test_on_home_a_message_sits_just_above_the_ask_bar_and_record_a_meeting():
-    """Both are 46 px high and 24 px up from the bottom of the window
-    (meetings.css, the new look), where the message used to sit on top of them."""
+    """Both are 54 px high and 26 px up from the bottom of the window
+    (meetings.css), where the message used to sit on top of them."""
     meetings = {}
     for sel, body in _css_rules_of("meetings.css"):
         meetings.setdefault(sel, body)          # the first rule, not a narrow window's
     for sel in (".j-rec", ".j-ask"):
-        assert "position: fixed" in meetings[sel] and "bottom: 24px" in meetings[sel], sel
-    assert "height: 46px" in meetings[".j-rec"] and "height: 46px" in meetings[".j-ask-box"]
+        assert "position: fixed" in meetings[sel] and "bottom: 26px" in meetings[sel], sel
+    assert "height: 54px" in meetings[".j-rec"] and "height: 54px" in meetings[".j-ask-box"]
     rule = [body for sel, body in _css_rules() if sel == 'body[data-page="home"] .toast:not(.over-wizard)']
     assert rule, "no placement for a message on Home"
     up = int(re.search(r"bottom:\s*(\d+)px", rule[0]).group(1))
-    assert up >= 24 + 46 + 8, "clear of the row"
+    assert up >= 26 + 54 + 8, "clear of the row"
     assert up <= 26 + 54 + 16, "and no higher than it needs to be"
     assert '<body data-page="home">' in read("index.html")
     assert "document.body.dataset.page = page;" in read("app.js")
@@ -166,8 +166,7 @@ def test_a_disabled_continue_button_looks_disabled():
     assert re.search(r'<button class="btn btn-pri btn-lg ob-next" id="wizBtnNext" data-onclick="wizNext\(\)" disabled>', html)
     rule = [body for sel, body in _css_rules_of("components.css") if sel.startswith(".btn:disabled")]
     assert rule, "no disabled style for buttons"
-    # The new look: a quiet fill and faint label, never honey.
-    assert "background: var(--surface)" in rule[0] and "color: var(--faint)" in rule[0]
+    assert "background: var(--surface-2)" in rule[0] and "color: var(--muted)" in rule[0]
     assert "box-shadow: none" in rule[0]
     # wizNext refuses while it is disabled, even if the click gets through.
     app = code_only(read("app.js"))
@@ -225,8 +224,7 @@ def test_keycaps_are_never_overwritten_with_plain_text():
     assert "hold.textContent" not in render
     # Keycap icons draw in the label colour, not a hard-coded near-black.
     assert 'fill="#1A1A1A"' not in app and 'stroke="#1A1A1A"' not in app
-    # The new look: a flat keycap in the theme's own key colours.
-    assert "holdkey {" in read("components.css") and "color: var(--kc-fg);" in read("components.css")
+    assert "holdkey {" in read("components.css") and "color: #FDFCFC;" in read("components.css")
 
 
 def test_try_it_without_a_key_points_at_the_right_step():
@@ -1079,25 +1077,3 @@ def test_the_language_texts_have_no_em_dash_and_the_row_has_no_jargon():
     row = row[row.index('id="languageRow"'):row.index('id="dialectSelect"')]
     for word in ("Whisper", "ISO", "locale", "API", "model"):
         assert word not in row, word
-
-
-def test_nothing_in_the_journal_can_paint_over_the_top_bar():
-    """Home's fixed controls sit inside the scrolling Journal at the top bar's
-    own z-index; the Journal is isolated so neither they nor the rows can be
-    drawn over the bar's bottom edge while the list scrolls (WebView2)."""
-    rules = _css_rules_of("style.css")
-    journal = " ".join(b for s, b in rules if s == ".journal")
-    assert "isolation: isolate" in journal and "overflow-y: auto" in journal
-    bar = " ".join(b for s, b in rules if s == ".topbar")
-    assert "background: var(--bg)" in bar and re.search(r"z-index:\s*[1-9]", bar)
-    app = " ".join(b for s, b in rules if s == ".app")
-    assert "overflow: clip" in app, "the window's frame cannot be scrolled by code"
-    # The fade behind the controls is solid up to their top edge (24 + 46 px)
-    # and the list ends above it.
-    meetings = {}
-    for sel, body in _css_rules_of("meetings.css"):
-        meetings.setdefault(sel, body)
-    fade = meetings[".journal::after"]
-    assert "pointer-events: none" in fade and "var(--bg) 74px" in fade and "height: 150px" in fade
-    pad = [b for s, b in _css_rules_of("meetings.css") if s == ".journal" and "padding-bottom" in b]
-    assert pad and int(re.search(r"padding-bottom:\s*(\d+)px", pad[-1]).group(1)) >= 150

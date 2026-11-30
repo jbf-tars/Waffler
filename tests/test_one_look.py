@@ -206,12 +206,9 @@ def test_the_type_is_the_windows_own():
     # Times and lengths as beside a dictation on Home (ui/style.css .j-w).
     assert "font:40011px/1.4var(--f-ui)" in _rule(".in-waffler .item .m").replace(" ", "")
     assert "font: 400 11px/1.4 var(--f-ui)" in settings[settings.index(".j-w {"):settings.index(".j-body {")]
-    # Dates in the window's date style; the notes set in the sans with their
-    # own headings in the serif (the new look, rule 3); a shortcut in --f-mono,
-    # which is the sans with tabular figures now.
+    # Dates in the italic serif, the notes in the serif, a shortcut in the mono.
     assert "var(--t-accent)" in _rule(".in-waffler .list h3")
-    assert "var(--f-ui)" in _rule(".in-waffler .md")
-    assert "var(--f-serif)" in _rule(".in-waffler .md h2,.in-waffler .md h3,.in-waffler .md h4")
+    assert "var(--f-serif)" in _rule(".in-waffler .md")
     assert "var(--f-mono)" in _rule(".in-waffler kbd")
     assert "outline:2pxsolidvar(--focus)" in _rule(".in-waffler :focus-visible").replace(" ", "")
 
@@ -220,13 +217,11 @@ def test_the_side_menu_is_settings_side_menu():
     app = _rule(".in-waffler .app").replace(" ", "")
     assert "grid-template-columns:228pxminmax(0,1fr)" in app
     assert "grid-template-columns: 228px minmax(0, 1fr);" in code_only(read("style.css"))
-    # The new look: the menu sits on the page with a hairline beside it, and
-    # the open meeting is a quiet fill, as the open section in Settings.
     rail = _rule(".in-waffler .rail").replace(" ", "")
-    assert "background:var(--bg)" in rail and "border-right:1pxsolidvar(--line)" in rail
+    assert "background:var(--surface)" in rail and "border-right:1pxsolidvar(--line)" in rail
     on = _rule(".in-waffler .item.on").replace(" ", "")
-    assert "background:var(--surface-2)" in on and "box-shadow:none" in on
-    assert not [sel for sel, _ in _waffler_rules() if sel == ".in-waffler .item.on:before"], "no gold mark"
+    assert "background:var(--card)" in on and "0001pxvar(--ring-ctl)" in on
+    assert "background:var(--honey)" in _rule(".in-waffler .item.on:before").replace(" ", "")
 
 
 def test_there_is_no_second_brand_in_the_frame():
@@ -242,20 +237,19 @@ def test_there_is_no_second_brand_in_the_frame():
     assert ">Meetings</button>" in html
 
 
-def test_new_recording_is_the_one_honey_action_the_height_of_the_search_field():
+def test_new_recording_is_an_ordinary_control_the_height_of_the_search_field():
     record = _rule(".in-waffler .rail .record").replace(" ", "")
     search = _rule(".in-waffler .search").replace(" ", "")
     assert "height:34px" in record and "height:34px" in search
     assert "border-radius:var(--r-input)" in record and "border-radius:var(--r-input)" in search
-    # The new look (rule 4): the page's single main action is Waffler's honey button.
-    assert "background:var(--btn-pri-bg)" in record and "color:var(--btn-pri-fg)" in record
-    assert "var(--r-pill)" not in record
+    assert "background:var(--btn-sec-bg)" in record and "box-shadow:var(--shadow-btn)" in record     # Waffler's secondary button
+    assert "var(--btn-pri-bg)" not in record and "var(--r-pill)" not in record                      # not the white pill
     assert "white-space:nowrap" in record
     assert "inset0001pxvar(--ring-ctl)" in search                                                  # Home's search field
     js_ = _built("js")
     assert "New recording" in js_ and "Ctrl N" in js_           # it still says its shortcut
-    # Its mark is a small ink dot on the honey (tests/test_waffle_record.py).
-    assert "width:8px;height:8px" in _rule(".in-waffler .rail .record .wrec").replace(" ", "")
+    # Its mark is the gold waffle record mark, not a red dot (tests/test_waffle_record.py).
+    assert "width:18px;height:18px" in _rule(".in-waffler .rail .record .wrec").replace(" ", "")
     assert not [s for s, _ in _waffler_rules() if s == ".in-waffler .dot"]
 
 
