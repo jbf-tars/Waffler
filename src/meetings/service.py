@@ -516,28 +516,23 @@ class Service:
             self.sync_soon()
 
     def ask(self, question: str, note_id: str | None = None, history: list | None = None,
-            extra: str = "", on_text=None) -> dict:
+            extra: str = "", on_text=None, cite: bool = False) -> dict:
         """`extra`: more material to answer from, besides the notes (Waffler
-        passes the person's dictations when they ask across everything)."""
-        if note_id:
-            note = self.store.get_note(note_id)
-            if not note:
-                raise KeyError(note_id)
-            context = self._note_material(note)
-            sources = [{"id": note["id"], "title": note["title"]}]
-        else:
-            hits = self.store.list_notes(query=question, limit=6)
-            if len(hits) < 6:
-                seen = {h["id"] for h in hits}
-                hits += [n for n in self.store.list_notes(limit=12) if n["id"] not in seen][:6 - len(hits)]
-            notes = [self.store.get_note(h["id"]) for h in hits]
-            context = "\n\n".join(self._note_material(n, transcript=len(notes) <= 3) for n in notes)
-            sources = [{"id": n["id"], "title": n["title"]} for n in notes]
+        passes the person's dictations when they ask across everything).
+        Across all meetings: ask_all.py (`cite`: the answer points at moments)."""
+        if not note_id:
+            from . import ask_all
+            return ask_all.ask(self, question, history, extra=extra, on_text=on_text, cite=cite)
+        note = self.store.get_note(note_id)
+        if not note:
+            raise KeyError(note_id)
+        context = self._note_material(note)
+        sources = [{"id": note["id"], "title": note["title"]}]
         settings = self.store.settings()
         if self.llm_backend is None and not llm.can_write(settings):
             raise llm.LLMError(llm.ASK_NEEDS_KEY, "no_key")
         answer = llm.ask(question, context, history or [], settings,
-                         backend=self.llm_backend, extra="" if note_id else extra,
+                         backend=self.llm_backend,
                          on_text=on_text)
         return {"answer": answer, "sources": sources}
 

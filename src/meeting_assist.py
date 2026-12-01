@@ -120,8 +120,12 @@ def finish_offer(reason: str, note_id: str) -> tuple:
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
 
-def reminder(event) -> tuple:
-    return "Meeting in a minute", event.title or "A meeting with others starts soon.", [
+def reminder(event, brief: str = "") -> tuple:
+    """`brief`: one line from past meetings with the same people (briefs.py)."""
+    body = event.title or "A meeting with others starts soon."
+    if brief:
+        body = body.rstrip(".") + ". " + brief
+    return "Meeting in a minute", body, [
         {"label": "Record", "action": RECORD_ACTION, "kind": "primary"},
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
@@ -171,10 +175,21 @@ class MeetingAssist:
             return
         for event in _cal.due_reminders(cal.events(now, now + 2 * _cal.REMIND_LEAD_S), now, self._reminded):
             self._reminded.add(event.key)
-            heading, body, buttons = reminder(event)
+            heading, body, buttons = reminder(event, self._brief_line(event))
             self._show(REMINDER_KIND, heading, body, buttons, REMINDER_SECONDS)
             self._log("[calendar] reminder shown")
             break
+
+    def _brief_line(self, event) -> str:
+        """Never raises: the reminder goes without a brief."""
+        try:
+            try:
+                from src.meetings import briefs as _briefs
+            except ImportError:
+                from meetings import briefs as _briefs
+            return _briefs.line(_briefs.brief(self._ctl._svc().store, event.attendees))
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _started(self, note_id: str, settings: dict) -> None:
         """A meeting began: its title and people from the calendar event, if any."""
