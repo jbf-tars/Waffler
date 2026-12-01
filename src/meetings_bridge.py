@@ -115,6 +115,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         # transcript lines}. Empty for a meeting written before links existed.
         note["links"] = _engine("links").for_note(store, note_id)
         note["people"] = _engine("people").people(store, note_id)    # who was there
+        # A new meeting from a calendar event: what is open with these people.
+        note["brief"] = None
+        if not note["summary"] and _engine("people").event_of(store, note_id):
+            note["brief"] = _engine("briefs").brief(store, note["people"], leave_out=note_id)
         return note
 
     def state() -> dict:
