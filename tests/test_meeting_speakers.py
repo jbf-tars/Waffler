@@ -426,3 +426,16 @@ def test_a_trained_model_is_used_through_the_same_interface():
 def test_without_a_model_file_the_spectral_voiceprint_is_used(monkeypatch, tmp_path):
     monkeypatch.setattr(V, "model_path", lambda: tmp_path / "none.onnx")
     assert isinstance(V.default_embedder(), V.SpectralEmbedder)
+
+
+def test_a_renamed_line_of_the_notes_keeps_its_link_to_the_transcript(store):
+    note = store.create_note("Call")
+    chunk(store, note["id"], 0, [(1, 5), (2, 5)])
+    S.settle(store, note["id"])
+    segs = store.segments(note["id"])
+    links.save(store, note["id"], {links.line_key("- Speaker 2 will send the deck."): [segs[1]["id"]]})
+    store.update_note(note["id"], summary="### Next\n- Speaker 2 will send the deck.")
+    assert list(links.for_note(store, note["id"])) == [links.line_key("Speaker 2 will send the deck.")]
+    S.rename(store, note["id"], "s2", "Priya")
+    got = links.for_note(store, note["id"])
+    assert list(got) == [links.line_key("Priya will send the deck.")] and got[list(got)[0]][0]["id"] == segs[1]["id"]

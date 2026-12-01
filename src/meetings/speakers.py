@@ -529,12 +529,31 @@ def rename(store, note_id: str, speaker_id: str, name: str) -> dict:
                 if summary != note["summary"]:
                     store.db.execute("UPDATE notes SET summary=? WHERE id=?", (summary, note_id))
                     store._reindex(note_id)
+                    _rekey_links(store, note_id, note["summary"].split("\n"), summary.split("\n"))
         store.db.execute("DELETE FROM known_voices WHERE note_id=? AND id IN (?, ?)", (note_id, sid, target))
         if name and target in vs:
             store.db.execute("INSERT INTO known_voices(note_id, id, name, voice) VALUES(?,?,?,?)",
                              (note_id, target, name, json.dumps([round(float(x), 5) for x in vs[target]["vec"]])))
         _touch(store, note_id)
     return for_page(store, note_id)
+
+
+def _rekey_links(store, note_id: str, old: list[str], new: list[str]) -> None:
+    """A line of the notes that changed with a rename keeps its link to the
+    transcript (links.py keys each link by the line's words). Call with
+    _write held. Never raises."""
+    try:
+        from . import links
+        links._table(store)
+        for a, b in zip(old, new):
+            if a == b:
+                continue
+            ka, kb = links.line_key(a), links.line_key(b)
+            if ka and kb:
+                store.db.execute("UPDATE OR REPLACE note_links SET line=? WHERE note_id=? AND line=?",
+                                 (links._hash(kb), note_id, links._hash(ka)))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def dismiss(store, note_id: str, speaker_id: str, name: str) -> dict:
