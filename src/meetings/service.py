@@ -124,7 +124,8 @@ class Service:
                 length = 0.0
             end = max(end, start + length)
             if not m.group(4) and not any(s["source"] == source and s["start_s"] < start + length
-                                          and s["end_s"] > start for s in segments):
+                                          and s["end_s"] > start for s in segments) \
+                    and not self.store.chunks_written(note_id, [f.name[:-len(".flac")]]):
                 # Saved before it was sent (Waffler before this check) and
                 # never written down: it waits again.
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))

@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS templates (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dropped_segments (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL);
+-- Chunks of audio whose lines are stored (recorder.py): stored with the
+-- lines, so a chunk whose file was not yet marked written down when
+-- Waffler closed is not written down a second time.
+CREATE TABLE IF NOT EXISTS written_chunks (
+  note_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(note_id, name));
 CREATE TABLE IF NOT EXISTS retries (
   note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (
@@ -174,6 +179,33 @@ def clean_text(text, limit: int) -> str:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _instant(iso):
+    """An ISO time as a moment, or None. "Z" or an offset; no zone is UTC."""
+    if not isinstance(iso, str) or not iso:
+        return None
+    try:
+        t = datetime.fromisoformat(iso.strip().replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _since(segments, rev: str) -> list:
+    """The lines made at or after `rev` (a note's transcript_rev). A line
+    with no time of its own is kept, and with no rev every line is."""
+    if not isinstance(segments, list):
+        return []
+    cut = _instant(rev)
+    if cut is None:
+        return segments
+    out = []
+    for s in segments:
+        made = _instant(s.get("created_at")) if isinstance(s, dict) else None
+        if made is None or made >= cut:
+            out.append(s)
+    return out
 
 
 def new_id() -> str:
@@ -316,7 +348,8 @@ class Store:
         """Remove everything said in a note: its transcript, its sessions,
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
-        for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments"):
+        for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments",
+                      "written_chunks"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -473,6 +506,7 @@ class Store:
                         "SELECT id,note_id FROM segments WHERE note_id=?", (note_id,))
         self.db.execute("DELETE FROM segments WHERE note_id=?", (note_id,))
         self.db.execute("DELETE FROM segments_fts WHERE note_id=?", (note_id,))
+        self.db.execute("DELETE FROM written_chunks WHERE note_id=?", (note_id,))
 
     def add_segments(self, note_id: str, segments: list[dict], touch: bool = True,
                      new_text: bool = False) -> list[dict]:
@@ -519,6 +553,41 @@ class Store:
                     out.append({**s, "id": sid, "text": text})
             if out and touch:
                 self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+        return out
+
+    def chunks_written(self, note_id: str, names) -> set[str]:
+        """Which of these chunks (recorder.chunk_name) already have their
+        lines stored."""
+        names = [n for n in names if isinstance(n, str)]
+        if not names:
+            return set()
+        marks = ",".join("?" * len(names))
+        return {r[0] for r in self.db.execute(
+            f"SELECT name FROM written_chunks WHERE note_id=? AND name IN ({marks})", (note_id, *names))}
+
+    def add_chunk_lines(self, note_id: str, segments: list[dict], chunks) -> list[dict]:
+        """A chunk's (or a part's) lines, stored with the record that those
+        chunks are written down, all or nothing. Lines for chunks already
+        recorded are not stored again: a quit between storing them and
+        marking the files leaves nothing twice."""
+        chunks = [c for c in dict.fromkeys(chunks or []) if isinstance(c, str)]
+        with self._write:
+            if chunks and len(self.chunks_written(note_id, chunks)) == len(chunks):
+                return []
+            own = not self.db.in_transaction
+            if own:
+                self.db.execute("BEGIN")
+            try:
+                out = self.add_segments(note_id, segments)
+                if self._is_live(note_id):
+                    self.db.executemany("INSERT OR IGNORE INTO written_chunks(note_id, name) VALUES(?,?)",
+                                        [(note_id, c) for c in chunks])
+                if own:
+                    self.db.execute("COMMIT")
+            except BaseException:
+                if own:
+                    self.db.execute("ROLLBACK")
+                raise
         return out
 
     def retext_segments(self, note_id: str, changes: list[tuple[str, str, str]],
@@ -860,7 +929,12 @@ class Store:
                     self.db.execute("UPDATE notes SET transcript_rev=? WHERE id=?", (rev, n["id"]))
                 if line_edits.take_dropped(self, n["id"], n.get("dropped_lines")):
                     self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), n["id"]))
-                self.add_segments(n["id"], n.get("segments", []), touch=False, new_text=taken)
+                # Lines made before the transcript was last made again are the
+                # old transcript's (the account keeps every line it was sent):
+                # a computer that never held them must not take them now.
+                held = self.db.execute("SELECT transcript_rev FROM notes WHERE id=?", (n["id"],)).fetchone()
+                segs = _since(n.get("segments", []), held["transcript_rev"] if held else "")
+                self.add_segments(n["id"], segs, touch=False, new_text=taken)
                 speakers.take_rows(self, n["id"], n.get("speakers"))
                 self._reindex(n["id"])
             for f in changes.get("folders", []):

@@ -945,6 +945,14 @@ class Recorder:
         heard: dict[str, np.ndarray] = {}
         done: list[Path] = []
         failed: TranscribeError | None = None
+        stored = self.store.chunks_written(job.note_id, [_stem(p) for p in job.files.values()])
+        for name, path in list(job.files.items()):
+            if _stem(path) in stored:               # its lines are stored already: never twice
+                if path.exists():
+                    _written(path, keep)
+                job.files.pop(name)
+        if stored and not job.files and not job.audio:
+            return
         sources = list(job.files.items()) + [(n, None) for n in job.audio if n not in job.files]
         for name, path in sources:
             try:
@@ -974,8 +982,8 @@ class Recorder:
                                           heard.get("system"), job.start_s)
         speakers.label_chunk(self.store, job.note_id, per_source,         # who said each line
                              {n: [(job.start_s, a)] for n, a in heard.items()}, settings)
-        for segs in per_source.values():
-            self.store.add_segments(job.note_id, segs)
+        self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs],
+                                   [_stem(p) for p in done])
         for path in done:
             if path.exists():
                 _written(path, keep)
@@ -1014,6 +1022,29 @@ def _written(path: Path, keep: bool) -> None:
         path.replace(path.with_name(path.name[:-len(".wait.flac")] + ".flac"))
     else:
         path.unlink(missing_ok=True)
+
+
+def _stem(path: Path) -> str:
+    """A chunk file's name without ".wait.flac" or ".flac" (chunk_name)."""
+    name = path.name
+    for end in (".wait.flac", ".flac"):
+        if name.endswith(end):
+            return name[:-len(end)]
+    return name
+
+
+def settle_written(store, note_id: str, keep: bool) -> int:
+    """Waiting chunks whose lines are already stored (Waffler closed between
+    storing them and marking the file) are marked written down now, not
+    sent again. Returns how many."""
+    files = waiting_files(note_id)
+    done = store.chunks_written(note_id, [_stem(f) for f in files])
+    n = 0
+    for f in files:
+        if _stem(f) in done and f.exists():
+            _written(f, keep)
+            n += 1
+    return n
 
 
 def _parts(files: list[Path], span_s: float) -> list[tuple[int, float, dict]]:
@@ -1100,6 +1131,7 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
     settings = store.settings()
     keep = settings.get("keep_audio", True)
     total, done = 0, 0
+    settle_written(store, note_id, keep)
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
         parts = _parts(waiting_files(note_id), part_seconds(settings))
@@ -1118,8 +1150,8 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
         if "mic" in per_source and "system" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
         speakers.label_chunk(store, note_id, per_source, _pieces(sources, per_source, settings), settings)
-        for segs in per_source.values():
-            total += len(store.add_segments(note_id, segs))
+        total += len(store.add_chunk_lines(note_id, [s for segs in per_source.values() for s in segs],
+                                           [_stem(f) for chunks in sources.values() for _, f in chunks]))
         for chunks in sources.values():
             for _, f in chunks:
                 _written(f, keep)
