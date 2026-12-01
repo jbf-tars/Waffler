@@ -93,6 +93,29 @@ _state = {
 }
 
 
+# Run just before the updater ends the process: Waffler's safe stop
+# (src/safe_exit.py), so a meeting is never cut off by an update.
+_before_exit = None
+
+
+def set_before_exit(fn) -> None:
+    """What to run before the updater ends the process (None for nothing)."""
+    global _before_exit
+    _before_exit = fn
+
+
+def _exit_process(code: int = 0) -> None:
+    """End the process for the update, after the safe stop. A failing safe
+    stop never keeps the old copy running."""
+    fn = _before_exit
+    if fn is not None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            _log(f"before-exit step failed: {type(e).__name__}")
+    os._exit(code)
+
+
 def _log(msg: str) -> None:
     """Append to ~/.waffler-hosted/app.log. Mirrors app._log_to_file but local
     to avoid an import cycle. Silent on any failure."""
@@ -838,7 +861,7 @@ def _install_windows(exe_path: Path) -> None:
     # Exit promptly so the batch's kill_loop finds nothing to wait on and the
     # installer runs against fully-unlocked files.
     time.sleep(0.2)
-    os._exit(0)
+    _exit_process(0)
 
 
 def _hdiutil_attach(dmg_path: Path) -> tuple[str, str]:
@@ -1081,4 +1104,4 @@ rm -f "$0"
         stderr=subprocess.DEVNULL,
     )
     time.sleep(0.5)
-    os._exit(0)
+    _exit_process(0)

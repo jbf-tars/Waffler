@@ -5636,7 +5636,13 @@ function showRestartBanner(reason) {
     }
     try {
       if (window.pywebview?.api?.restart_app) {
-        await pywebview.api.restart_app();
+        const r = await pywebview.api.restart_app();
+        // A meeting is being recorded or written up: Waffler restarts by
+        // itself once it's saved, and says so.
+        if (r && r.deferred) {
+          showToast(r.message || "Waffler will restart once your meeting is saved.", 'info');
+          dismiss();
+        }
       } else {
         showToast('Quit and reopen Waffler to use it.', 'info');
         dismiss();

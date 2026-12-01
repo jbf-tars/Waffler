@@ -172,6 +172,7 @@ import pipeline_watchdog as _pw
 import unsent as _unsent
 import tray_state as _tray_state
 import quit_flow as _quit_flow
+import safe_exit as _safe_exit
 import first_run as _first_run
 import journal_data as _journal
 import stats_insights as _stats_insights
@@ -232,6 +233,10 @@ from user_messages import (
     UPDATE_INSTALL_FAILED,
     UPDATE_NO_INSTALLER,
     UPDATE_WAITING,
+    UPDATE_WAITING_MEETING,
+    RESTART_WAITING_MEETING,
+    MEETING_SAVING_HEADING,
+    MEETING_SAVING_BODY,
     EDIT_EMPTY,
     EDIT_FAILED,
     EDIT_NOT_EDITABLE,
@@ -705,6 +710,64 @@ def _words_kept_message(on_clipboard: bool, in_journal: bool, pasted: bool = Fal
     return "That dictation didn't go through. Please try again."
 
 
+# "Restart Waffler" asked during a meeting waits for it (Api.restart_app).
+_restart_deferred = [False]
+
+
+def _relaunch_and_exit():
+    """Start a new Waffler that opens once this one has gone, then end this
+    one through the safe stop (Api.restart_app says why each platform does
+    it this way). Raises when the new one could not be started."""
+    import subprocess
+    import sys
+    # Saved before the new one starts: on Windows it starts at once and would
+    # find this one still holding the single-instance lock.
+    _safe_stop.run()
+    if _platform.system() == "Darwin":
+        from pathlib import Path
+        p = Path(sys.executable)
+        # Walk up to the .app bundle: typically
+        # /Applications/Waffler.app/Contents/MacOS/Waffler
+        for _ in range(5):
+            if p.suffix == ".app":
+                break
+            p = p.parent
+
+        if p.suffix == ".app":
+            # Detached "wait for parent to die, then relaunch" shell.
+            # Escape single quotes in the bundle path so paths
+            # containing apostrophes (rare but possible) survive.
+            bundle_path = str(p).replace("'", "'\\''")
+            parent_pid = os.getpid()
+            script = (
+                f"while kill -0 {parent_pid} 2>/dev/null; "
+                f"do sleep 0.1; done; "
+                f"/usr/bin/open -n '{bundle_path}'"
+            )
+            subprocess.Popen(
+                ["/bin/sh", "-c", script],
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            # Source-run fallback: just re-exec ourselves immediately.
+            subprocess.Popen([sys.executable] + sys.argv)
+    else:  # Windows / Linux
+        subprocess.Popen([sys.executable] + sys.argv[1:])
+
+    # Quit promptly. On macOS the detached shell is already
+    # watching for us to die, so the sooner we go the faster the
+    # new instance launches. The 250ms delay just lets the IPC
+    # response flush back to the JS side first.
+    def _quit_after():
+        import time
+        time.sleep(0.25)
+        _safe_stop.exit(0)
+    threading.Thread(target=_quit_after, daemon=True).start()
+
+
 def _update_would_interrupt(pipeline) -> str:
     """What a restart to update would cut off, or "" when nothing would:
     a recording, a dictation still being processed, a paste still putting
@@ -764,8 +827,23 @@ def _get_meetings():
                 from meetings_ctl import MeetingsController
             _meetings = MeetingsController(log=_log_to_file, on_change=_meetings_changed,
                                            on_account_change=_account_changed)
-            atexit.register(_meetings.shutdown)
+            atexit.register(_meetings.shutdown)   # a last resort: every way out runs _safe_stop first
         return _meetings
+
+
+def _tell_meeting_saving():
+    """Quitting during a meeting: the small pill says why Waffler takes a
+    moment. The pill is its own process, so it shows while this one saves."""
+    if _pipeline is not None:
+        _pipeline._show_toast_safe("info", MEETING_SAVING_HEADING, MEETING_SAVING_BODY,
+                                   timeout=int(_safe_exit.MEETING_SAVE_S))
+
+
+# Every way Waffler ends (quit, update, restart, a signal) runs this first: a
+# meeting still recording is stopped and saved (src/safe_exit.py). Meetings
+# never opened are left unopened.
+_safe_stop = _safe_exit.SafeStop(lambda: _meetings, log=_log_to_file,
+                                 tell_user=_tell_meeting_saving)
 
 
 def _meetings_changed():
@@ -1623,6 +1701,17 @@ class Api:
             if busy:
                 _log_to_file(f"[update] install waits: {busy}")
                 return {"ok": False, "busy": True, "error": UPDATE_WAITING}
+            # Nor while a meeting is recorded or written up: the window tries
+            # again by itself, so the update happens once it is saved.
+            meeting = _safe_stop.busy()
+            if meeting:
+                _log_to_file(f"[update] install waits: {meeting}")
+                return {"ok": False, "busy": True, "error": UPDATE_WAITING_MEETING}
+            # The safe stop runs before the installer (on Windows its helper
+            # force-closes Waffler within seconds), and again as the updater
+            # ends the process.
+            _safe_stop.run()
+            updater.set_before_exit(_safe_stop.run)
             updater.install_and_restart(installer_path)
             return {"ok": True}  # usually unreachable — process exits
         except Exception as e:
@@ -5163,7 +5252,7 @@ class Api:
             previous implementation called ``open -n`` *while we were
             still running*, which Launch Services sometimes collapses
             into a "bring existing to front" no-op for signed/notarized
-            bundles — even with ``-n``. The 600ms ``os._exit(0)`` then
+            bundles — even with ``-n``. The 600ms hard exit then
             killed us with no new instance ever spawned. Waiting for the
             old PID to die first removes the race: by the time
             ``open -n`` runs, Launch Services has nothing to collapse.
@@ -5171,53 +5260,29 @@ class Api:
             Windows installer puts ``Waffler.exe`` at the same path
             we're running from, and there's no instance management
             overhead.
+
+        While a meeting is recorded or written up the restart waits for it
+        (``deferred``, with a sentence for the window) and happens by itself
+        once the meeting is saved. It ends through the safe stop
+        (src/safe_exit.py, _relaunch_and_exit), never by a bare hard exit.
         """
-        import subprocess
-        import sys
         try:
-            if _platform.system() == "Darwin":
-                from pathlib import Path
-                p = Path(sys.executable)
-                # Walk up to the .app bundle: typically
-                # /Applications/Waffler.app/Contents/MacOS/Waffler
-                for _ in range(5):
-                    if p.suffix == ".app":
-                        break
-                    p = p.parent
+            if _restart_deferred[0]:
+                return {"ok": True, "deferred": True, "message": RESTART_WAITING_MEETING}
 
-                if p.suffix == ".app":
-                    # Detached "wait for parent to die, then relaunch" shell.
-                    # Escape single quotes in the bundle path so paths
-                    # containing apostrophes (rare but possible) survive.
-                    bundle_path = str(p).replace("'", "'\\''")
-                    parent_pid = os.getpid()
-                    script = (
-                        f"while kill -0 {parent_pid} 2>/dev/null; "
-                        f"do sleep 0.1; done; "
-                        f"/usr/bin/open -n '{bundle_path}'"
-                    )
-                    subprocess.Popen(
-                        ["/bin/sh", "-c", script],
-                        start_new_session=True,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                else:
-                    # Source-run fallback: just re-exec ourselves immediately.
-                    subprocess.Popen([sys.executable] + sys.argv)
-            else:  # Windows / Linux
-                subprocess.Popen([sys.executable] + sys.argv[1:])
+            def later():
+                try:
+                    _relaunch_and_exit()
+                except Exception as e:
+                    _log_to_file(f"restart_app error: {e}")
+                finally:
+                    _restart_deferred[0] = False
 
-            # Quit promptly. On macOS the detached shell is already
-            # watching for us to die, so the sooner we go the faster the
-            # new instance launches. The 250ms delay just lets the IPC
-            # response flush back to the JS side first.
-            def _quit_after():
-                import time
-                time.sleep(0.25)
-                os._exit(0)
-            threading.Thread(target=_quit_after, daemon=True).start()
+            if _safe_stop.busy():
+                _restart_deferred[0] = True
+                _safe_exit.run_when_idle(_safe_stop.busy, later, log=_log_to_file)
+                return {"ok": True, "deferred": True, "message": RESTART_WAITING_MEETING}
+            _safe_exit.run_when_idle(_safe_stop.busy, _relaunch_and_exit, log=_log_to_file)
             return {"ok": True}
         except Exception as e:
             _log_to_file(f"restart_app error: {e}")
@@ -10387,18 +10452,23 @@ def _tray_check_for_updates(icon=None, item=None):
 
 def _tray_quit(icon=None, item=None):
     """Actually quit the app: the Mac menu bar's Quit, or the Windows tray's."""
-    _quit_app("Quit from the menu bar or tray")
+    _quit_from_menu("Quit from the menu bar or tray")
 
 
 # ── Quitting ──────────────────────────────────────────────────────────
 # Every way of quitting runs the same shutdown (src/quit_flow.py), which also
-# ends the process outright if it is still running 2 s later.
+# ends the process outright if it is still running 2 s later, or once a
+# meeting has had time to be saved (src/safe_exit.py) when one is running.
 _quit_controller = None
 _quit_controller_lock = threading.Lock()
 
 
 def _quit_steps():
-    """The shutdown every quit runs, in order."""
+    """The shutdown every quit runs, in order. A meeting is saved first, and
+    only then may the window go (``_should_quit``)."""
+    def save_meeting():
+        _safe_stop.run()
+
     def mark_quitting():
         global _should_quit
         _should_quit = True  # the closing handler now lets the window go
@@ -10427,7 +10497,8 @@ def _quit_steps():
         elif _window_ref:
             _window_ref.destroy()
 
-    return [("mark quitting", mark_quitting), ("tray", stop_tray), ("end app", end_app)]
+    return [("meeting", save_meeting), ("mark quitting", mark_quitting), ("tray", stop_tray),
+            ("end app", end_app)]
 
 
 def _remove_mac_status_item(item):
@@ -10444,8 +10515,39 @@ def _quit_app(reason):
     global _quit_controller
     with _quit_controller_lock:
         if _quit_controller is None:
-            _quit_controller = _quit_flow.QuitController(_quit_steps(), log=_log_to_file)
+            _quit_controller = _quit_flow.QuitController(
+                _quit_steps(), log=_log_to_file,
+                grace_s=lambda: _safe_stop.grace_s(_quit_flow.QUIT_GRACE_S))
     return _quit_controller.quit(reason)
+
+
+def _quit_from_menu(reason):
+    """The menu bar's Quit runs on the main thread: a meeting being saved
+    there would freeze Waffler, so the quit runs on a thread of its own."""
+    if _safe_stop.busy():
+        threading.Thread(target=_quit_app, args=(reason,), daemon=True,
+                         name="quit-saving-meeting").start()
+        return
+    _quit_app(reason)
+
+
+def _quit_from_appkit(reason):
+    """A quit AppKit is asking about (Cmd-Q, the app menu, the Dock, log out,
+    AppleScript). True lets the app terminate now.
+
+    With a meeting to save, this terminate is turned down and the quit runs
+    on a thread: AppKit waits on the main thread, so saving there would
+    freeze the window. Once the meeting is saved the quit's last step asks
+    AppKit to terminate again, and with ``_should_quit`` set it goes. A
+    second Cmd-Q while the meeting is saved does not cut it short."""
+    if _quit_controller is not None and _quit_controller.quitting and not _should_quit:
+        return False
+    if _safe_stop.busy():
+        threading.Thread(target=_quit_app, args=(reason,), daemon=True,
+                         name="quit-saving-meeting").start()
+        return False
+    _quit_app(reason)
+    return True
 
 
 def _on_overlay_quit_request():
@@ -10551,8 +10653,8 @@ def _on_window_closing():
         reason = _quit_flow.quit_reason(in_terminate=in_terminate, cmd_q=cmd_q,
                                         quit_event=quit_event)
         if reason:
-            _quit_app(reason)
-            return True  # allow the app to actually terminate
+            # True: allow the app to actually terminate (after saving a meeting).
+            return _quit_from_appkit(reason)
 
     # Otherwise (red-X) → hide window, keep running in background.
     if _window_ref:
@@ -10721,6 +10823,10 @@ def main():
         )
         _signal_focus()
         sys.exit(0)
+
+    # A termination signal (kill, a shutdown script) quits the normal way, so
+    # a meeting being recorded is saved first, not cut off (src/safe_exit.py).
+    _safe_exit.install_signal_handlers(_quit_app, log=_log_to_file)
 
     # 3.15.1: once, keep the vocabulary fixes this person relied on that
     # 3.15's stricter matcher stopped making (e.g. Whisper's "waffle" for

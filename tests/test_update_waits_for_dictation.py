@@ -38,10 +38,14 @@ def _lift(pipeline, monkeypatch, installed):
     logged = []
     ns = {"os": os, "_pipeline": pipeline, "_log_to_file": logged.append,
           "UPDATE_INSTALL_FAILED": um.UPDATE_INSTALL_FAILED,
-          "UPDATE_WAITING": um.UPDATE_WAITING, "DOWNLOAD_PAGE": um.DOWNLOAD_PAGE}
+          "UPDATE_WAITING": um.UPDATE_WAITING, "DOWNLOAD_PAGE": um.DOWNLOAD_PAGE,
+          # No meeting running (tests/test_quit_saves_meeting.py covers one).
+          "_safe_stop": types.SimpleNamespace(busy=lambda: "", run=lambda: None),
+          "UPDATE_WAITING_MEETING": um.UPDATE_WAITING_MEETING}
     exec(compile(ast.Module([helper, method], []), "<app.py>", "exec"), ns)
     fake = types.SimpleNamespace(
         get_progress=lambda: {"path": "C:/t/Waffler-Setup-3.15.0.exe"},
+        set_before_exit=lambda fn: None,
         install_and_restart=lambda p: installed.append(p))
     import src
     monkeypatch.setattr(src, "updater", fake, raising=False)
