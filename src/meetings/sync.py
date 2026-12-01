@@ -111,6 +111,9 @@ def _note_ok(n, latest: datetime) -> bool:
                 or not _when_ok(s.get("ended_at"), latest, needed=False) \
                 or not _number_ok(s.get("n")) or not _number_ok(s.get("offset_s")):
             return False
+    dropped = n.get("dropped_lines", [])               # lines deleted there (line_edits.py)
+    if not isinstance(dropped, list) or len(dropped) > MAX_PARTS * 2 or not all(_id_ok(i) for i in dropped):
+        return False
     for s in segments:
         if not isinstance(s, dict) or not _id_ok(s.get("id")) or s.get("note_id", n["id"]) != n["id"] \
                 or not _text_ok(s, MAX_TEXT, "text") or not _text_ok({"source": "mic", **s}, MAX_NAME, "source") \

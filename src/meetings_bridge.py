@@ -209,6 +209,8 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             ctl.delete(note_id)
             _engine("links").forget_orphans(store)
             return {"ok": True}
+    if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "segments":
+        return _lines(svc, seg, method, body, note_or_404, full)
     if len(seg) == 3 and seg[0] == "notes":
         note_id, what = seg[1], seg[2]
         if what == "audio" and method == "DELETE":
@@ -348,4 +350,29 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             raise _Reply(404, "Not found.")
         return nt.listing(store)["templates"]
 
+    raise _Reply(404, "Not found.")
+
+
+def _lines(svc, seg, method, body, note_or_404, full):
+    """Correct one transcript line (PATCH /notes/<id>/segments/<line id>
+    {text}) or delete some (POST /notes/<id>/segments/delete {ids}).
+    line_edits.py keeps either from coming back through sync."""
+    edits = _engine("line_edits")
+    note_id = seg[1]
+    note_or_404(note_id)
+    if len(seg) == 4 and seg[3] != "delete" and method == "PATCH":
+        if not " ".join(str(body.get("text") or "").split()):
+            raise _Reply(400, "A line can't be empty. Delete it instead.")
+        if not edits.edit_line(svc.store, note_id, seg[3], body.get("text")):
+            raise _Reply(404, "That line is no longer there.")
+        return full(note_id)
+    if seg[3:] == ["delete"] and method == "POST":
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+            raise _Reply(400, "Choose the lines to delete.")
+        state = svc.state() or {}
+        if state.get("recording") and state.get("note_id") == note_id:
+            raise _Reply(409, "Lines can be deleted once the recording ends.")
+        edits.delete_lines(svc.store, note_id, ids)
+        return full(note_id)
     raise _Reply(404, "Not found.")
