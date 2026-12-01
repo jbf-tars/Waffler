@@ -260,7 +260,13 @@ class MeetingsController:
         if svc.state().get("recording"):
             return {"ok": True, **self.state()}
         try:
-            note = svc.start_recording(template_id="general")
+            # The template for new meetings, as the Meetings page uses ("General"
+            # unless the person picked another).
+            try:
+                from src.meetings import note_templates
+            except ImportError:
+                from meetings import note_templates
+            note = svc.start_recording(template_id=note_templates.default_id(svc.store))
         except Exception as e:  # noqa: BLE001 — a plain sentence for the person, the type for the log
             self._log(f"[meetings] start failed: {type(e).__name__}: {e}")
             return {"ok": False, "error": str(e) or "The recording couldn't start.", **self.state()}

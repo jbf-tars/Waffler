@@ -311,7 +311,7 @@ class Service:
             if not note or note["deleted"]:
                 raise KeyError(note_id)
         else:
-            note = self.store.create_note(template_id=template_id or "voice-note")
+            note = self.store.create_note(template_id=template_id or "general")
         try:
             self.recorder.start(note["id"])
         except Exception:
@@ -486,8 +486,9 @@ class Service:
                 # notes, then go to the writer Plus rests for (below).
                 plus_stopped = self._tidy_lines(note_id, fall_back=False)
             template = self.store.template(note["template_id"])
-            title, notes = llm.write_notes(
-                self.store.transcript_text(note_id), note["my_notes"], template["prompt"],
+            from . import links            # notes that say which transcript lines they came from
+            title, notes = links.write_linked_notes(
+                self.store, note_id, note["my_notes"], template["prompt"],
                 self.store.settings(), backend=self.llm_backend, when=_when(note["created_at"]))
             # The transcript is whole: no error is left, but a meeting cut
             # short by Waffler closing still says where it stops.

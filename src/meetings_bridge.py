@@ -48,6 +48,16 @@ def _notes_need_key() -> str:
     return llm.NOTES_NEED_KEY
 
 
+def _engine(name: str):
+    """One of the engine's modules (src/meetings/<name>.py), however the
+    engine was imported."""
+    import importlib
+    try:
+        return importlib.import_module(f"src.meetings.{name}")
+    except ImportError:
+        return importlib.import_module(f"meetings.{name}")
+
+
 def _decode_failure(e: Exception) -> dict | None:
     """audio_decode's answer for an import it refused, or None. By module
     name, not isinstance: the engine may be imported as src.meetings or as
@@ -101,6 +111,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         part = svc.recorder.progress.get(note_id, "")
         if part and note.get("status") == "processing":
             note["progress"] = part
+        # Where each line of the notes came from: {line's plain words: the
+        # transcript lines}. Empty for a meeting written before links existed.
+        note["links"] = _engine("links").for_note(store, note_id)
         return note
 
     def state() -> dict:
@@ -128,7 +141,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "local": local,
                 "local_whisper_available": False, "key_store": "waffler",
                 "system_audio_supported": SystemSource.supported(), "waffler_keys_available": False,
-                "data_dir": "", "templates": store.templates(), "folders": store.folders(), "state": state()}
+                "data_dir": "", "templates": _engine("note_templates").listing(store)["templates"],
+                "default_template": _engine("note_templates").default_id(store),
+                "folders": store.folders(), "state": state()}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -192,6 +207,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if method == "DELETE":
             note_or_404(note_id)
             ctl.delete(note_id)
+            _engine("links").forget_orphans(store)
             return {"ok": True}
     if len(seg) == 3 and seg[0] == "notes":
         note_id, what = seg[1], seg[2]
@@ -222,8 +238,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if svc.state().get("recording"):
             raise _Reply(409, "Already recording.")
         note_id = body.get("note_id")
+        # A new meeting gets the template picked for it, or the one for new meetings.
+        template_id = body.get("template_id") or (None if note_id else _engine("note_templates").default_id(store))
         try:
-            note = svc.start_recording(note_id, body.get("template_id"))
+            note = svc.start_recording(note_id, template_id)
         except KeyError:
             raise _Reply(404, "That note no longer exists.") from None
         except RuntimeError as e:
@@ -274,7 +292,26 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
     if seg == ["ask"] and method == "POST":
         if not str(body.get("question") or "").strip():
             raise _Reply(400, "Ask a question.")
-        return svc.ask(body["question"], body.get("note_id") or None, body.get("history") or [])
+        if body.get("note_id"):
+            # One meeting, during it or after: the answer can point at transcript lines.
+            return _engine("ask_note").ask(svc, body["question"], body["note_id"], body.get("history") or [])
+        return svc.ask(body["question"], None, body.get("history") or [])
+    if seg == ["ask", "starters"] and method == "GET":
+        return {"live": _engine("ask_note").LIVE_STARTERS}
+
+    # ── saved prompts (typed with "/" in Ask) ───────────────────────────────
+    if seg and seg[0] == "prompts":
+        sp = _engine("saved_prompts")
+        if method in ("POST", "PUT") and len(seg) == (1 if method == "POST" else 2):
+            try:
+                sp.save(store, body.get("name"), body.get("prompt"), seg[1] if method == "PUT" else None)
+            except ValueError as e:
+                raise _Reply(400, str(e)) from None
+        elif method == "DELETE" and len(seg) == 2:
+            sp.delete(store, seg[1])
+        elif not (method == "GET" and len(seg) == 1):
+            raise _Reply(404, "Not found.")
+        return sp.listing(store)
 
     # ── folders and templates ───────────────────────────────────────────────
     if seg and seg[0] == "folders":
@@ -288,14 +325,27 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             raise _Reply(404, "Not found.")
         return store.folders()
     if seg and seg[0] == "templates":
-        if method == "POST" and len(seg) == 1:
-            store.save_template(str(body.get("name") or ""), str(body.get("prompt") or ""))
-        elif method == "PUT" and len(seg) == 2:
-            store.save_template(str(body.get("name") or ""), str(body.get("prompt") or ""), seg[1])
+        nt = _engine("note_templates")
+        if seg == ["templates", "default"] and method == "PUT":
+            try:
+                nt.set_default(store, str(body.get("id") or ""))
+            except KeyError:
+                raise _Reply(404, "That template no longer exists.") from None
+            return nt.listing(store)
+        if method in ("POST", "PUT") and len(seg) == (1 if method == "POST" else 2):
+            # A template of sections (the page's editor), or a plain instruction
+            # (stand-alone Natter's Settings).
+            sections = body.get("sections")
+            if not isinstance(sections, list):
+                sections = [{"heading": "", "instruction": str(body.get("prompt") or "")}]
+            try:
+                nt.save(store, body.get("name"), sections, seg[1] if method == "PUT" else None)
+            except ValueError as e:
+                raise _Reply(400, str(e)) from None
         elif method == "DELETE" and len(seg) == 2:
             store.delete_template(seg[1])
         elif not (method == "GET" and len(seg) == 1):
             raise _Reply(404, "Not found.")
-        return store.templates()
+        return nt.listing(store)["templates"]
 
     raise _Reply(404, "Not found.")
