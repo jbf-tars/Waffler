@@ -111,7 +111,7 @@ class Service:
             if not note or note["deleted"]:
                 raise KeyError(note_id)
         else:
-            note = self.store.create_note(template_id=template_id or "voice-note")
+            note = self.store.create_note(template_id=template_id or "general")
         try:
             self.recorder.start(note["id"])
         except Exception:

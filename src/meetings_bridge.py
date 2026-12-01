@@ -141,7 +141,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "local": local,
                 "local_whisper_available": False, "key_store": "waffler",
                 "system_audio_supported": SystemSource.supported(), "waffler_keys_available": False,
-                "data_dir": "", "templates": store.templates(), "folders": store.folders(), "state": state()}
+                "data_dir": "", "templates": _engine("note_templates").listing(store)["templates"],
+                "default_template": _engine("note_templates").default_id(store),
+                "folders": store.folders(), "state": state()}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -236,8 +238,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if svc.state().get("recording"):
             raise _Reply(409, "Already recording.")
         note_id = body.get("note_id")
+        # A new meeting gets the template picked for it, or the one for new meetings.
+        template_id = body.get("template_id") or (None if note_id else _engine("note_templates").default_id(store))
         try:
-            note = svc.start_recording(note_id, body.get("template_id"))
+            note = svc.start_recording(note_id, template_id)
         except KeyError:
             raise _Reply(404, "That note no longer exists.") from None
         except RuntimeError as e:
@@ -307,14 +311,27 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             raise _Reply(404, "Not found.")
         return store.folders()
     if seg and seg[0] == "templates":
-        if method == "POST" and len(seg) == 1:
-            store.save_template(str(body.get("name") or ""), str(body.get("prompt") or ""))
-        elif method == "PUT" and len(seg) == 2:
-            store.save_template(str(body.get("name") or ""), str(body.get("prompt") or ""), seg[1])
+        nt = _engine("note_templates")
+        if seg == ["templates", "default"] and method == "PUT":
+            try:
+                nt.set_default(store, str(body.get("id") or ""))
+            except KeyError:
+                raise _Reply(404, "That template no longer exists.") from None
+            return nt.listing(store)
+        if method in ("POST", "PUT") and len(seg) == (1 if method == "POST" else 2):
+            # A template of sections (the page's editor), or a plain instruction
+            # (stand-alone Natter's Settings).
+            sections = body.get("sections")
+            if not isinstance(sections, list):
+                sections = [{"heading": "", "instruction": str(body.get("prompt") or "")}]
+            try:
+                nt.save(store, body.get("name"), sections, seg[1] if method == "PUT" else None)
+            except ValueError as e:
+                raise _Reply(400, str(e)) from None
         elif method == "DELETE" and len(seg) == 2:
             store.delete_template(seg[1])
         elif not (method == "GET" and len(seg) == 1):
             raise _Reply(404, "Not found.")
-        return store.templates()
+        return nt.listing(store)["templates"]
 
     raise _Reply(404, "Not found.")
