@@ -54,7 +54,6 @@ class FastSource(Source):
 
     def start(self):
         self.starts += 1
-        self.given = 0.0 if self.starts > 1 else self.given
 
     def stop(self):
         pass

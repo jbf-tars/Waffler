@@ -130,6 +130,8 @@ class MeetingsController:
                 t = time.time()
                 self._service = Service()
                 self._service.account_sync = self._account_round
+                # A microphone lost during a meeting: the page and the menu bar hear at once.
+                self._service.on_change = self._on_change
                 # Meetings Waffler could not finish (a part not written down,
                 # notes not written) are tried again by themselves from now on.
                 self._service.start_retry_loop()

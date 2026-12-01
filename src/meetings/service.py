@@ -60,7 +60,10 @@ class Service:
         self._note_waiting()
         self.recorder = Recorder(self.store, source_factory=source_factory,
                                  transcribe_backend=transcribe_backend, on_idle=self._after_recording,
-                                 on_stuck=self._schedule_retry)
+                                 on_stuck=self._schedule_retry, on_warning=self._changed)
+        # Called when something the page shows changes on its own (a warning
+        # during a recording): src/meetings_ctl.py passes the app's.
+        self.on_change = None
         # Retries (start_retry_loop): the clock and the network check are
         # replaced in tests.
         self.clock = time.time
@@ -195,6 +198,13 @@ class Service:
                 self.sync_soon()
                 threading.Event().wait(every_s)
         threading.Thread(target=loop, daemon=True, name="natter-autosync").start()
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:  # noqa: BLE001
+                pass
 
     # ── trying again by itself ──────────────────────────────────────────────
     def _schedule_retry(self, note_id: str) -> None:
