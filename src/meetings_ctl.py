@@ -30,8 +30,7 @@ SYNC_BUSY = "A sync is still running. Try again in a moment."
 WATCH_EVERY_S = 1.5                           # how often a meeting being worked on is looked at
 MEETING_RECORDING = "a meeting is being recorded"      # busy(): why an update or restart waits
 MEETING_WRITING = "a meeting is being written up"
-SHUTDOWN_SAVE_S = 30.0                        # quitting: how long saving a meeting may take
-SHUTDOWN_POLL_S = 0.2
+SHUTDOWN_SAVE_S = 10.0                        # quitting: how long stopping a meeting (its last audio to disk) may take
 
 
 def _account():
@@ -249,11 +248,12 @@ class MeetingsController:
     # ── recording ───────────────────────────────────────────────────────────
     def state(self) -> dict:
         if self._service is None:
-            return {"recording": False, "note_id": None, "elapsed_s": 0, "sources": [], "warnings": []}
+            return {"recording": False, "note_id": None, "elapsed_s": 0, "sources": [], "warnings": [],
+                    "sources_down": []}
         s = self._service.state()
         return {"recording": bool(s.get("recording")), "note_id": s.get("note_id"),
                 "elapsed_s": s.get("elapsed_s") or 0, "sources": s.get("sources") or [],
-                "warnings": s.get("warnings") or []}
+                "warnings": s.get("warnings") or [], "sources_down": s.get("sources_down") or []}
 
     def start(self) -> dict:
         svc = self._svc()
@@ -383,8 +383,7 @@ class MeetingsController:
         try:
             if svc.state().get("recording"):
                 return MEETING_RECORDING
-            rec = svc.recorder
-            if rec.busy("") or getattr(rec, "_finishing", None):
+            if svc.recorder.busy_any():
                 return MEETING_WRITING
             if self._writing:
                 return MEETING_WRITING
@@ -393,20 +392,31 @@ class MeetingsController:
         return ""
 
     def shutdown(self, timeout: float = SHUTDOWN_SAVE_S) -> None:
-        """A recording still running is stopped, and Waffler waits (up to
-        `timeout` seconds in all) until what was recorded is saved. Every way
-        Waffler ends comes here first (src/safe_exit.py)."""
+        """A recording still running is stopped, which puts the last of its
+        audio on disk, and Waffler waits no more than `timeout` seconds for
+        that. It does not wait for the transcriber: what was recorded is
+        written down, and its notes written, the next time Waffler starts
+        (the engine finishes a meeting it was closed in the middle of). Every
+        way Waffler ends comes here first (src/safe_exit.py)."""
         svc = self._service
         if svc is None:
             return
-        deadline = time.monotonic() + float(timeout)
         try:
-            if svc.state().get("recording"):
-                self._log("[meetings] stopping a running recording before quit")
-                svc.stop_recording()
-            while time.monotonic() < deadline and svc.recorder.busy(""):
-                time.sleep(SHUTDOWN_POLL_S)
-            if svc.recorder.busy(""):
-                self._log("[meetings] quit: the last of the meeting was still being saved")
+            if not svc.state().get("recording"):
+                return
         except Exception as e:  # noqa: BLE001
             self._log(f"[meetings] shutdown: {type(e).__name__}")
+            return
+        self._log("[meetings] stopping a running recording before quit")
+        done = threading.Event()
+
+        def stop():
+            try:
+                svc.stop_recording()
+            except Exception as e:  # noqa: BLE001
+                self._log(f"[meetings] shutdown: {type(e).__name__}")
+            finally:
+                done.set()
+        threading.Thread(target=stop, daemon=True, name="meetings-stop-at-quit").start()
+        if not done.wait(float(timeout)):
+            self._log("[meetings] quit: the last of the meeting was still being saved")

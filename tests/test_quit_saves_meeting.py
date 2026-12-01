@@ -8,8 +8,9 @@ or "Restart Waffler" during a meeting lost the end of it.
 
 Now there is one safe stop (src/safe_exit.py) that every way out goes
 through: Quit (menu, Cmd-Q, Dock, AppleScript), the update, the restart and
-a termination signal. It stops a running recording and waits for what was
-recorded to be saved, and the backstop gives it the time that takes. An
+a termination signal. It stops a running recording (its last audio goes to
+disk), and the backstop gives it the few seconds that takes; the rest is
+written down on the next start (tests/test_quit_during_meeting.py). An
 update or a restart waits until no meeting is being recorded or written up.
 
 Offline: fake meetings and a fake engine, no audio devices, no providers.
@@ -77,6 +78,9 @@ class FakeRecorder:
     def busy(self, note_id):
         return self.pending > 0 or note_id in self._finishing
 
+    def busy_any(self):
+        return self.pending > 0 or bool(self._finishing)
+
 
 class FakeService:
     """The engine, as far as MeetingsController.shutdown/busy look at it.
@@ -139,23 +143,24 @@ def test_busy_is_empty_before_meetings_are_ever_used():
     assert meetings_ctl.MeetingsController().busy() == ""
 
 
-def test_shutdown_stops_the_recording_and_waits_until_it_is_saved(monkeypatch):
-    svc = FakeService(recording=True)
-    c, mc = _ctl(svc)
-    monkeypatch.setattr(mc, "SHUTDOWN_POLL_S", 0.01)
-    c.shutdown(timeout=5)
-    assert svc.stopped == 1
-    assert svc.saved == ["chunk", "chunk"], "shutdown returned before the meeting was saved"
-    assert c.busy() == ""
-
-
-def test_shutdown_never_waits_longer_than_its_timeout(monkeypatch):
+def test_shutdown_stops_the_recording_and_leaves_the_writing_down_for_next_time():
+    """The stop puts the last audio on disk; the chunks still queued for the
+    transcriber are not waited for (the next start writes them down:
+    tests/test_quit_during_meeting.py)."""
     svc = FakeService(recording=True, save_each_s=10)
     c, mc = _ctl(svc)
-    monkeypatch.setattr(mc, "SHUTDOWN_POLL_S", 0.01)
     t = time.monotonic()
-    c.shutdown(timeout=0.2)
+    c.shutdown(timeout=5)
     assert time.monotonic() - t < 2
+    assert svc.stopped == 1
+    assert svc.recording is False
+
+
+def test_shutdown_with_no_recording_does_nothing():
+    svc = FakeService(recording=False)
+    c, mc = _ctl(svc)
+    c.shutdown(timeout=5)
+    assert svc.stopped == 0
 
 
 def test_stopping_a_meeting_counts_as_writing_up_until_the_notes_are_done(monkeypatch):

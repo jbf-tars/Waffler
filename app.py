@@ -831,6 +831,20 @@ def _get_meetings():
         return _meetings
 
 
+def _warm_up_meetings(delay_s: float = 3.0) -> None:
+    """At start, a little after the window: the meetings engine starts in the
+    background (src/meetings_ctl.py warm_up), so a meeting Waffler closed in
+    the middle of is finished, and anything waiting is tried again, even if
+    the Meetings tab is never opened."""
+    def run():
+        time.sleep(delay_s)
+        try:
+            _get_meetings().warm_up()
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[meetings] warm-up skipped: {type(e).__name__}")
+    threading.Thread(target=run, daemon=True, name="MeetingsWarmUp").start()
+
+
 def _tell_meeting_saving():
     """Quitting during a meeting: the small pill says why Waffler takes a
     moment. The pill is its own process, so it shows while this one saves."""
@@ -11207,6 +11221,8 @@ def main():
     # opens, then every couple of minutes. Signed out (or no account service
     # named), nothing is started and nothing is contacted.
     _account_begin_sync(delay_s=5.0)
+    # Meetings left unfinished (Waffler closed during one) are finished now.
+    _warm_up_meetings(delay_s=3.0)
 
     print("Waffler window launching...")
     # Start webview — this blocks until window is closed

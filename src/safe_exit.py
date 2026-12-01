@@ -3,13 +3,16 @@
 Quit (the menus, Cmd-Q, the Dock, AppleScript, log out), "Restart to
 update", "Restart Waffler" and a termination signal all end the process.
 Each goes through ``SafeStop`` first: a meeting still recording is stopped,
-and Waffler waits for what was recorded to be saved before it goes.
+which puts the last of its audio on disk, and then Waffler goes. It does not
+wait for the meeting to be written down: the audio is on disk as it is
+recorded, and the next start writes down what is left and writes the notes
+(src/meetings/service.py finishes a meeting Waffler closed in the middle of).
 
 An update or a restart is not something the person needs this second, so
 while a meeting is recorded or written up it waits (``run_when_idle``)
-instead of stopping it. A quit is asked for now, so it stops the meeting
-and saves it, and the quit backstop (src/quit_flow.py) is given the time
-that takes (``grace_s``).
+instead of stopping it. A quit is asked for now, so it stops the meeting,
+and the quit backstop (src/quit_flow.py) is given the few seconds that takes
+(``grace_s``).
 
 No AppKit and no meetings engine here: the caller hands in the meetings
 controller, so this runs in tests on any platform.
@@ -19,12 +22,12 @@ import threading
 import time
 from typing import Callable, Optional
 
-# How long saving a meeting may take at a quit (MeetingsController.shutdown:
-# the recorder's thread is joined, then what it recorded is saved).
-MEETING_SAVE_S = 35.0
+# How long stopping a meeting may take at a quit (MeetingsController.shutdown:
+# the recorder's thread is joined and the last of the audio saved to disk).
+MEETING_SAVE_S = 12.0
 # How long after a quit the process may still be running while a meeting is
-# saved, before the backstop ends it.
-MEETING_GRACE_S = MEETING_SAVE_S + 10.0
+# stopped, before the backstop ends it.
+MEETING_GRACE_S = MEETING_SAVE_S + 5.0
 # How often a waiting update or restart looks again.
 DEFER_POLL_S = 2.0
 
@@ -71,14 +74,15 @@ class SafeStop:
         return MEETING_GRACE_S if self.busy() else float(idle_s)
 
     def run(self) -> None:
-        """Stop a running meeting and wait (up to ``save_s``) until it is saved."""
+        """Stop a running meeting and wait (up to ``save_s``) until its last
+        audio is on disk."""
         with self._lock:
             m = self._meetings()
             if m is None:
                 return
             why = self.busy()
             if why:
-                self._safe_log(f"[exit] {why}: saving it before Waffler closes")
+                self._safe_log(f"[exit] {why}: stopping it before Waffler closes; the rest is finished next time")
                 try:
                     self._tell_user()
                 except Exception:
@@ -90,7 +94,7 @@ class SafeStop:
                 self._safe_log(f"[exit] saving the meeting failed: {type(e).__name__}: {e}")
                 return
             if why:
-                self._safe_log(f"[exit] meeting saved in {time.monotonic() - t:.1f}s")
+                self._safe_log(f"[exit] meeting stopped in {time.monotonic() - t:.1f}s")
 
     def exit(self, code: int = 0, hard_exit: Callable[[int], None] = os._exit) -> None:
         """Save, then end the process at once (restart, update)."""

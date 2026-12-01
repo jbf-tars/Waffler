@@ -647,6 +647,12 @@ class Recorder:
         with self._pending_lock:
             return self._pending > 0 or note_id in self._finishing
 
+    def busy_any(self) -> bool:
+        """True while any chunk waits for the transcriber or any note is
+        being finished (its last part written down)."""
+        with self._pending_lock:
+            return self._pending > 0 or bool(self._finishing)
+
     # start / stop ------------------------------------------------------------
     def start(self, note_id: str) -> dict:
         if self._state.recording:
