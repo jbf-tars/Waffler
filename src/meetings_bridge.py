@@ -297,7 +297,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if body.get("note_id"):
             # One meeting, during it or after: the answer can point at transcript lines.
             return _engine("ask_note").ask(svc, body["question"], body["note_id"], body.get("history") or [])
-        return svc.ask(body["question"], None, body.get("history") or [])
+        return svc.ask(body["question"], None, body.get("history") or [], cite=True)
     if seg == ["ask", "starters"] and method == "GET":
         return {"live": _engine("ask_note").LIVE_STARTERS}
 

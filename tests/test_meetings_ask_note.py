@@ -118,7 +118,7 @@ def ctl(tmp_path, monkeypatch):
     c.shutdown()
 
 
-def test_the_page_asks_one_meeting_with_links_and_all_meetings_as_before(ctl):
+def test_the_page_asks_one_meeting_with_links_and_all_meetings_too(ctl):
     from src import meetings_bridge
     svc = ctl._svc()
     note = svc.store.create_note()
@@ -127,6 +127,7 @@ def test_the_page_asks_one_meeting_with_links_and_all_meetings_as_before(ctl):
     r = meetings_bridge.handle(ctl, "POST", "/ask", {"question": "When?", "note_id": note["id"]})
     assert r["status"] == 200 and r["body"]["refs"]["2"]["id"] == "a2"
     r = meetings_bridge.handle(ctl, "POST", "/ask", {"question": "When?"})
-    assert r["status"] == 200 and "refs" not in r["body"]
+    # Across all meetings the answer points at moments too (ask_all.py), with the meeting named.
+    assert r["status"] == 200 and r["body"]["refs"]["2"]["note_id"] == note["id"]
     r = meetings_bridge.handle(ctl, "GET", "/ask/starters")
     assert [s["label"] for s in r["body"]["live"]] == [s["label"] for s in ask_note.LIVE_STARTERS]
