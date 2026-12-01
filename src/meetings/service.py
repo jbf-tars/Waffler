@@ -11,10 +11,23 @@ import numpy as np
 from . import audio_decode, audioproc, llm, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
-from .recorder import (CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, finish_waiting, retranscribe,
-                       save_chunks, waiting_files)
+from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, finish_waiting,
+                       retranscribe, save_chunks, waiting_files)
 from .store import Store
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
+
+
+# What a meeting says when Waffler closed while it was being recorded. It
+# stays once the meeting is finished: the recording stops there.
+INTERRUPTED_START = "Waffler closed while this was recording."
+INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
+
+
+def _clock_text(seconds: float) -> str:
+    """1:02:03 or 4:05, as a meeting's length is shown."""
+    s = int(max(0, seconds))
+    h, m, sec = s // 3600, s // 60 % 60, s % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
 def _when(iso: str) -> str:
@@ -30,17 +43,79 @@ class Service:
         self.store = store or Store()
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
-        self.store.recover_interrupted()
+        interrupted = self._take_interrupted()
         self._note_waiting()
         self.recorder = Recorder(self.store, source_factory=source_factory,
                                  transcribe_backend=transcribe_backend, on_idle=self._after_recording)
         self._enhancing: set[str] = set()
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
+        for note_id in interrupted:                # finished in the background, as a recording would be
+            self.recorder.finish_later(note_id)
         # Waffler's account (src/meetings_ctl.py): a function given the store
         # that syncs with the signed-in account, and does nothing when nobody
         # is signed in. The hub setting below is separate and still works.
         self.account_sync = None
+
+    def _take_interrupted(self) -> list[str]:
+        """Meetings Waffler closed in the middle of (recording, or being
+        written down): made ready to be finished, never just called ready.
+        Their audio still on its way to disk is taken as it is, their
+        recording is ended at the length of what was saved, and a meeting
+        cut short says so. Returns their ids, to finish. Never raises."""
+        try:
+            notes = self.store.interrupted_notes()
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for note_id, status in notes:
+            try:
+                out.append(self._recover(note_id, status))
+            except Exception:  # noqa: BLE001 - finished all the same; at worst its length is off
+                self.store.update_note(note_id, status="processing", touch=False)
+                out.append(note_id)
+        return out
+
+    def _recover(self, note_id: str, status: str) -> str:
+        import soundfile as sf
+        folder = audio_dir(note_id)
+        for tmp in folder.glob("*.tmp"):           # a file cut off as it was written
+            tmp.unlink(missing_ok=True)
+        for tail in folder.glob("s*_*.tail"):      # what was heard after the last chunk
+            stem = tail.name[:-len(".tail")]
+            if (folder / (stem + ".flac")).exists() or (folder / (stem + ".wait.flac")).exists():
+                tail.unlink(missing_ok=True)       # already in a chunk
+            else:
+                tail.replace(folder / (stem + ".wait.flac"))
+        segments = self.store.segments(note_id)
+        end = max([s["end_s"] for s in segments] or [0.0])
+        for f in folder.glob("s*_*.flac"):
+            m = _CHUNK.match(f.name)
+            if not m:
+                continue
+            start, source = int(m.group(2)) / 1000, m.group(3)
+            try:
+                info = sf.info(str(f))
+                length = info.frames / info.samplerate
+            except Exception:  # noqa: BLE001
+                length = 0.0
+            end = max(end, start + length)
+            if not m.group(4) and not any(s["source"] == source and s["start_s"] < start + length
+                                          and s["end_s"] > start for s in segments):
+                # Saved before it was sent (Waffler before this check) and
+                # never written down: it waits again.
+                f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        open_sessions = self.store.open_sessions(note_id)
+        note = self.store.get_note(note_id) or {}
+        cut_short = status == "recording" or bool(open_sessions)
+        fields = {"status": "processing"}
+        if cut_short:
+            duration = max(end, note.get("duration_s") or 0.0)
+            for sid in open_sessions:
+                self.store.end_session(sid, note_id, duration)
+            fields["error"] = INTERRUPTED.format(at=_clock_text(duration))
+        self.store.update_note(note_id, touch=False, **fields)
+        return note_id
 
     def _note_waiting(self) -> None:
         """A meeting whose audio was still waiting to be written down when
@@ -287,7 +362,10 @@ class Service:
             title, notes = llm.write_notes(
                 self.store.transcript_text(note_id), note["my_notes"], template["prompt"],
                 self.store.settings(), backend=self.llm_backend, when=_when(note["created_at"]))
-            fields = {"summary": notes, "status": "ready", "error": ""}
+            # The transcript is whole: no error is left, but a meeting cut
+            # short by Waffler closing still says where it stops.
+            kept = note["error"] if note["error"].startswith(INTERRUPTED_START) else ""
+            fields = {"summary": notes, "status": "ready", "error": kept}
             if title and not note["title_locked"]:
                 fields["title"] = title
             self.store.update_note(note_id, **fields)

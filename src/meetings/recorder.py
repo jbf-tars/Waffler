@@ -567,6 +567,12 @@ class Recorder:
                 self.progress[note_id] = f"Part {i} of {n}"
         return say
 
+    def finish_later(self, note_id: str) -> None:
+        """Finish a note whose recording has ended, on the worker: what still
+        waits is written down, then `on_idle` (the notes)."""
+        self._finishing.add(note_id)
+        self._jobs.put(("done", note_id))
+
     def busy(self, note_id: str) -> bool:
         with self._pending_lock:
             return self._pending > 0 or note_id in self._finishing

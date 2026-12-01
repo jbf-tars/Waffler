@@ -787,6 +787,17 @@ class Store:
                     (t["id"], t["name"], t["prompt"], t["updated_at"], t.get("deleted", 0)))
         return {"applied": applied}
 
+    def interrupted_notes(self) -> list[tuple[str, str]]:
+        """[(id, status)] of the notes Waffler closed in the middle of:
+        still 'recording' or 'processing'."""
+        return [(r["id"], r["status"]) for r in self.db.execute(
+            "SELECT id,status FROM notes WHERE status IN ('recording','processing') AND deleted=0")]
+
+    def open_sessions(self, note_id: str) -> list[str]:
+        """A note's recordings that were never ended (Waffler closed during them)."""
+        return [r["id"] for r in self.db.execute(
+            "SELECT id FROM sessions WHERE note_id=? AND ended_at IS NULL", (note_id,))]
+
     def recover_interrupted(self) -> int:
         """Notes left 'recording' or 'processing' by a crash become ready again."""
         with self._write:
