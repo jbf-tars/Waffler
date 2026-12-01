@@ -5529,6 +5529,15 @@ function renderFeedbackRows() {
   const tips = document.getElementById('tipsToggle');
   if (sounds) sounds.checked = v.sounds;
   if (tips) tips.checked = v.tips;
+  // Meetings (src/meeting_assist.py): Notice calls on unless switched off,
+  // Use my calendar off unless switched on, and hidden with no calendar here.
+  const s = _lastSettings || {};
+  const notice = document.getElementById('noticeCallsToggle');
+  const cal = document.getElementById('useCalendarToggle');
+  const calRow = document.getElementById('useCalendarRow');
+  if (notice) notice.checked = s.meeting_detection !== false;
+  if (cal) cal.checked = s.meeting_calendar === true;
+  if (calRow) calRow.hidden = s.meeting_calendar_available === false;
 }
 
 // Settings, General, The pill: "Show the pill when idle" and "Reset pill
@@ -5815,6 +5824,10 @@ async function saveSetting(key, value) {
         showToast(WL.clipboardAfterPasteSaved(value), 'success', 3500);
       } else if (key === 'sounds' || key === 'tips') {
         showToast(WL.feedbackSaved(key, value), 'success', 3500);
+      } else if (key === 'meeting_detection') {
+        showToast(value ? 'Waffler will offer to record calls.' : 'Waffler won’t offer to record calls.', 'success', 3500);
+      } else if (key === 'meeting_calendar') {
+        showToast(value ? 'Waffler will use your calendar.' : 'Waffler won’t use your calendar.', 'success', 3500);
       } else if (key === 'cleanup') {
         showToast(WL.cleanupSaved(value === 'on'), 'success', 3500);
       } else if (key === 'style_by_category') {

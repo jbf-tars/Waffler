@@ -39,6 +39,17 @@ else:
           "not bundled: meetings will record the microphone only")
     _SYSAUDIO_BINARIES = []
 
+# ── The calendar helper (mac/calendar), optional ─────────────────────────────
+# src/calendar_events.py runs it to read the calendars already on the Mac
+# (EventKit). mac/build_calendar.sh builds it into mac/build/waffler-calendar.
+# Without it "Use my calendar" finds no calendar, and everything else works.
+_CALENDAR = os.path.join(PROJECT_ROOT, 'mac', 'build', 'waffler-calendar')
+if os.path.isfile(_CALENDAR):
+    _SYSAUDIO_BINARIES.append((_CALENDAR, '.'))
+else:
+    print("[spec] meetings: mac/build/waffler-calendar is not built (run mac/build_calendar.sh), "
+          "not bundled: no calendar")
+
 # ── On-device speech to text (src/local_stt.py) ──────────────────────────────
 # The ENGINE is bundled; the MODEL never is (about 0.6 GB): it is downloaded
 # once into the data folder from Settings.
@@ -285,6 +296,9 @@ app = BUNDLE(
         'CFBundleDisplayName': 'Waffler',
         'CFBundleExecutable': 'Waffler',
         'NSMicrophoneUsageDescription': 'Waffler needs microphone access for dictation and meetings.',
+        # "Use my calendar" (src/calendar_events.py): asked for by macOS when it is turned on.
+        'NSCalendarsFullAccessUsageDescription': 'Waffler reads your calendar to name meetings, list who is in them and remind you before they start.',
+        'NSCalendarsUsageDescription': 'Waffler reads your calendar to name meetings, list who is in them and remind you before they start.',
         'NSAppleEventsUsageDescription': 'Waffler needs accessibility access for hotkey detection and auto-paste.',
         'NSLocalNetworkUsageDescription': 'Waffler uses a local web interface for its window, on this computer only.',
         'CFBundleShortVersionString': _VERSION,

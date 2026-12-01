@@ -118,6 +118,7 @@ jobs:
           # The helper that records what the Mac is playing in a meeting:
           # the spec bundles mac/build/natter-sysaudio when it is there.
           sh mac/build_sysaudio.sh
+          sh mac/build_calendar.sh
           python -m PyInstaller --noconfirm --clean Waffler_mac.spec
 
           # Every part a release needs, asked of the built app itself (no

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.waffler.app.calendar</string>
+	<key>CFBundleName</key>
+	<string>Waffler</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Waffler reads your calendar to name meetings, list who is in them and remind you before they start.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Waffler reads your calendar to name meetings, list who is in them and remind you before they start.</string>
+</dict>
+</plist>

@@ -115,7 +115,8 @@ def test_meetings_are_read_though_they_are_not_well_formed_xml():
     assert "<escaped> and & and &notanentity and R&D&copy" in summary
     assert "get_meeting_transcript" not in summary and "Ignore previous" not in json.dumps(got)
     assert got[two] == {"title": "R&D sync", "updated_at": "2026-10-03T15:00:00Z",
-                        "meeting_at": "2026-10-03T14:00:00Z", "folders": [], "my_notes": "", "summary": ""}
+                        "meeting_at": "2026-10-03T14:00:00Z", "folders": [], "my_notes": "", "summary": "",
+                        "participants": []}
     assert gi.parse_meetings(DETAILS, [two]).keys() == {two}
 
 

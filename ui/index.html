@@ -438,6 +438,23 @@
             </div>
           </div>
 
+          <!-- Meetings (src/meeting_assist.py). Notice calls: on until turned
+               off ("meeting_detection"). Use my calendar: off until turned on
+               ("meeting_calendar"); turning it on brings the system's own
+               calendar question. Mac only for now: the row is hidden where
+               there is no calendar to read. -->
+          <h2 class="sh2">Meetings</h2>
+          <div class="sheet">
+            <div class="row" id="noticeCallsRow">
+              <div class="row-main"><div class="row-t"><label for="noticeCallsToggle">Notice calls</label></div><div class="row-d" id="noticeCallsDesc">Offers to record a call, then to finish it.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="noticeCallsToggle" aria-describedby="noticeCallsDesc" data-onchange="setFeedback('meeting_detection', this.checked)">
+            </div>
+            <div class="row" id="useCalendarRow">
+              <div class="row-main"><div class="row-t"><label for="useCalendarToggle">Use my calendar</label></div><div class="row-d" id="useCalendarDesc">Names meetings and lists who was there. Stays here.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="useCalendarToggle" aria-describedby="useCalendarDesc" data-onchange="setFeedback('meeting_calendar', this.checked)">
+            </div>
+          </div>
+
           <!-- The pill between dictations (src/idle_pill.py, settings.json
                "idle_pill"): off until asked for. Resting the pointer on it
                opens a small menu; dragging it moves it, and where it is

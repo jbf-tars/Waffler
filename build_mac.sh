@@ -77,6 +77,7 @@ echo ""
 # The helper that records what the Mac is playing in a meeting: the spec
 # bundles mac/build/natter-sysaudio when it is there.
 sh mac/build_sysaudio.sh
+sh mac/build_calendar.sh
 "$PYTHON" -m PyInstaller Waffler_mac.spec --noconfirm 2>&1
 # Every part the build needs, asked of the built app itself (no window).
 dist/Waffler.app/Contents/MacOS/Waffler --self-check > dist/self-check.json \

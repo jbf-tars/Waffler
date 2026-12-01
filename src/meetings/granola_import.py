@@ -65,6 +65,7 @@ TRIES = 3                             # per meeting, before it is left for anoth
 WAIT_S = (2.0, 5.0, 15.0)             # between tries, when Granola names no wait of its own
 MAX_WAIT_S = 60.0
 BATCH = 10                            # meetings in one get_meetings call (Granola's limit)
+MAX_PARTICIPANTS = 50                 # people asked for with each meeting (src/meetings/people.py keeps them)
 PAGE_CHARS = 40_000                   # one page of a transcript
 MAX_PAGES = 500                       # of a listing or of one transcript: a loop is stopped here
 
@@ -702,9 +703,51 @@ def _between(chunk: str, name: str, greedy: bool = False) -> str:
     return unescape(m.group(1)).strip() if m else ""
 
 
+_PERSON_TAG = re.compile(r"<(?:participant|person|attendee)\b((?:\"[^\"]*\"|[^>\"])*)>")
+_EMAIL_IN = re.compile(r"<\s*([^<>@\s]+@[^<>\s]+)\s*>")
+_BARE_EMAIL = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+_SELF = re.compile(r"\((?:note creator|creator|me|you|organi[sz]er)\)", re.I)
+
+
+def parse_participants(chunk: str) -> list[dict]:
+    """Who was in one meeting, from its <known_participants> block:
+    [{"name", "email", "me"}]. Granola writes people as text ("Priya
+    <priya@example.com> from Example", one after another, by comma or line)
+    or, possibly, as tags with name and email attributes; both are read. The
+    company after "from" is not kept. "(note creator)" marks the person
+    whose notes these are."""
+    block = re.search(r"<known_participants\b[^>]*(?<!/)>(.*?)</known_participants>", chunk, re.S)
+    if not block:
+        return []
+    raw, out = block.group(1), []
+    tags = [_attrs(m.group(1)) for m in _PERSON_TAG.finditer(raw)]
+    if tags:
+        for a in tags:
+            name, email = (a.get("name") or "").strip(), (a.get("email") or "").strip()
+            if name or email:
+                out.append({"name": name, "email": email, "me": bool(_SELF.search(name))})
+        return out
+    for entry in re.split(r"\n|,(?![^<]*>)", raw):
+        entry = entry.strip().lstrip("-*\u2022 ").strip()
+        if not entry:
+            continue
+        found = _EMAIL_IN.search(entry) or _BARE_EMAIL.search(entry)
+        email = (found.group(1) if found and found.re is _EMAIL_IN else found.group(0) if found else "").strip()
+        if found:
+            entry = (entry[:found.start()] + entry[found.end():]).strip()
+        me = bool(_SELF.search(entry))
+        entry = _SELF.sub("", entry)
+        name = re.split(r"\s+from\s+", entry, maxsplit=1)[0]
+        name = " ".join(unescape(name).split())
+        if name or email:
+            out.append({"name": name, "email": email, "me": me})
+    return out
+
+
 def parse_meetings(text: str, ids) -> dict:
     """get_meetings' answer: {id: {"title", "meeting_at", "updated_at",
-    "folders", "my_notes", "summary"}} for each of `ids` found in it. The
+    "folders", "my_notes", "summary", "participants"}} for each of `ids`
+    found in it. The
     transcript element holds a sentence for a model, not a transcript, and is
     not read."""
     out = {}
@@ -717,7 +760,8 @@ def parse_meetings(text: str, ids) -> dict:
             "meeting_at": attrs.get("meeting_at") or attrs.get("created_at") or "",
             "folders": _folders(chunk),
             "my_notes": _between(chunk[:notes_end.start()] if notes_end else chunk, "private_notes", greedy=True),
-            "summary": _between(chunk, "summary", greedy=True)})
+            "summary": _between(chunk, "summary", greedy=True),
+            "participants": parse_participants(chunk[:notes_end.start()] if notes_end else chunk)})
     return out
 
 
@@ -843,7 +887,8 @@ def read_meetings(client: Client, ids: list[str]) -> dict:
             break
         ask = wanted if _round < 2 else wanted[:1]
         try:
-            new = parse_meetings(client.patiently("get_meetings", {"meeting_ids": ask, "attachments": "none"}), ask)
+            new = parse_meetings(client.patiently("get_meetings", {"meeting_ids": ask, "attachments": "none",
+                                                                     "max_participants": MAX_PARTICIPANTS}), ask)
         except GranolaError as e:
             if e.reason in (STOPPED, "signed_out") or e.reason.startswith("offline"):
                 raise
@@ -963,6 +1008,11 @@ def _import_one(store, client: Client, listed: dict, detail: dict | None) -> tup
     if not out["ok"] and out["reason"] != "deleted":
         raise GranolaError(FAILED, out["reason"])
     outcome = "deleted" if not out["ok"] else "cut" if out["transcript_truncated"] else "imported"
+    if out["ok"] and detail.get("participants"):
+        try:                                           # who was there: kept beside the note, never logged
+            _waffler("meetings.people").set_people(store, out["id"], detail["participants"], SOURCE)
+        except Exception:  # noqa: BLE001 — the meeting itself is in; its people are a bonus
+            pass
     return outcome, {"updated_at": listed["updated_at"], "note": out["id"]} if final else None
 
 
