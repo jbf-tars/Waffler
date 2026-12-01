@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import line_edits
+from . import line_edits, speakers
 from .paths import data_dir, remove_audio
 
 SCHEMA = """
@@ -122,6 +122,8 @@ DEFAULT_SETTINGS = {
     "hub_url": "",
     "phone_access": False,
     "device_name": "",
+    "split_call_voices": True,     # speakers.py: the other side of a call as Speaker 1, 2, ...
+    "split_room_voices": False,    # ... and several people at this computer's microphone
 }
 
 
@@ -234,9 +236,13 @@ class Store:
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(notes)")}
         if "transcript_rev" not in have:
             self.db.execute("ALTER TABLE notes ADD COLUMN transcript_rev TEXT NOT NULL DEFAULT ''")
+        seg_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(segments)")}
         # `edited_at` on a line: when its words were corrected by hand (line_edits.py).
-        if "edited_at" not in {r["name"] for r in self.db.execute("PRAGMA table_info(segments)")}:
+        if "edited_at" not in seg_cols:
             self.db.execute("ALTER TABLE segments ADD COLUMN edited_at TEXT NOT NULL DEFAULT ''")
+        # `speaker`: who said a line (speakers.py), "" for none: Me/Them.
+        if "speaker" not in seg_cols:
+            self.db.execute("ALTER TABLE segments ADD COLUMN speaker TEXT NOT NULL DEFAULT ''")
 
     def _seed(self) -> None:
         for tid, name, prompt in BUILTIN_TEMPLATES:
@@ -502,10 +508,11 @@ class Store:
                         continue
                 cur = self.db.execute(
                     "INSERT OR IGNORE INTO segments(id,note_id,session_n,source,start_s,end_s,text,"
-                    "created_at,edited_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "created_at,edited_at,speaker) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (sid, note_id, int(s.get("session_n", 1)), s.get("source", "mic"),
                      float(s["start_s"]), float(s["end_s"]), text, s.get("created_at") or now_iso(),
-                     s.get("edited_at") if isinstance(s.get("edited_at"), str) else ""))
+                     s.get("edited_at") if isinstance(s.get("edited_at"), str) else "",
+                     speakers.clean_id(s.get("speaker"))))
                 if cur.rowcount:
                     self.db.execute("INSERT INTO segments_fts(segment_id,note_id,text) VALUES(?,?,?)",
                                     (sid, note_id, text))
@@ -550,9 +557,11 @@ class Store:
         return done
 
     def segments(self, note_id: str) -> list[dict]:
-        return [dict(r) for r in self.db.execute(
-            "SELECT id,session_n,source,start_s,end_s,text,created_at,edited_at FROM segments "
-            "WHERE note_id=? ORDER BY start_s, source", (note_id,))]
+        """Each line with `speaker` (its id or ""), `who` (speakers.py:
+        the name, "Speaker 2", or Me/Them) and `edited_at` (line_edits.py)."""
+        return speakers.with_labels(self, note_id, [dict(r) for r in self.db.execute(
+            "SELECT id,session_n,source,speaker,start_s,end_s,text,created_at,edited_at FROM segments "
+            "WHERE note_id=? ORDER BY start_s, source", (note_id,))])
 
     def transcript_text(self, note_id: str, labels: bool = True) -> str:
         """The transcript as plain text. Consecutive lines from one source are
@@ -563,12 +572,11 @@ class Store:
                 lines.append(f"--- recording resumed (part {s['session_n']}) ---")
                 last_src = None
             last_sess = s["session_n"]
-            if s["source"] == last_src and lines:
+            if (s["source"], s["who"]) == last_src and lines:
                 lines[-1] += " " + s["text"]
             else:
-                who = {"mic": "Me", "system": "Them"}.get(s["source"], s["source"])
-                lines.append(f"{who}: {s['text']}" if labels else s["text"])
-                last_src = s["source"]
+                lines.append(f"{s['who']}: {s['text']}" if labels else s["text"])
+                last_src = (s["source"], s["who"])
         return "\n".join(lines)
 
     def search_segments(self, query: str, note_ids: list[str] | None = None,
@@ -787,6 +795,7 @@ class Store:
             n["segments"] = [dict(s) for s in self.db.execute(
                 "SELECT * FROM segments WHERE note_id=?", (n["id"],))]
             n["dropped_lines"] = line_edits.dropped(self, n["id"])     # lines deleted: never brought back
+            n["speakers"] = speakers.export_rows(self, n["id"])
             notes.append(n)
         folders = [dict(r) for r in self.db.execute(
             "SELECT * FROM folders WHERE updated_at>?", (since,))]
@@ -852,6 +861,7 @@ class Store:
                 if line_edits.take_dropped(self, n["id"], n.get("dropped_lines")):
                     self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), n["id"]))
                 self.add_segments(n["id"], n.get("segments", []), touch=False, new_text=taken)
+                speakers.take_rows(self, n["id"], n.get("speakers"))
                 self._reindex(n["id"])
             for f in changes.get("folders", []):
                 self.db.execute(

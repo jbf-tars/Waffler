@@ -182,7 +182,7 @@ def get_meeting_transcript(meeting_id, offset=0, max_chars=40000, include_timest
         lines = []
         for s in store.segments(note["id"]):
             m, sec = divmod(int(s["start_s"]), 60)
-            lines.append(f"[{m:02d}:{sec:02d}] {_who(s['source'])}: {s['text']}")
+            lines.append(f"[{m:02d}:{sec:02d}] {s.get('who') or _who(s['source'])}: {s['text']}")
         text = "\n".join(lines)
     else:
         text = store.transcript_text(note["id"])
@@ -434,7 +434,7 @@ TOOLS = [
      _obj({"meeting_ids": _STRS}, ["meeting_ids"])),
     (get_meeting_transcript,
      "The verbatim transcript of one meeting. 'Me' is the user's microphone, 'Them' is audio from "
-     "their computer. Long transcripts come in pages: pass next_offset as offset to continue.",
+     "their computer ('Speaker 1', 'Speaker 2' or a name when Waffler told voices apart). Long transcripts come in pages: pass next_offset as offset to continue.",
      _obj({"meeting_id": _STR, "offset": _INT, "max_chars": _INT, "include_timestamps": _BOOL},
           ["meeting_id"])),
     (search_transcripts,

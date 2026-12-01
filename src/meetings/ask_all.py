@@ -257,6 +257,7 @@ def material(store, found: Found, room: int, cite: bool = True) -> tuple[str, li
         if not segs:
             continue
         texts = {s["id"]: s["text"] for s in segs}
+        names = {s["id"]: s.get("who") or "" for s in segs}      # a speaker's name, when it has one
         _, mine = links.numbered_transcript(segs)
         hits = [i for i, t in enumerate(mine)
                 if words and any(re.search(rf"\b{re.escape(w)}", texts[x].lower()) for x in t["segments"] for w in words)]
@@ -269,7 +270,7 @@ def material(store, found: Found, room: int, cite: bool = True) -> tuple[str, li
         lines, last = [], None
         for j in keep:
             t = mine[j]
-            who = {"mic": "Me", "system": "Them"}.get(t["source"], t["source"])
+            who = names.get(t["segments"][0]) or {"mic": "Me", "system": "Them"}.get(t["source"], t["source"])
             said = " ".join(texts[x] for x in t["segments"])
             n = len(turns) + 1
             line = f"[{n} {links.clock(t['start_s'])}] {who}: {said}" if cite else \

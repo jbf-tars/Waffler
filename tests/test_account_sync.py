@@ -463,8 +463,10 @@ def a_row(_=None, title="From the service"):
     return {"id": nid, "title": title, "title_locked": 0, "my_notes": "", "summary": "", "template_id": "general",
             "folder_id": None, "status": "ready", "error": "", "duration_s": 2.0, "created_at": now,
             "updated_at": now, "deleted": 0, "transcript_rev": "", "sessions": [], "dropped_lines": [],
+            "speakers": [],
             "segments": [{"id": new_id(), "note_id": nid, "session_n": 1, "source": "mic", "start_s": 0.0,
-                          "end_s": 2.0, "text": "we ship on Friday", "created_at": now, "edited_at": ""}]}
+                          "end_s": 2.0, "text": "we ship on Friday", "created_at": now, "edited_at": "",
+                          "speaker": ""}]}
 
 
 def test_the_rows_these_tests_plant_have_the_shape_a_real_one_has(two, fake):

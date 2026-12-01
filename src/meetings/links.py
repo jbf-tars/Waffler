@@ -54,7 +54,8 @@ def clock(seconds: float) -> str:
 
 def numbered_transcript(segments: list[dict]) -> tuple[str, list[dict]]:
     """(text for the writer, turns). A turn is consecutive lines from one
-    voice in one recording, as store.transcript_text joins them, cut where
+    voice in one recording, as store.transcript_text joins them (a line's
+    `who`, from store.segments, is its speaker's name), cut where
     it runs long; each has its number `n`, `start_s`, `source` and the ids
     of its `segments`."""
     lines: list[str] = []
@@ -65,7 +66,7 @@ def numbered_transcript(segments: list[dict]) -> tuple[str, list[dict]]:
     def close():
         nonlocal cur
         if cur:
-            who = {"mic": "Me", "system": "Them"}.get(cur["source"], cur["source"])
+            who = cur["who"] or {"mic": "Me", "system": "Them"}.get(cur["source"], cur["source"])
             lines.append(f"[{cur['n']} {clock(cur['start_s'])}] {who}: {' '.join(cur['texts'])}")
             turns.append({k: cur[k] for k in ("n", "start_s", "source", "segments")})
         cur = None
@@ -75,14 +76,15 @@ def numbered_transcript(segments: list[dict]) -> tuple[str, list[dict]]:
             close()
             lines.append(f"--- recording resumed (part {s['session_n']}) ---")
         last_sess = s["session_n"]
-        if cur and cur["source"] == s["source"] and len(cur["segments"]) < _TURN_PIECES \
+        if cur and cur["source"] == s["source"] and cur["who"] == s.get("who", "") \
+                and len(cur["segments"]) < _TURN_PIECES \
                 and float(s["start_s"]) - cur["start_s"] < _TURN_SECONDS:
             cur["segments"].append(s["id"])
             cur["texts"].append(s["text"])
             continue
         close()
         cur = {"n": len(turns) + 1, "start_s": float(s["start_s"]), "source": s["source"],
-               "segments": [s["id"]], "texts": [s["text"]]}
+               "who": s.get("who", ""), "segments": [s["id"]], "texts": [s["text"]]}
     close()
     return "\n".join(lines), turns
 

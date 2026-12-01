@@ -36,7 +36,7 @@ def _turns(store, note_id: str) -> list[tuple[str, float, str]]:
     """(who, start, words): lines from one voice in a row joined, as the page shows them."""
     out: list[list] = []
     for s in store.segments(note_id):
-        who = {"mic": "Me", "system": "Them"}.get(s["source"], s["source"])
+        who = s.get("who") or {"mic": "Me", "system": "Them"}.get(s["source"], s["source"])
         if out and out[-1][0] == who and out[-1][3] == s["session_n"] and s["start_s"] - out[-1][1] < 90:
             out[-1][2] += " " + s["text"]
         else:

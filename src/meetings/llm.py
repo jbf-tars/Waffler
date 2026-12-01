@@ -440,10 +440,11 @@ def complete(system: str, messages: list[dict], settings: dict, max_tokens: int 
 
 NOTES_SYSTEM = """You turn a recording's transcript into notes its owner will rely on later.
 
-You are given the transcript (lines marked "Me:" are the owner speaking into their microphone, \
-"Them:" is everyone heard through the computer's speakers) and, sometimes, rough notes the owner \
-typed while recording. The typed notes show what the owner cares about: keep every point in them, \
-correct them against the transcript, and fill in what they left out.
+You are given the transcript (lines marked "Me:" are the owner speaking into their microphone; \
+other lines are marked with the speaker's name, with "Speaker 1", "Speaker 2" for a voice not yet \
+named, or with "Them:" for everyone heard through the computer's speakers) and, sometimes, rough \
+notes the owner typed while recording. The typed notes show what the owner cares about: keep every \
+point in them, correct them against the transcript, and fill in what they left out.
 
 Rules:
 - Only what was said. No invented names, numbers, dates, decisions or actions. If something is \
@@ -470,8 +471,9 @@ LOCAL_NOTES_RULES = (
     "- Never add a month, year or weekday that was not said: write a date only as far as the "
     "transcript gives it.\n"
     "- In an action, name who will do it only when the transcript makes that certain (\"Me\" for "
-    "the owner of the recording, otherwise the person's name); if it is not certain, write the "
-    "action with no name. Never use \"Owner\", \"Them\" or \"Speaker\" as a name.")
+    "the owner of the recording, otherwise the person's name, or their label such as \"Speaker 2\" "
+    "when the transcript gives no name); if it is not certain, write the action with no name. Never "
+    "use \"Owner\" or \"Them\" as a name.")
 # No chance in the choice of words: the same meeting gives the same notes.
 LOCAL_TEMPERATURE = 0.0
 _FORMAT_MARK = "\n\nOutput format"
@@ -608,7 +610,8 @@ def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings:
         for i, part in enumerate(parts, 1):
             condensed.append(complete(
                 "Condense this part of a transcript into detailed bullet points. Keep every fact, "
-                "figure, name, decision, request and action, and who said it (Me/Them). No preamble."
+                "figure, name, decision, request and action, and who said it (as the transcript labels "
+                "them). No preamble."
                 + (links.CONDENSE_KEEP if cite else ""),
                 [{"role": "user", "content": f"Part {i} of {len(parts)}:\n\n{part}"}],
                 settings, max_tokens=4000, backend=backend, background=True, fall_back=False))
