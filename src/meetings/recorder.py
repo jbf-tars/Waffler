@@ -28,6 +28,9 @@ from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, trans
 CHUNK_MIN_S = 15.0
 CHUNK_MAX_S = 28.0
 _TICK_S = 0.2
+# What has been heard since the last chunk is also saved this often (a
+# ".tail" file), so a crash loses no more than these few seconds.
+TAIL_EVERY_S = 5.0
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -455,11 +458,48 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
 
 @dataclass
 class _Job:
+    """A chunk to write down. It is a file on disk first (`files`, source
+    name -> its .wait.flac); `audio` holds samples only when the file could
+    not be written, so nothing is lost."""
     note_id: str
     session_n: int
     start_s: float                     # on the note's timeline
-    audio: dict                        # source name -> samples
-    attempts: int = 0
+    files: dict = field(default_factory=dict)
+    audio: dict = field(default_factory=dict)
+
+
+def chunk_name(session_n: int, start_s: float, source: str) -> str:
+    return f"s{session_n:02d}_{int(round(start_s * 1000)):09d}_{source}"
+
+
+def _save(path: Path, audio: np.ndarray) -> None:
+    """Write a file whole or not at all, and make sure it is on the disk:
+    a crash or a power cut leaves either the old file or the new one."""
+    import os
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(audioproc.to_flac(audio))
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp.replace(path)
+
+
+def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tuple[dict, dict]:
+    """A cut chunk's sources with voice, saved as .wait.flac files: written
+    down later from the disk, so a crash or a slow transcriber never loses
+    them. Returns (files, audio that could not be saved and is held in
+    memory instead)."""
+    files, unsaved = {}, {}
+    for name, samples in audio.items():
+        if audioproc.voiced_seconds(samples) < 0.3:
+            continue                                   # silence is never kept or sent
+        path = audio_dir(note_id) / (chunk_name(session_n, start_s, name) + ".wait.flac")
+        try:
+            _save(path, samples)
+            files[name] = path
+        except Exception:  # noqa: BLE001 - a full disk: kept in memory, written down all the same
+            unsaved[name] = samples
+    return files, unsaved
 
 
 @dataclass
@@ -484,6 +524,8 @@ class Recorder:
         self._buffers: dict[str, np.ndarray] = {}
         self._consumed = 0                # samples of this session already cut into chunks
         self._session_id = ""
+        self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
+        self._tail_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._jobs: queue.Queue = queue.Queue()
@@ -577,6 +619,7 @@ class Recorder:
         self._finishing.add(note_id)
         if length > 0:
             self._cut(length)
+        self._drop_tails()
         duration = self._state.offset_s + self._consumed / RATE
         self.store.end_session(self._session_id, note_id, duration)
         self.store.update_note(note_id, status="processing")
@@ -619,8 +662,42 @@ class Recorder:
                           np.pad(b, (0, int(CHUNK_MAX_S * RATE) - len(b)))
                           for b in self._buffers.values())
                 self._cut(audioproc.quiet_cut(mix, CHUNK_MIN_S, CHUNK_MAX_S))
+            elif time.monotonic() - self._tail_at >= TAIL_EVERY_S:
+                self._save_tail()
+
+    def _save_tail(self) -> None:
+        """The audio heard since the last chunk, saved as it stands (one
+        ".tail" file a source). Waffler closing before the next chunk
+        leaves it to be written down on the next start. Never raises."""
+        self._tail_at = time.monotonic()
+        start_s = self._state.offset_s + self._consumed / RATE
+        saved: set[Path] = set()
+        try:
+            folder = audio_dir(self._state.note_id)
+            for name, buf in self._buffers.items():
+                if len(buf) < RATE or audioproc.voiced_seconds(buf) < 0.3:
+                    continue
+                path = folder / (chunk_name(self._state.session_n, start_s, name) + ".tail")
+                _save(path, buf)
+                saved.add(path)
+        except Exception:  # noqa: BLE001 - the next chunk saves it all the same
+            pass
+        for old in self._tails - saved:
+            old.unlink(missing_ok=True)
+        self._tails = saved
+
+    def _drop_tails(self) -> None:
+        for old in self._tails:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self._tails = set()
 
     def _cut(self, n: int) -> None:
+        """Cut `n` samples off the front as a chunk: saved to disk here, on
+        the recording's own thread, and only then given to the transcriber
+        as a job naming its files. Saving never waits for transcription."""
         audio = {}
         for name, buf in self._buffers.items():
             part = buf[:n]
@@ -628,9 +705,21 @@ class Recorder:
                 part = np.pad(part, (0, n - len(part)))
             audio[name] = part
             self._buffers[name] = buf[n:]
-        job = _Job(self._state.note_id, self._state.session_n,
-                   self._state.offset_s + self._consumed / RATE, audio)
+        start_s = self._state.offset_s + self._consumed / RATE
+        files, unsaved = save_chunks(self._state.note_id, self._state.session_n, start_s, audio)
+        if unsaved:
+            warning = "Couldn't save the meeting's audio to disk. Check there is free space."
+            if warning not in self.warnings:
+                self.warnings.append(warning)
         self._consumed += n
+        self._drop_tails()
+        if self._state.recording and not self._stop.is_set():
+            self._save_tail()                          # what is left over, saved at once
+        if not files and not unsaved:
+            return                                     # nothing but silence
+        self._queue(_Job(self._state.note_id, self._state.session_n, start_s, files, unsaved))
+
+    def _queue(self, job: _Job) -> None:
         with self._pending_lock:
             self._pending += 1
         self._jobs.put(job)
@@ -668,8 +757,7 @@ class Recorder:
                                    progress=self.say_part(note_id))
             except Exception as e:  # noqa: BLE001
                 ok = False
-                why = str(e) if isinstance(e, TranscribeError) else f"Transcription failed ({type(e).__name__})."
-                self.store.update_note(note_id, status="ready", touch=False, error=why)
+                self.store.update_note(note_id, status="ready", touch=False, error=failure_text(e))
             finally:
                 self.progress.pop(note_id, None)
         self._finishing.discard(note_id)
@@ -680,45 +768,71 @@ class Recorder:
                 pass
 
     def _transcribe_job(self, job: _Job) -> None:
+        """Write down one chunk from its files. A chunk written down stops
+        waiting (_written); one that fails keeps waiting on disk, and is
+        tried again when the recording ends and after that (finish_waiting)."""
         settings = self.store.settings()
         keep = settings.get("keep_audio", True)
+        if uses_plus():
+            # Waffler Plus takes a meeting in parts, when it has ended: the
+            # chunk waits on disk under a name that says so (finish_waiting).
+            for name, audio in job.audio.items():          # any held in memory get a file now
+                try:
+                    _save(audio_dir(job.note_id) / (chunk_name(job.session_n, job.start_s, name)
+                                                    + ".wait.flac"), audio)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         per_source: dict[str, list[dict]] = {}
+        heard: dict[str, np.ndarray] = {}
+        done: list[Path] = []
         failed: TranscribeError | None = None
-        waits = uses_plus()           # Waffler Plus takes a meeting in parts, when it has ended
-        for name, audio in job.audio.items():
-            path = audio_dir(job.note_id) / (
-                f"s{job.session_n:02d}_{int(job.start_s * 1000):09d}_{name}.flac")
-            has_voice = audioproc.voiced_seconds(audio) >= 0.3
-            if has_voice and waits:
-                # Nothing is sent while the meeting is recorded: the chunk
-                # waits on disk under a name that says so (finish_waiting).
-                path.with_suffix(".wait.flac").write_bytes(audioproc.to_flac(audio))
+        sources = list(job.files.items()) + [(n, None) for n in job.audio if n not in job.files]
+        for name, path in sources:
+            try:
+                audio = audioproc.read_audio(path) if path is not None else job.audio[name]
+            except Exception:  # noqa: BLE001 - gone already (the note was deleted, say)
                 continue
-            if has_voice and keep:
-                path.write_bytes(audioproc.to_flac(audio))
-            if not has_voice:
-                continue
+            heard[name] = audio
             try:
                 segs = transcribe(audio, settings, backend=self._backend)
             except TranscribeError as e:
                 failed = e
-                if not keep:                          # never lose audio that wasn't transcribed
-                    path.write_bytes(audioproc.to_flac(audio))
+                if path is None:                      # never lose audio that wasn't transcribed
+                    try:
+                        _save(audio_dir(job.note_id) / (chunk_name(job.session_n, job.start_s, name)
+                                                        + ".wait.flac"), audio)
+                    except Exception:  # noqa: BLE001
+                        pass
                 continue
+            if path is not None:
+                done.append(path)
             per_source[name] = [{"start_s": job.start_s + s["start_s"],
                                  "end_s": job.start_s + s["end_s"], "text": s["text"],
                                  "source": name, "session_n": job.session_n,
                                  "logprob": s.get("logprob", 0.0)} for s in segs]
-        if "mic" in per_source and "system" in job.audio:
+        if "mic" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source.get("system", []),
-                                          job.audio["system"], job.start_s)
+                                          heard.get("system"), job.start_s)
         for segs in per_source.values():
             self.store.add_segments(job.note_id, segs)
+        for path in done:
+            if path.exists():
+                _written(path, keep)
         if failed is not None:
             # Nothing set up to write it down is a state, not a failure: the
             # audio is kept and the page says what to do (SPEECH_NEEDS_SETUP).
             why = SPEECH_NEEDS_SETUP if failed.kind in ("no_key", "no_local") else str(failed)
             self.store.update_note(job.note_id, touch=False, error=why)
+
+
+def failure_text(e: Exception) -> str:
+    """What a note says when writing it down failed. Nothing set up to write
+    it down is a state, not a failure: the audio is kept and the page says
+    what to do (SPEECH_NEEDS_SETUP)."""
+    if isinstance(e, TranscribeError):
+        return SPEECH_NEEDS_SETUP if e.kind in ("no_key", "no_local") else str(e)
+    return f"Transcription failed ({type(e).__name__})."
 
 
 # A chunk of a note's audio: s<recording>_<start, ms>_<source>.flac. One that

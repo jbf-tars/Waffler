@@ -12,7 +12,7 @@ from . import audio_decode, audioproc, llm, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
 from .recorder import (CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, finish_waiting, retranscribe,
-                       waiting_files)
+                       save_chunks, waiting_files)
 from .store import Store
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 
@@ -165,10 +165,11 @@ class Service:
             window = audio[pos:pos + int(CHUNK_MAX_S * RATE)]
             n = len(window) if len(window) < CHUNK_MAX_S * RATE else \
                 audioproc.quiet_cut(window, CHUNK_MIN_S, CHUNK_MAX_S)
-            with rec._pending_lock:
-                rec._pending += 1
-            rec._jobs.put(_Job(note_id, session["n"], session["offset_s"] + pos / RATE,
-                               {source: audio[pos:pos + n]}))
+            start_s = session["offset_s"] + pos / RATE
+            # Each chunk is a file before it is a job, as for a recording.
+            files, unsaved = save_chunks(note_id, session["n"], start_s, {source: audio[pos:pos + n]})
+            if files or unsaved:
+                rec._queue(_Job(note_id, session["n"], start_s, files, unsaved))
             pos += n
         self.store.end_session(session["id"], note_id, session["offset_s"] + total / RATE)
         rec._jobs.put(("done", note_id))

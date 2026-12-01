@@ -234,7 +234,7 @@ def test_the_microphone_and_the_speakers_go_as_one_part_each_and_an_echo_is_drop
     rec._finishing.add(note["id"])
     with rec._pending_lock:
         rec._pending += 1
-    rec._jobs.put(recorder._Job(note["id"], session["n"], 0.0, {"mic": _speech(), "system": _speech()}))
+    rec._jobs.put(recorder._Job(note["id"], session["n"], 0.0, audio={"mic": _speech(), "system": _speech()}))
     service.store.end_session(session["id"], note["id"], 6.0)
     service.store.update_note(note["id"], status="processing")
     rec._jobs.put(("done", note["id"]))
