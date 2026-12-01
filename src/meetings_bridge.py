@@ -299,6 +299,20 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
     if seg == ["ask", "starters"] and method == "GET":
         return {"live": _engine("ask_note").LIVE_STARTERS}
 
+    # ── saved prompts (typed with "/" in Ask) ───────────────────────────────
+    if seg and seg[0] == "prompts":
+        sp = _engine("saved_prompts")
+        if method in ("POST", "PUT") and len(seg) == (1 if method == "POST" else 2):
+            try:
+                sp.save(store, body.get("name"), body.get("prompt"), seg[1] if method == "PUT" else None)
+            except ValueError as e:
+                raise _Reply(400, str(e)) from None
+        elif method == "DELETE" and len(seg) == 2:
+            sp.delete(store, seg[1])
+        elif not (method == "GET" and len(seg) == 1):
+            raise _Reply(404, "Not found.")
+        return sp.listing(store)
+
     # ── folders and templates ───────────────────────────────────────────────
     if seg and seg[0] == "folders":
         if method == "POST" and len(seg) == 1:
