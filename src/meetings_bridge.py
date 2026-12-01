@@ -221,6 +221,16 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         return _people(store, seg, method, body, note_or_404, full)
     if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "segments":
         return _lines(svc, seg, method, body, note_or_404, full)
+    if len(seg) == 3 and seg[0] == "notes" and seg[2] in ("export", "transcript-text"):
+        ex = _engine("export_md")
+        note_or_404(seg[1])
+        if seg[2] == "transcript-text" and method == "GET":
+            return {"text": ex.transcript_text(store, seg[1])}
+        if seg[2] == "export" and method == "POST":         # to the Desktop, shown in its folder
+            path = ex.save(store, seg[1], ex.folder())
+            ex.reveal(path)
+            return {"name": path.name}                       # never the path: no folders reach the page
+        raise _Reply(404, "Not found.")
     if len(seg) == 3 and seg[0] == "notes":
         note_id, what = seg[1], seg[2]
         if what == "audio" and method == "DELETE":

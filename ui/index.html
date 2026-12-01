@@ -453,6 +453,25 @@
               <div class="row-main"><div class="row-t"><label for="useCalendarToggle">Use my calendar</label></div><div class="row-d" id="useCalendarDesc">Names meetings and lists who was there. Stays here.</div></div>
               <input type="checkbox" class="tog" role="switch" id="useCalendarToggle" aria-describedby="useCalendarDesc" data-onchange="setFeedback('meeting_calendar', this.checked)">
             </div>
+            <!-- How a meeting is recorded and finished: the meetings engine's own
+                 settings (src/meetings/store.py DEFAULT_SETTINGS), read and saved
+                 through the Meetings page's bridge (meeting_settings.js). -->
+            <div class="row" id="mtSysAudioRow">
+              <div class="row-main"><div class="row-t"><label for="mtSysAudioToggle">Record your computer's sound</label></div><div class="row-d" id="mtSysAudioDesc">Hears the others on a call. Off: your microphone only.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="mtSysAudioToggle" aria-describedby="mtSysAudioDesc" data-onchange="setMeetingSetting('capture_system_audio', this.checked)">
+            </div>
+            <div class="row" id="mtMicRow">
+              <div class="row-main"><div class="row-t"><label for="mtMicSelect">Microphone for meetings</label></div><div class="row-d" id="mtMicDesc">Dictation keeps its own.</div></div>
+              <select id="mtMicSelect" class="select" aria-describedby="mtMicDesc" data-onchange="setMeetingSetting('mic_device', this.value)"><option value="">The computer's default</option></select>
+            </div>
+            <div class="row" id="mtKeepAudioRow">
+              <div class="row-main"><div class="row-t"><label for="mtKeepAudioToggle">Keep the audio</label></div><div class="row-d" id="mtKeepAudioDesc">So a meeting can be written down again. Off: deleted once it is written down.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="mtKeepAudioToggle" aria-describedby="mtKeepAudioDesc" data-onchange="setMeetingSetting('keep_audio', this.checked)">
+            </div>
+            <div class="row" id="mtAutoNotesRow">
+              <div class="row-main"><div class="row-t"><label for="mtAutoNotesToggle">Write notes when a meeting ends</label></div><div class="row-d" id="mtAutoNotesDesc">Off: only the transcript, until you ask for notes.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="mtAutoNotesToggle" aria-describedby="mtAutoNotesDesc" data-onchange="setMeetingSetting('auto_enhance', this.checked)">
+            </div>
           </div>
 
           <!-- The pill between dictations (src/idle_pill.py, settings.json
@@ -2154,6 +2173,7 @@
 <script src="icons.js"></script>
 <script src="app.js"></script>
 <script src="meetings.js"></script>
+<script src="meeting_settings.js"></script>
 <script src="howitruns.js"></script>
 <script src="granola.js"></script>
 <script src="decoder.js"></script>
