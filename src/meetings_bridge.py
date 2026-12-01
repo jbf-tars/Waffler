@@ -114,6 +114,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         # Where each line of the notes came from: {line's plain words: the
         # transcript lines}. Empty for a meeting written before links existed.
         note["links"] = _engine("links").for_note(store, note_id)
+        note["people"] = _engine("people").people(store, note_id)    # who was there
         return note
 
     def state() -> dict:
@@ -178,6 +179,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
     if seg == ["notes"]:
         if method == "GET":
             notes = store.list_notes(query=query.get("q", ""), folder_id=query.get("folder") or None)
+            notes = _with_people(store, notes, query.get("person") or "")
             parts = svc.recorder.progress              # the same "Part 2 of 5" Home shows
             for note in notes:
                 if note["id"] in parts and note.get("status") == "processing":
@@ -209,6 +211,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             ctl.delete(note_id)
             _engine("links").forget_orphans(store)
             return {"ok": True}
+    if seg == ["people"] and method == "GET":
+        return _engine("people").everyone(store)
+    if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "people":
+        return _people(store, seg, method, body, note_or_404, full)
     if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "segments":
         return _lines(svc, seg, method, body, note_or_404, full)
     if len(seg) == 3 and seg[0] == "notes":
@@ -374,5 +380,36 @@ def _lines(svc, seg, method, body, note_or_404, full):
         if state.get("recording") and state.get("note_id") == note_id:
             raise _Reply(409, "Lines can be deleted once the recording ends.")
         edits.delete_lines(svc.store, note_id, ids)
+        return full(note_id)
+    raise _Reply(404, "Not found.")
+
+
+def _with_people(store, notes: list, person: str) -> list:
+    """The list with each meeting's people's names; only one person's
+    meetings when `person` (people.key_of) is given."""
+    ppl = _engine("people")
+    if person:
+        keep = set(ppl.note_ids_with(store, person))
+        notes = [n for n in notes if n["id"] in keep]
+    names = ppl.names_by_note(store, [n["id"] for n in notes])
+    for n in notes:
+        n["people"] = names.get(n["id"], [])
+    return notes
+
+
+def _people(store, seg, method, body, note_or_404, full):
+    """Add one person to a meeting (POST /notes/<id>/people {name, email})
+    or remove one (POST /notes/<id>/people/remove {key}). Kept on this
+    computer (people.py)."""
+    ppl = _engine("people")
+    note_id = seg[1]
+    note_or_404(note_id)
+    if len(seg) == 3 and method == "POST":
+        if not " ".join(str(body.get("name") or "").split()):
+            raise _Reply(400, "Type a name.")
+        ppl.add_person(store, note_id, body.get("name"), body.get("email") or "")
+        return full(note_id)
+    if seg[3:] == ["remove"] and method == "POST":
+        ppl.remove_person(store, note_id, body.get("key"))
         return full(note_id)
     raise _Reply(404, "Not found.")
