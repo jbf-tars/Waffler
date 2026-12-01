@@ -314,6 +314,15 @@ TABLE = (
     _Row(re.compile(r"^(.+) detected$"), ASK, _mic_name, "Use it", _from_caller("mic_use:"),
          close=_from_caller("mic_later:", default=DISMISS_ACTION)),
     _Row("Long recording", ASK, "One minute left"),
+    # Meetings (src/meeting_assist.py): a call or a calendar meeting is
+    # starting, "record it?"; and a meeting that seems over, "finish it?".
+    # Left alone each goes by itself and nothing changes.
+    _Row(re.compile(r"^Record this (\w+ )?call\?$"), ASK, lambda m, _b: m.group(0), "Record",
+         _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    _Row("Meeting in a minute", ASK, "Meeting in a minute", "Record",
+         _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    _Row(re.compile(r"^.{1,40} Finish( the meeting)?\?$"), ASK, lambda m, _b: m.group(0), "Finish",
+         _from_caller("meeting_finish:"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
 
     # ── Problem ──
     _Row("We couldn't hear you", PROBLEM, "Didn’t hear you", "Mic", MIC_ACTION),

@@ -188,6 +188,14 @@ _REGISTRY = (
     # The input volume is set so low that every take has to be lifted
     # (src/quiet_mic.py): at most once a week, with a button for Sound settings.
     Kind("quiet_mic", TIP, min_gap_s=7 * 24 * _HOUR, category="hints", hold_s=15),
+    # Meetings (src/meeting_assist.py): "Record this call?" when a call app
+    # takes the microphone (its own 2-minute cooldown is in src/call_watch.py),
+    # "Meeting in a minute" from the calendar, and "Finish?" when a meeting
+    # seems over. Offers, not tips: they ignore the tips switch, and each has
+    # its own switch in Settings.
+    Kind("meeting_call_offer", INFO, hold_s=20),
+    Kind("meeting_reminder", INFO, hold_s=60),
+    Kind("meeting_finish_offer", INFO, hold_s=60),
 )
 KINDS: Dict[str, Kind] = {k.id: k for k in _REGISTRY}
 

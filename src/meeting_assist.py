@@ -1,0 +1,323 @@
+"""Waffler notices meetings: offers to record a call, to finish one that has
+ended, and (with the calendar on) names meetings and reminds of them.
+
+Runs on one background thread, a tick a second (``MeetingAssist.tick``):
+
+  * which programs hold the microphone (src/mic_users.py) and whether a
+    meeting records go to src/call_watch.py, which says when to offer
+    "Record this call?" or "Finish?";
+  * a meeting that has just started takes its title and its people from the
+    calendar event it belongs to (src/calendar_events.py current_event), and
+    is linked to it (src/meetings/people.py);
+  * every half minute, with the calendar on, events with two or more people
+    that start within a minute bring "Meeting in a minute".
+
+Every offer is the small pill Waffler already uses for a question (src/pill.py,
+"Your call"): one button, and left alone it goes by itself and nothing
+changes. "Record" starts a meeting through the meetings controller;
+"Finish" stops it through the controller's own stop (the same as the Finish
+button), and only if that same meeting is still the one recording.
+
+Two settings in settings.json, both read on every tick:
+  meeting_detection  "Notice calls": on unless exactly false. Covers the
+                     record and finish offers.
+  meeting_calendar   "Use my calendar": off unless exactly true. Turned on,
+                     macOS asks for calendar access the normal way (once).
+
+Nothing about a meeting's title or its people is ever logged.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Callable, Optional
+
+try:
+    import call_watch as _cw
+    import calendar_events as _cal
+    import mic_users as _mic
+except ImportError:  # imported as src.meeting_assist
+    from src import call_watch as _cw
+    from src import calendar_events as _cal
+    from src import mic_users as _mic
+
+DETECT_SETTING = "meeting_detection"
+CALENDAR_SETTING = "meeting_calendar"
+TICK_S = 1.0
+CALENDAR_EVERY_S = 30.0
+HEARD_LEVEL = 0.35          # a source's meter (0..1, -60..0 dBFS) at about -39 dBFS: someone spoke
+
+RECORD_ACTION = "meeting_record"
+FINISH_PREFIX = "meeting_finish:"
+NOT_NOW_ACTION = "meeting_not_now"
+
+OFFER_KIND = "meeting_call_offer"
+REMINDER_KIND = "meeting_reminder"
+FINISH_KIND = "meeting_finish_offer"
+
+OFFER_SECONDS = 20
+FINISH_SECONDS = 60
+REMINDER_SECONDS = 60
+
+FINISH_HEADINGS = {
+    _cw.CALL_ENDED: "Call ended. Finish the meeting?",
+    _cw.QUIET: "Quiet for 15 minutes. Finish?",
+    _cw.SLEPT: "You were away. Finish the meeting?",
+}
+
+
+def detection_on(settings) -> bool:
+    return not isinstance(settings, dict) or settings.get(DETECT_SETTING) is not False
+
+
+def calendar_on(settings) -> bool:
+    return isinstance(settings, dict) and settings.get(CALENDAR_SETTING) is True
+
+
+# ── settings (app.py get_settings / save_settings) ──────────────────────────
+
+SETTING_UNKNOWN = "That setting can only be on or off."
+
+
+def settings_view(stored) -> dict:
+    """What the Settings page shows."""
+    return {DETECT_SETTING: detection_on(stored), CALENDAR_SETTING: calendar_on(stored),
+            "meeting_calendar_available": _cal.for_this_computer().available}
+
+
+def settings_problem(settings) -> Optional[str]:
+    for key in (DETECT_SETTING, CALENDAR_SETTING):
+        if isinstance(settings, dict) and key in settings and not isinstance(settings[key], bool):
+            return SETTING_UNKNOWN
+    return None
+
+
+def apply_settings(stored: dict, settings: dict) -> list:
+    """Copy the two switches into the stored settings; the log lines to add."""
+    notes = []
+    if DETECT_SETTING in settings:
+        stored[DETECT_SETTING] = bool(settings[DETECT_SETTING])
+        notes.append(f"Notice calls: {'on' if stored[DETECT_SETTING] else 'off'}")
+    if CALENDAR_SETTING in settings:
+        stored[CALENDAR_SETTING] = bool(settings[CALENDAR_SETTING])
+        notes.append(f"Use my calendar: {'on' if stored[CALENDAR_SETTING] else 'off'}")
+    return notes
+
+
+# ── the messages ────────────────────────────────────────────────────────────
+
+def record_offer(app: str) -> tuple:
+    heading = f"Record this {app} call?" if app else "Record this call?"
+    return heading, "Waffler can take notes of it.", [
+        {"label": "Record", "action": RECORD_ACTION, "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
+def finish_offer(reason: str, note_id: str) -> tuple:
+    return FINISH_HEADINGS[reason], "Waffler will write the notes.", [
+        {"label": "Finish", "action": FINISH_PREFIX + str(note_id), "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
+def reminder(event) -> tuple:
+    return "Meeting in a minute", event.title or "A meeting with others starts soon.", [
+        {"label": "Record", "action": RECORD_ACTION, "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
+class MeetingAssist:
+    def __init__(self, controller, read_settings: Callable[[], dict],
+                 show: Callable[..., None], hide: Callable[[], None] = lambda: None,
+                 log: Callable[[str], None] = lambda msg: None, holders=None, own_pids=None,
+                 calendar=None, clock: Callable[[], float] = time.time,
+                 run_later: Optional[Callable[[Callable], None]] = None):
+        self._ctl = controller
+        self._settings = read_settings
+        self._show = show
+        self._hide = hide
+        self._log = log
+        self._holders = holders or _mic.holders
+        self._clock = clock
+        self._calendar = calendar
+        self._run_later = run_later or (lambda fn: threading.Thread(target=fn, daemon=True,
+                                                                    name="MeetingAssist").start())
+        self.watch = _cw.CallWatch(clock=clock, own_pids=own_pids if own_pids is not None else _mic.own_pids())
+        self._note_id: Optional[str] = None
+        self._next_calendar = 0.0
+        self._reminded: set = set()
+        self._asked_access = False
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    # ── the calendar ────────────────────────────────────────────────────────
+    def calendar(self):
+        if self._calendar is None:
+            self._calendar = _cal.for_this_computer()
+        return self._calendar
+
+    def _calendar_tick(self, now: float, recording: bool) -> None:
+        if now < self._next_calendar:
+            return
+        self._next_calendar = now + CALENDAR_EVERY_S
+        cal = self.calendar()
+        status = cal.status()
+        if status == _cal.NOT_ASKED and not self._asked_access:
+            # The switch was just turned on: the system's own prompt, once a run.
+            self._asked_access = True
+            self._run_later(lambda: self._log(f"[calendar] access: {cal.request_access()}"))
+            return
+        if status != _cal.READY or recording:
+            return
+        for event in _cal.due_reminders(cal.events(now, now + 2 * _cal.REMIND_LEAD_S), now, self._reminded):
+            self._reminded.add(event.key)
+            heading, body, buttons = reminder(event)
+            self._show(REMINDER_KIND, heading, body, buttons, REMINDER_SECONDS)
+            self._log("[calendar] reminder shown")
+            break
+
+    def _started(self, note_id: str, settings: dict) -> None:
+        """A meeting began: its title and people from the calendar event, if any."""
+        if not calendar_on(settings):
+            return
+        cal = self.calendar()
+        if cal.status() != _cal.READY:
+            return
+        now = self._clock()
+        event = _cal.current_event(cal.events(now - 3600, now + 3600), now)
+        if event is None:
+            return
+        try:
+            store = self._ctl._svc().store
+            try:
+                from src.meetings import people as _people
+            except ImportError:
+                from meetings import people as _people
+            note = store.get_note(note_id)
+            if note and not note["title"] and not note["title_locked"] and event.title:
+                store.update_note(note_id, title=event.title, title_locked=1)
+            _people.set_people(store, note_id, event.attendees, "calendar")
+            _people.link_event(store, note_id, event.id, event.start)
+            self._log(f"[calendar] meeting linked to an event ({len(event.attendees)} people)")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[calendar] meeting not linked: {type(e).__name__}")
+
+    # ── one tick ────────────────────────────────────────────────────────────
+    def _heard(self) -> bool:
+        try:
+            levels = (self._ctl._service.state() or {}).get("levels") or {}
+            return max([float(v) for v in levels.values()] or [0.0]) >= HEARD_LEVEL
+        except Exception:  # noqa: BLE001
+            return False
+
+    def tick(self) -> None:
+        settings = self._settings() or {}
+        detect = detection_on(settings)
+        state = self._ctl.state()
+        recording, note_id = bool(state.get("recording")), state.get("note_id")
+        if recording and note_id and note_id != self._note_id:
+            self._started(note_id, settings)
+        self._note_id = note_id if recording else None
+        holders = self._holders() if (detect or recording) else []
+        events = self.watch.tick(holders, recording=recording, note_id=note_id, enabled=detect,
+                                 heard=recording and self._heard())
+        for event in events:
+            if event.kind == _cw.OFFER_RECORD:
+                heading, body, buttons = record_offer(event.app)
+                self._show(OFFER_KIND, heading, body, buttons, OFFER_SECONDS)
+                self._log("[meetings] a call started: offered to record it")
+            elif event.kind == _cw.OFFER_FINISH and detect:
+                heading, body, buttons = finish_offer(event.reason, event.note_id)
+                self._show(FINISH_KIND, heading, body, buttons, FINISH_SECONDS)
+                self._log(f"[meetings] offered to finish ({event.reason})")
+        if calendar_on(settings):
+            self._calendar_tick(self._clock(), recording)
+
+    # ── the pill's buttons (app.py _on_toast_action) ────────────────────────
+    @staticmethod
+    def owns(action) -> bool:
+        a = str(action or "")
+        return a in (RECORD_ACTION, NOT_NOW_ACTION) or a.startswith(FINISH_PREFIX)
+
+    def on_action(self, action: str) -> None:
+        self._hide()
+        if action == RECORD_ACTION:
+            self._run_later(self._record)
+        elif action.startswith(FINISH_PREFIX):
+            note_id = action[len(FINISH_PREFIX):]
+            self._run_later(lambda: self._finish(note_id))
+
+    def _record(self) -> None:
+        if self._ctl.state().get("recording"):
+            return
+        result = self._ctl.start()
+        self._log(f"[meetings] recording from the offer: {'started' if result.get('ok') else 'not started'}")
+
+    def _finish(self, note_id: str) -> None:
+        state = self._ctl.state()
+        if not state.get("recording") or state.get("note_id") != note_id:
+            self._log("[meetings] finish offer was for a meeting no longer recording: ignored")
+            return
+        self._ctl.stop()
+
+    # ── the thread ──────────────────────────────────────────────────────────
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="MeetingAssist")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        failures = 0
+        while not self._stop.wait(TICK_S):
+            try:
+                self.tick()
+                failures = 0
+            except Exception as e:  # noqa: BLE001 — never takes the app down
+                failures += 1
+                if failures in (1, 10, 100):
+                    self._log(f"[meetings] notice-calls tick failed: {type(e).__name__}")
+
+
+# ── the app's one (app.py) ──────────────────────────────────────────────────
+
+_assist: Optional[MeetingAssist] = None
+
+
+def attach(controller, pipeline, read_settings, log=lambda msg: None, start: bool = True) -> MeetingAssist:
+    """Made once, when the dictation pipeline is: the offers are its pills,
+    asked of its notifier first (src/notifier.py) like every other message."""
+    global _assist
+    if _assist is not None:
+        return _assist
+
+    def show(kind, heading, body, buttons, seconds):
+        if not pipeline._toast_allowed(kind):
+            return
+        # Nothing was recorded: the pill goes on the screen the cursor is on.
+        pipeline._show_toast_safe("info", heading, body, buttons=buttons, timeout=seconds, reposition=True)
+
+    def hide():
+        try:
+            pipeline.overlay.hide_toast()
+        except Exception:  # noqa: BLE001
+            pass
+
+    _assist = MeetingAssist(controller, read_settings, show, hide, log)
+    if start:
+        _assist.start()
+    return _assist
+
+
+def handles(action) -> bool:
+    """Is this pill button one of ours? (app.py _on_toast_action)"""
+    return _assist is not None and MeetingAssist.owns(action)
+
+
+def answer(action: str) -> None:
+    if _assist is not None:
+        _assist.on_action(str(action))

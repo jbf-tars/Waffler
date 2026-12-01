@@ -28,5 +28,10 @@
 	     symptom users hit in v3.14.13 before the TCC check landed). -->
 	<key>com.apple.security.device.input-monitoring</key>
 	<true/>
+
+	<!-- Calendars — "Use my calendar" reads events on this Mac through the
+	     waffler-calendar helper (src/calendar_events.py). Read only. -->
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
 </dict>
 </plist>

@@ -2588,6 +2588,7 @@ class Api:
             plus_active = bool(_account_mod().plus_ready(stored))
         except Exception:
             plus_active = False
+        import meeting_assist as _ma
         return {
             "api_key_set":           bool(key),
             "api_key_masked":        _mask(key),
@@ -2654,6 +2655,7 @@ class Api:
             "meeting_double_tap":    stored.get("meeting_double_tap") is not False,
             # Claude may read dictations as well as meetings: on unless switched off.
             "claude_dictations":     stored.get("claude_dictations") is not False,
+            **_ma.settings_view(stored),     # Notice calls, Use my calendar
             # Microphones (src/mic_ranking.py): the ranked list, best first, as
             # [{name, id?}]. Empty follows the system's microphone.
             "mic_ranking":           mic_ranking_of(stored),
@@ -2715,6 +2717,9 @@ class Api:
                 return {"ok": False, "error": SOUNDS_UNKNOWN}
             if "tips" in settings and not isinstance(settings["tips"], bool):
                 return {"ok": False, "error": TIPS_UNKNOWN}
+            import meeting_assist as _ma
+            if _ma.settings_problem(settings):
+                return {"ok": False, "error": _ma.settings_problem(settings)}
             # Style (Settings, Style): clean-up On or Off, a style for each
             # kind of app, the email signature. A refused value saves none of
             # the payload.
@@ -2902,6 +2907,7 @@ class Api:
                 if "meeting_double_tap" in settings:
                     stored["meeting_double_tap"] = bool(settings["meeting_double_tap"])
                     notes.append(f"Two taps for a meeting: {'on' if stored['meeting_double_tap'] else 'off'}")
+                notes.extend(_ma.apply_settings(stored, settings))
 
                 # ── Claude reads dictations too: read by the connector on each call.
                 if "claude_dictations" in settings:
@@ -5643,6 +5649,11 @@ def _build_pipeline():
         )
         hotkey_thread.start()
         _log_to_file(f"Hotkey thread started (config key: {_config.hotkey})")
+        try:                                # Notice calls, Use my calendar (src/meeting_assist.py)
+            import meeting_assist as _ma
+            _ma.attach(_get_meetings(), pipeline, _read_settings_now, _log_to_file)
+        except Exception as e:
+            _log_to_file(f"[meetings] notice calls not started: {type(e).__name__}")
 
         # v3.14.47 — default-input-device monitor. User report: "When
         # Waffler is open and I add my wireless mic, Settings sees it
@@ -7255,6 +7266,9 @@ class WafflerPipeline:
             if entry_id is not None:
                 _post_js("window.waffler_show_command && "
                          f"window.waffler_show_command({int(entry_id)})")
+        elif str(action).startswith("meeting_"):
+            import meeting_assist as _ma        # "Record", "Finish", "Not now"
+            _ma.answer(action)
         elif action == _quiet_mic.OPEN_SOUND_ACTION:
             # The quiet-microphone tip's button: Sound settings at Input (on
             # Windows, the Sound page), off the overlay's reader thread.
