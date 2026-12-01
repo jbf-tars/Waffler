@@ -48,6 +48,16 @@ def _notes_need_key() -> str:
     return llm.NOTES_NEED_KEY
 
 
+def _engine(name: str):
+    """One of the engine's modules (src/meetings/<name>.py), however the
+    engine was imported."""
+    import importlib
+    try:
+        return importlib.import_module(f"src.meetings.{name}")
+    except ImportError:
+        return importlib.import_module(f"meetings.{name}")
+
+
 def _decode_failure(e: Exception) -> dict | None:
     """audio_decode's answer for an import it refused, or None. By module
     name, not isinstance: the engine may be imported as src.meetings or as
@@ -101,6 +111,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         part = svc.recorder.progress.get(note_id, "")
         if part and note.get("status") == "processing":
             note["progress"] = part
+        # Where each line of the notes came from: {line's plain words: the
+        # transcript lines}. Empty for a meeting written before links existed.
+        note["links"] = _engine("links").for_note(store, note_id)
         return note
 
     def state() -> dict:
@@ -192,6 +205,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if method == "DELETE":
             note_or_404(note_id)
             ctl.delete(note_id)
+            _engine("links").forget_orphans(store)
             return {"ok": True}
     if len(seg) == 3 and seg[0] == "notes":
         note_id, what = seg[1], seg[2]
@@ -274,7 +288,12 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
     if seg == ["ask"] and method == "POST":
         if not str(body.get("question") or "").strip():
             raise _Reply(400, "Ask a question.")
-        return svc.ask(body["question"], body.get("note_id") or None, body.get("history") or [])
+        if body.get("note_id"):
+            # One meeting, during it or after: the answer can point at transcript lines.
+            return _engine("ask_note").ask(svc, body["question"], body["note_id"], body.get("history") or [])
+        return svc.ask(body["question"], None, body.get("history") or [])
+    if seg == ["ask", "starters"] and method == "GET":
+        return {"live": _engine("ask_note").LIVE_STARTERS}
 
     # ── folders and templates ───────────────────────────────────────────────
     if seg and seg[0] == "folders":

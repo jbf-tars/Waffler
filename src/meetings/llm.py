@@ -570,8 +570,12 @@ def parse_notes(reply: str) -> tuple[str, str]:
 
 
 def write_notes(transcript: str, my_notes: str, template_prompt: str, settings: dict,
-                backend=None, when: str = "") -> tuple[str, str]:
+                backend=None, when: str = "", cite: bool = False) -> tuple[str, str]:
     """(title, notes markdown) for a whole transcript.
+
+    `cite`: the transcript's lines are numbered (links.numbered_transcript)
+    and the writer ends each point with the numbers of the lines it came
+    from; links.split_links takes them out again.
 
     Waffler Plus failing on its own side part-way: started again with the
     writer this computer has without it (Plus rests, so resolve_provider
@@ -581,16 +585,17 @@ def write_notes(transcript: str, my_notes: str, template_prompt: str, settings: 
     if not transcript and not my_notes.strip():
         raise LLMError("There is nothing to write notes from yet.", "empty")
     try:
-        return _write_notes(transcript, my_notes, template_prompt, settings, backend, when)
+        return _write_notes(transcript, my_notes, template_prompt, settings, backend, when, cite)
     except LLMError as e:
         if e.kind != "plus_down" or backend or resolve_provider(settings) == "plus":
             raise
         _log("[meetings] Waffler Plus failed on its side: the notes are written another way")
-        return _write_notes(transcript, my_notes, template_prompt, settings, backend, when)
+        return _write_notes(transcript, my_notes, template_prompt, settings, backend, when, cite)
 
 
 def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings: dict,
-                 backend, when: str) -> tuple[str, str]:
+                 backend, when: str, cite: bool = False) -> tuple[str, str]:
+    from . import links
     provider = "custom" if backend else resolve_provider(settings)
     size = _PART_CHARS.get(provider, 60000)
     parts = _split_parts(transcript, size)
@@ -600,7 +605,8 @@ def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings:
         for i, part in enumerate(parts, 1):
             condensed.append(complete(
                 "Condense this part of a transcript into detailed bullet points. Keep every fact, "
-                "figure, name, decision, request and action, and who said it (Me/Them). No preamble.",
+                "figure, name, decision, request and action, and who said it (Me/Them). No preamble."
+                + (links.CONDENSE_KEEP if cite else ""),
                 [{"role": "user", "content": f"Part {i} of {len(parts)}:\n\n{part}"}],
                 settings, max_tokens=4000, backend=backend, background=True, fall_back=False))
         transcript = "\n\n".join(f"[Part {i}]\n{c}" for i, c in enumerate(condensed, 1))
@@ -616,6 +622,8 @@ def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings:
     user.append(f"{source}:\n<transcript>\n{transcript}\n</transcript>")
     # A fault on Plus's side is not passed on request by request: write_notes
     # starts again with the other writer, its parts sized for it.
+    if cite:
+        user.append(links.CITE_RULE)
     reply = complete(notes_system(provider), [{"role": "user", "content": "\n\n".join(user)}],
                      settings, backend=backend, background=True, fall_back=False)
     title, notes = parse_notes(reply)
@@ -633,21 +641,22 @@ no headings."""
 
 
 def ask(question: str, context: str, history: list[dict], settings: dict, backend=None,
-        extra: str = "", on_text=None) -> str:
+        extra: str = "", on_text=None, system: str | None = None) -> str:
     """`extra` is more material besides the notes (Waffler's dictations). It
     keeps up to half the room, so long notes never push it out. Waffler
     Plus failing on its own side: asked again of the writer this computer
-    has without it, the material sized for that one (as write_notes)."""
+    has without it, the material sized for that one (as write_notes).
+    `system` replaces ASK_SYSTEM (ask_note.py adds to it)."""
     try:
-        return _ask(question, context, history, settings, backend, extra, on_text)
+        return _ask(question, context, history, settings, backend, extra, on_text, system)
     except LLMError as e:
         if e.kind != "plus_down" or backend or resolve_provider(settings) == "plus":
             raise
-        return _ask(question, context, history, settings, backend, extra, on_text)
+        return _ask(question, context, history, settings, backend, extra, on_text, system)
 
 
 def _ask(question: str, context: str, history: list[dict], settings: dict, backend,
-         extra: str, on_text) -> str:
+         extra: str, on_text, system: str | None = None) -> str:
     provider = "custom" if backend else resolve_provider(settings)
     size = _PART_CHARS.get(provider, 60000)
     cut = "\n[...material cut here: it was too long to send whole...]"
@@ -664,5 +673,5 @@ def _ask(question: str, context: str, history: list[dict], settings: dict, backe
         if h.get("role") in ("user", "assistant") and h.get("content"):
             messages.append({"role": h["role"], "content": str(h["content"])})
     messages.append({"role": "user", "content": question})
-    return complete(ASK_SYSTEM, messages, settings, max_tokens=4000, backend=backend, effort="low",
+    return complete(system or ASK_SYSTEM, messages, settings, max_tokens=4000, backend=backend, effort="low",
                     on_text=on_text, fall_back=False)
