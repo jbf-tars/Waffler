@@ -5,6 +5,8 @@ old lines, under their old ids, stayed beside the new ones everywhere
 a pulled note with a newer one replaces its lines instead of merging, and a
 device that dropped lines never takes them back. Notes without it (every
 note synced so far, and what older devices send) merge as before."""
+import time
+
 from _meeting_fakes import isolate, speech
 from meetings import audioproc
 from meetings.paths import audio_dir
@@ -72,6 +74,7 @@ def test_tidied_lines_reach_the_other_device(monkeypatch, tmp_path):
     note = _meeting(a)
     _sync(a, b)
     seg = a.segments(note["id"])[0]
+    time.sleep(0.01)                  # an edit a moment later: times are kept to the millisecond
     assert a.retext_segments(note["id"], [(seg["id"], seg["text"], "Old line zero, tidied.")]) == 1
     _sync(a, b)
     assert [s["text"] for s in b.segments(note["id"])][0] == "Old line zero, tidied."
