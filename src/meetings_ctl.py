@@ -130,8 +130,25 @@ class MeetingsController:
                 t = time.time()
                 self._service = Service()
                 self._service.account_sync = self._account_round
+                # A microphone lost during a meeting: the page and the menu bar hear at once.
+                self._service.on_change = self._on_change
+                # Meetings Waffler could not finish (a part not written down,
+                # notes not written) are tried again by themselves from now on.
+                self._service.start_retry_loop()
                 self._log(f"[meetings] engine ready in {time.time() - t:.1f}s")
             return self._service
+
+    def warm_up(self) -> None:
+        """Start the meetings engine in the background, for Waffler's start:
+        a meeting Waffler closed in the middle of is finished, and anything
+        waiting to be tried again is tried, without the Meetings tab being
+        opened. Returns at once; never raises."""
+        def run():
+            try:
+                self._svc()
+            except Exception as e:  # noqa: BLE001
+                self._log(f"[meetings] engine not started: {type(e).__name__}")
+        threading.Thread(target=run, daemon=True, name="meetings-warm-up").start()
 
     # ── the account: the meetings sync with it ──────────────────────────────
     def _set_sync(self, **changes) -> None:

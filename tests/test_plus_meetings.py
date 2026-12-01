@@ -234,7 +234,7 @@ def test_the_microphone_and_the_speakers_go_as_one_part_each_and_an_echo_is_drop
     rec._finishing.add(note["id"])
     with rec._pending_lock:
         rec._pending += 1
-    rec._jobs.put(recorder._Job(note["id"], session["n"], 0.0, {"mic": _speech(), "system": _speech()}))
+    rec._jobs.put(recorder._Job(note["id"], session["n"], 0.0, audio={"mic": _speech(), "system": _speech()}))
     service.store.end_session(session["id"], note["id"], 6.0)
     service.store.update_note(note["id"], status="processing")
     rec._jobs.put(("done", note["id"]))
@@ -437,17 +437,33 @@ def test_trying_again_while_it_still_fails_keeps_everything_and_writes_no_notes(
     assert plus.writes == []
 
 
-def test_a_meeting_left_waiting_when_waffler_closed_can_be_tried_again(plus):
+def test_a_meeting_left_waiting_when_waffler_closed_is_finished_on_the_next_start(plus):
     """Waffler quit before the service had written the meeting down: its
-    chunks are still waiting on disk. The next start says so on the meeting,
-    which is what puts "Try the transcription again" beside it."""
+    chunks are still waiting on disk. The next start finishes it without
+    being asked (waffler-reliability.md, defect 3), and it is never called
+    ready while it waits."""
     store = Store()
     note = store.create_note(template_id="general")
     (paths.audio_dir(note["id"]) / "s01_000000000_mic.wait.flac").write_bytes(mt.to_flac(_speech()))
     store.update_note(note["id"], status="processing")
     service = Service(store=store)
+    assert wait_until(lambda: bool(service.store.get_note(note["id"])["summary"]), timeout=30)
+    got = service.store.get_note(note["id"])
+    assert got["error"] == "" and got["status"] == "ready"
+    assert recorder.waiting_files(note["id"]) == []
+
+
+def test_a_finished_meeting_with_audio_still_waiting_says_so(plus):
+    """A meeting already called ready whose audio still waits (Waffler from
+    before this fix) says so, which is what puts "Try the transcription
+    again" beside it."""
+    store = Store()
+    note = store.create_note(template_id="general")
+    (paths.audio_dir(note["id"]) / "s01_000000000_mic.wait.flac").write_bytes(mt.to_flac(_speech()))
+    store.update_note(note["id"], status="ready")
+    service = Service(store=store)
     left = service.store.get_note(note["id"])
-    assert left["status"] == "ready" and left["error"] == recorder.WAITING
+    assert left["error"] == recorder.WAITING
     assert recorder.WAITING.endswith(".") and len(recorder.WAITING.split()) <= 16
     service.retranscribe(note["id"])
     assert wait_until(lambda: bool(service.store.get_note(note["id"])["summary"]), timeout=30)

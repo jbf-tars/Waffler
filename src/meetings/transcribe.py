@@ -235,7 +235,7 @@ SPEECH_NEEDS_SETUP = ("The audio is saved. Writing it down needs a speech key, t
 
 
 class TranscribeError(Exception):
-    """`kind` is 'no_key', 'no_local', 'auth', 'rate', 'network', 'plus' or 'other'."""
+    """`kind` is 'no_key', 'no_local', 'auth', 'rate', 'network', 'server', 'plus' or 'other'."""
 
     def __init__(self, message: str, kind: str = "other"):
         super().__init__(message)
@@ -251,6 +251,8 @@ def _classify(exc: Exception) -> str:
         return "rate"
     if "connection" in name or "timeout" in name:
         return "network"
+    if isinstance(status, int) and 500 <= status < 600:
+        return "server"
     return "other"
 
 
@@ -506,5 +508,6 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
         "auth": "The transcription key was refused. Check it in Settings.",
         "rate": "The transcription service is rate-limiting. This part will be retried.",
         "network": "Couldn't reach the transcription service. This part will be retried.",
+        "server": "The transcription service had a problem. This part will be retried.",
     }
     raise TranscribeError(messages.get(kind, f"Transcription failed ({type(last).__name__})."), kind)
