@@ -514,8 +514,10 @@ class RecState:
 
 
 class Recorder:
-    def __init__(self, store, source_factory=None, transcribe_backend=None, on_idle=None):
+    def __init__(self, store, source_factory=None, transcribe_backend=None, on_idle=None,
+                 on_stuck=None):
         self.store = store
+        self._on_stuck = on_stuck         # called with note_id when what waits could not be written down
         self._source_factory = source_factory or self._default_sources
         self._backend = transcribe_backend
         self._on_idle = on_idle           # called with note_id when its last chunk is stored
@@ -764,6 +766,11 @@ class Recorder:
             except Exception as e:  # noqa: BLE001
                 ok = False
                 self.store.update_note(note_id, status="ready", touch=False, error=failure_text(e))
+                if self._on_stuck:
+                    try:
+                        self._on_stuck(note_id)       # tried again by itself, later
+                    except Exception:  # noqa: BLE001
+                        pass
             finally:
                 self.progress.pop(note_id, None)
         self._finishing.discard(note_id)

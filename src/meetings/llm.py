@@ -429,6 +429,9 @@ def complete(system: str, messages: list[dict], settings: dict, max_tokens: int 
             if ("connection" in name or "timeout" in name) and attempt < 1:
                 time.sleep(2)
                 continue
+            if isinstance(status, int) and 500 <= status < 600 and attempt < 2:
+                time.sleep(3 * (attempt + 1))          # the provider's own trouble: often gone in seconds
+                continue
             break
     raise LLMError(f"Couldn't write notes ({type(last).__name__}).", "other")
 

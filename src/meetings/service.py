@@ -2,7 +2,9 @@
 drive this."""
 from __future__ import annotations
 
+import socket
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -11,8 +13,8 @@ import numpy as np
 from . import audio_decode, audioproc, llm, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
-from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, finish_waiting,
-                       retranscribe, save_chunks, waiting_files)
+from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, failure_text,
+                       finish_waiting, retranscribe, save_chunks, waiting_files)
 from .store import Store
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 
@@ -28,6 +30,17 @@ def _clock_text(seconds: float) -> str:
     s = int(max(0, seconds))
     h, m, sec = s // 3600, s // 60 % 60, s % 60
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def network_up() -> bool:
+    """Does this computer have a way out to the internet? Asks the system
+    for a route only: nothing is sent. Never raises."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("1.1.1.1", 53))
+            return s.getsockname()[0] not in ("0.0.0.0", "127.0.0.1")
+    except OSError:
+        return False
 
 
 def _when(iso: str) -> str:
@@ -46,7 +59,14 @@ class Service:
         interrupted = self._take_interrupted()
         self._note_waiting()
         self.recorder = Recorder(self.store, source_factory=source_factory,
-                                 transcribe_backend=transcribe_backend, on_idle=self._after_recording)
+                                 transcribe_backend=transcribe_backend, on_idle=self._after_recording,
+                                 on_stuck=self._schedule_retry)
+        # Retries (start_retry_loop): the clock and the network check are
+        # replaced in tests.
+        self.clock = time.time
+        self.network_up = network_up
+        self._retry_loop: threading.Thread | None = None
+        self._retry_wake = threading.Event()
         self._enhancing: set[str] = set()
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
@@ -176,6 +196,101 @@ class Service:
                 threading.Event().wait(every_s)
         threading.Thread(target=loop, daemon=True, name="natter-autosync").start()
 
+    # ── trying again by itself ──────────────────────────────────────────────
+    def _schedule_retry(self, note_id: str) -> None:
+        """A meeting could not be finished (a part not written down, notes not
+        written): it is tried again later, by itself. Never raises."""
+        try:
+            self.store.schedule_retry(note_id, self.clock())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _retry_done(self, note_id: str) -> None:
+        try:
+            self.store.clear_retry(note_id)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _waiting_notes(self) -> list[str]:
+        """Meetings with audio still waiting to be written down."""
+        try:
+            return sorted({f.parent.name for f in (data_dir() / "audio").glob("*/s*_*.wait.flac")})
+        except OSError:
+            return []
+
+    def retry_due(self, everything: bool = False) -> int:
+        """Try again each meeting whose next try is due (`everything`: all of
+        them, and any with audio still waiting, as at start or when the
+        network is back). Returns how many were tried. Never raises."""
+        try:
+            now = self.clock()
+            booked = self.store.retries()
+            ids = [i for i, r in booked.items() if everything or r["next_at"] <= now]
+            if everything:
+                ids += [i for i in self._waiting_notes() if i not in ids]
+        except Exception:  # noqa: BLE001
+            return 0
+        return sum(self._retry(note_id) for note_id in ids)
+
+    def _retry(self, note_id: str) -> bool:
+        try:
+            note = self.store.get_note(note_id)
+            if not note or note["deleted"]:
+                self._retry_done(note_id)
+                return False
+            state = self.recorder.state()
+            if (state["recording"] and state["note_id"] == note_id) or note["status"] == "processing" \
+                    or note_id in self.recorder._finishing or note_id in self._enhancing:
+                return False                       # being worked on now
+            if waiting_files(note_id):
+                try:
+                    with self.recorder._parts_lock:
+                        finish_waiting(self.store, note_id, backend=self.transcribe_backend,
+                                       progress=self.recorder.say_part(note_id))
+                except Exception as e:  # noqa: BLE001
+                    self.store.update_note(note_id, touch=False, error=failure_text(e))
+                    self._schedule_retry(note_id)
+                    return True
+                finally:
+                    self.recorder.progress.pop(note_id, None)
+            self._after_recording(note_id)         # notes now; books another try itself if they fail
+            return True
+        except Exception:  # noqa: BLE001
+            self._schedule_retry(note_id)
+            return True
+
+    def retry_soon(self) -> None:
+        """Try everything waiting now (the network is back, say)."""
+        self._wake_all = True
+        self._retry_wake.set()
+
+    def start_retry_loop(self, every_s: float = 30.0) -> None:
+        """From now on, meetings that could not be finished are tried again
+        by themselves: at once, then when each is due, and all at once when
+        the network comes back. One loop; asking again changes nothing."""
+        if self._retry_loop is not None:
+            return
+        self._wake_all = False
+
+        def loop():
+            was_up = self.network_up()
+            self.retry_due(everything=was_up)
+            while True:
+                self._retry_wake.wait(every_s)
+                self._retry_wake.clear()
+                everything, self._wake_all = self._wake_all, False
+                try:
+                    if not self.store.retries() and not everything:
+                        continue
+                    up = self.network_up()
+                    everything = everything or (up and not was_up)
+                    was_up = up
+                except Exception:  # noqa: BLE001
+                    pass
+                self.retry_due(everything=everything)
+        self._retry_loop = threading.Thread(target=loop, daemon=True, name="natter-retry")
+        self._retry_loop.start()
+
     # ── recording ───────────────────────────────────────────────────────────
     def start_recording(self, note_id: str | None = None, template_id: str | None = None) -> dict:
         """Start a new note, or resume an existing one (new audio continues its transcript)."""
@@ -220,11 +335,13 @@ class Service:
                 note = self.store.get_note(note_id) or {}
                 self.store.update_note(note_id, status="ready",
                                        error=note.get("error") or llm.NOTES_NEED_KEY)
+                self._retry_done(note_id)
                 self.sync_soon()
                 return
             self._enhance(note_id, written_down=True)
         else:
             self.store.update_note(note_id, status="ready")
+            self._retry_done(note_id)
 
     def state(self) -> dict:
         return self.recorder.state()
@@ -369,6 +486,7 @@ class Service:
             if title and not note["title_locked"]:
                 fields["title"] = title
             self.store.update_note(note_id, **fields)
+            self._retry_done(note_id)
             if after or (plus_stopped and self._other_writer_now()):
                 self._tidy_lines(note_id)
         except Exception as e:  # noqa: BLE001
@@ -379,6 +497,7 @@ class Service:
             else:
                 msg = f"Couldn't write notes ({type(e).__name__})."
             self.store.update_note(note_id, status="ready", error=msg)
+            self._schedule_retry(note_id)              # tried again by itself, later
         finally:
             self.recorder.progress.pop(note_id, None)
             with self._lock:

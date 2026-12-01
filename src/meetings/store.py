@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS templates (
   deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS retries (
+  note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -137,6 +139,11 @@ def tombstone(note) -> dict:
 # The same sizes as the account service's import_meeting tool.
 IMPORT_TITLE, IMPORT_NOTES, IMPORT_LINE, IMPORT_TRANSCRIPT = 300, 100_000, 4_000, 400_000
 MAX_FOLDERS = 200
+
+# How long a meeting that could not be finished (a part not written down,
+# notes not written) waits before it is tried again: longer each time, then
+# twice a day for as long as it takes. Kept on this computer only, never synced.
+RETRY_AFTER_S = (60, 300, 1800, 7200, 43200)
 IMPORT_DELETED = "deleted"            # import_external's reasons for answering ok: False
 IMPORT_BAD_DATE = "bad_date"
 IMPORT_NO_ID = "no_id"
@@ -288,7 +295,7 @@ class Store:
         """Remove everything said in a note: its transcript, its sessions,
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
-        for table in ("segments_fts", "segments", "sessions", "notes_fts"):
+        for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -355,7 +362,7 @@ class Store:
         settings and snippets do. The file is then packed, so nothing deleted
         is left inside it."""
         with self._write:
-            for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "notes"):
+            for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             for statement in ("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')",
                               "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
@@ -786,6 +793,27 @@ class Store:
                     "WHERE excluded.updated_at>templates.updated_at AND templates.builtin=0",
                     (t["id"], t["name"], t["prompt"], t["updated_at"], t.get("deleted", 0)))
         return {"applied": applied}
+
+    # ── retries (this computer's own work, never synced) ─────────────────────
+    def schedule_retry(self, note_id: str, now: float) -> float:
+        """Book another try for a note that could not be finished. Returns when."""
+        with self._write:
+            r = self.db.execute("SELECT attempts FROM retries WHERE note_id=?", (note_id,)).fetchone()
+            attempts = (r["attempts"] if r else 0) + 1
+            when = now + RETRY_AFTER_S[min(attempts, len(RETRY_AFTER_S)) - 1]
+            self.db.execute("INSERT INTO retries(note_id,attempts,next_at) VALUES(?,?,?) "
+                            "ON CONFLICT(note_id) DO UPDATE SET attempts=excluded.attempts, "
+                            "next_at=excluded.next_at", (note_id, attempts, when))
+        return when
+
+    def clear_retry(self, note_id: str) -> None:
+        with self._write:
+            self.db.execute("DELETE FROM retries WHERE note_id=?", (note_id,))
+
+    def retries(self) -> dict:
+        """{note id: {"attempts", "next_at"}} for every try booked."""
+        return {r["note_id"]: {"attempts": r["attempts"], "next_at": r["next_at"]}
+                for r in self.db.execute("SELECT * FROM retries")}
 
     def interrupted_notes(self) -> list[tuple[str, str]]:
         """[(id, status)] of the notes Waffler closed in the middle of:
