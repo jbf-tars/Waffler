@@ -99,6 +99,15 @@ UPDATE_INSTALL_FAILED = ("The update couldn't be installed. Get it from the down
 # sent recording is being sent; the window tries again by itself.
 UPDATE_WAITING = ("Finishing your dictation first. Waffler will restart to "
                   "update as soon as it's done.")
+# ... and while a meeting is recorded or written up (src/safe_exit.py).
+UPDATE_WAITING_MEETING = ("Finishing your meeting first. Waffler will restart to "
+                          "update once it's saved.")
+# "Restart Waffler" (after a key is saved) waits for a meeting the same way.
+RESTART_WAITING_MEETING = ("Finishing your meeting first. Waffler will restart "
+                           "once it's saved.")
+# Quitting during a meeting: it is stopped and saved first (the small pill).
+MEETING_SAVING_HEADING = "Saving your meeting"
+MEETING_SAVING_BODY = "Waffler will close once it's saved."
 
 
 def update_check_error(exc=None) -> str:

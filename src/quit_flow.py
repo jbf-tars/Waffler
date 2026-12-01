@@ -12,7 +12,8 @@ key-down is current, and whether a quit Apple Event is being handled.
 ``QuitController`` runs the shutdown once, whoever asks, and arms a backstop
 first: if the process is still running ``grace_s`` seconds later (a thread
 that will not stop, a stuck audio teardown in an exit handler), it is ended
-with ``os._exit``.
+with ``os._exit``. ``grace_s`` may be a function, asked when the quit
+starts: a meeting being saved (src/safe_exit.py) needs far longer than 2 s.
 
 The overlay subprocess is the same executable as the app (``Waffler
 --overlay``), so the system lists two "Waffler" processes under one bundle id
@@ -27,7 +28,7 @@ platform.
 import os
 import sys
 import threading
-from typing import Callable, Iterable, Optional, Tuple
+from typing import Callable, Iterable, Optional, Tuple, Union
 
 # How long after a quit is asked the process may still be running before it
 # is ended outright.
@@ -104,18 +105,20 @@ class QuitController:
 
     ``steps`` are ``(name, fn)`` pairs run in order; one that raises is logged
     and the rest still run. ``hard_exit`` (``os._exit``) is called with 0 if
-    the process is still alive ``grace_s`` seconds after the first ``quit``.
+    the process is still alive ``grace_s`` seconds after the first ``quit``
+    (a number, or a function asked at that moment).
     """
 
     def __init__(self, steps: Iterable[Step], *,
                  hard_exit: Callable[[int], None] = os._exit,
                  log: Callable[[str], None] = print,
-                 grace_s: float = QUIT_GRACE_S,
+                 grace_s: Union[float, Callable[[], float]] = QUIT_GRACE_S,
                  timer=threading.Timer):
         self._steps = list(steps)
         self._hard_exit = hard_exit
         self._log = log
-        self._grace_s = float(grace_s)
+        self._grace = grace_s
+        self._grace_s = QUIT_GRACE_S
         self._timer = timer
         self._lock = threading.Lock()
         self._started = False
@@ -131,6 +134,7 @@ class QuitController:
             if self._started:
                 return False
             self._started = True
+        self._grace_s = self._resolve_grace()
         self._safe_log(f"[quit] {reason}: shutting down")
         # Armed before the steps, so a step that hangs cannot keep us alive.
         t = self._timer(self._grace_s, self._backstop)
@@ -143,6 +147,13 @@ class QuitController:
             except Exception as e:  # noqa: BLE001 - every step gets its turn
                 self._safe_log(f"[quit] {name} failed: {type(e).__name__}: {e}")
         return True
+
+    def _resolve_grace(self) -> float:
+        try:
+            g = self._grace() if callable(self._grace) else self._grace
+            return float(g)
+        except Exception:
+            return QUIT_GRACE_S
 
     def _backstop(self) -> None:
         self._safe_log(f"[quit] still running {self._grace_s:g}s after quit - ending the process")

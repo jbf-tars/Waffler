@@ -219,13 +219,17 @@ def test_window_closing_uses_the_shared_quit_for_every_real_quit():
     closing = _lift("_on_window_closing")
     assert "quit_reason(" in closing
     assert "inside_app_terminate()" in closing
-    assert "_quit_app(" in closing
+    # Through _quit_from_appkit, which saves a running meeting first
+    # (tests/test_quit_saves_meeting.py) and then calls _quit_app.
+    assert "_quit_from_appkit(" in closing
+    assert "_quit_app(" in _lift("_quit_from_appkit")
     # The hide path is still there for the red close button.
     assert "_window_ref.hide()" in closing
 
 
 def test_menu_quit_and_tray_quit_use_the_shared_quit():
-    assert "_quit_app(" in _lift("_tray_quit")
+    assert "_quit_from_menu(" in _lift("_tray_quit")
+    assert "_quit_app(" in _lift("_quit_from_menu")
 
 
 def test_quit_app_is_built_on_quit_controller():
@@ -254,8 +258,12 @@ def _steps_on(system):
         def system():
             return system
 
+    class SafeStop:
+        def run(self):
+            did.append("meeting saved")
+
     ns = {"_platform": Platform, "_tray_icon": Thing("tray"),
-          "_window_ref": Thing("window"), "_should_quit": False}
+          "_window_ref": Thing("window"), "_should_quit": False, "_safe_stop": SafeStop()}
     exec(_lift("_quit_steps"), ns)
     for _name, fn in ns["_quit_steps"]():
         fn()
@@ -264,7 +272,7 @@ def _steps_on(system):
 
 def test_windows_tray_quit_still_stops_the_tray_and_closes_the_window():
     did, ns = _steps_on("Windows")
-    assert did == ["tray.stop", "window.destroy"]
+    assert did == ["meeting saved", "tray.stop", "window.destroy"]
     assert ns["_should_quit"] is True
 
 

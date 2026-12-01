@@ -28,6 +28,10 @@ ACCOUNT_CURSORS = "account_sync_cursors"      # the engine's settings: how far s
 ACCOUNT_LAST_SYNCED = "account_last_synced"   # ... and when it last went through
 SYNC_BUSY = "A sync is still running. Try again in a moment."
 WATCH_EVERY_S = 1.5                           # how often a meeting being worked on is looked at
+MEETING_RECORDING = "a meeting is being recorded"      # busy(): why an update or restart waits
+MEETING_WRITING = "a meeting is being written up"
+SHUTDOWN_SAVE_S = 30.0                        # quitting: how long saving a meeting may take
+SHUTDOWN_POLL_S = 0.2
 
 
 def _account():
@@ -112,6 +116,7 @@ class MeetingsController:
         self._lock = threading.Lock()
         self._service = None
         self._watching = False
+        self._writing: set[str] = set()   # meetings stopped here whose notes are still being written
         self._toggle_lock = threading.Lock()
         self._toggled_at = 0.0
 
@@ -272,6 +277,7 @@ class MeetingsController:
         self._log(f"[meetings] recording finished ({note_id})")
         self._on_change()
         if note_id:
+            self._writing.add(note_id)
             self._watch(note_id)
         return {"ok": True, **self.state(), "note_id": note_id}
 
@@ -298,6 +304,12 @@ class MeetingsController:
     def _watch(self, note_id: str) -> None:
         """Tell the page when the notes are written (or could not be)."""
         def run():
+            try:
+                watch()
+            finally:
+                self._writing.discard(note_id)
+
+        def watch():
             deadline = time.time() + 900
             said = ""
             while time.time() < deadline:
@@ -353,18 +365,42 @@ class MeetingsController:
             extra: str = "", on_text=None) -> dict:
         return self._svc().ask(question, note_id, history or [], extra=extra, on_text=on_text)
 
-    # ── quitting ────────────────────────────────────────────────────────────
-    def shutdown(self) -> None:
-        """A recording still running is stopped and saved before Waffler quits."""
+    # ── quitting, updating, restarting ──────────────────────────────────────
+    def busy(self) -> str:
+        """What ending Waffler now would cut off: MEETING_RECORDING,
+        MEETING_WRITING (what was recorded is still being saved or written
+        down, or its notes are still being written), or "" when nothing.
+        An update or a restart waits while this says anything."""
+        svc = self._service
+        if svc is None:
+            return ""
+        try:
+            if svc.state().get("recording"):
+                return MEETING_RECORDING
+            rec = svc.recorder
+            if rec.busy("") or getattr(rec, "_finishing", None):
+                return MEETING_WRITING
+            if self._writing:
+                return MEETING_WRITING
+        except Exception:  # noqa: BLE001
+            return ""
+        return ""
+
+    def shutdown(self, timeout: float = SHUTDOWN_SAVE_S) -> None:
+        """A recording still running is stopped, and Waffler waits (up to
+        `timeout` seconds in all) until what was recorded is saved. Every way
+        Waffler ends comes here first (src/safe_exit.py)."""
         svc = self._service
         if svc is None:
             return
+        deadline = time.monotonic() + float(timeout)
         try:
             if svc.state().get("recording"):
                 self._log("[meetings] stopping a running recording before quit")
                 svc.stop_recording()
-                deadline = time.time() + 20
-                while time.time() < deadline and svc.recorder.busy(""):
-                    time.sleep(0.2)
+            while time.monotonic() < deadline and svc.recorder.busy(""):
+                time.sleep(SHUTDOWN_POLL_S)
+            if svc.recorder.busy(""):
+                self._log("[meetings] quit: the last of the meeting was still being saved")
         except Exception as e:  # noqa: BLE001
             self._log(f"[meetings] shutdown: {type(e).__name__}")
