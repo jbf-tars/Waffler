@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS templates (
   deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dropped_segments (
+  id TEXT PRIMARY KEY, note_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS retries (
   note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (
@@ -190,6 +192,7 @@ class Store:
         self._write = threading.RLock()
         with self._write:
             self.db.executescript(SCHEMA)
+            self._migrate()
             self._seed()
             for index in ("notes_fts", "segments_fts"):
                 try:                                   # a deleted note's words leave the search index too
@@ -222,6 +225,14 @@ class Store:
         if con is not None:
             con.close()
             self._local.con = None
+
+    def _migrate(self) -> None:
+        """Columns added since a database was made. `transcript_rev`: when the
+        note's transcript was last made again from its audio (retranscribe),
+        "" for one never remade; sync carries it (import_changes)."""
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(notes)")}
+        if "transcript_rev" not in have:
+            self.db.execute("ALTER TABLE notes ADD COLUMN transcript_rev TEXT NOT NULL DEFAULT ''")
 
     def _seed(self) -> None:
         for tid, name, prompt in BUILTIN_TEMPLATES:
@@ -295,7 +306,7 @@ class Store:
         """Remove everything said in a note: its transcript, its sessions,
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
-        for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries"):
+        for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -362,7 +373,8 @@ class Store:
         settings and snippets do. The file is then packed, so nothing deleted
         is left inside it."""
         with self._write:
-            for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries", "notes"):
+            for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
+                          "dropped_segments", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             for statement in ("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')",
                               "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
@@ -428,16 +440,56 @@ class Store:
             self.db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (now_iso(), session_id))
         self.update_note(note_id, duration_s=duration_s)
 
-    def add_segments(self, note_id: str, segments: list[dict], touch: bool = True) -> list[dict]:
+    def replace_transcript(self, note_id: str) -> None:
+        """The note's transcript is about to be made again from its audio:
+        its lines go, their ids are remembered so sync never brings them back
+        (a side that still merges lines by id holds them), and the note's
+        `transcript_rev` says the new lines replace the old everywhere."""
+        with self._write:
+            self.db.execute("BEGIN")
+            try:
+                self._drop_lines(note_id)
+                ts = now_iso()
+                self.db.execute("UPDATE notes SET transcript_rev=?, updated_at=? WHERE id=?",
+                                (ts, ts, note_id))
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+
+    def _drop_lines(self, note_id: str) -> None:
+        """Call with _write held."""
+        self.db.execute("INSERT OR IGNORE INTO dropped_segments(id,note_id) "
+                        "SELECT id,note_id FROM segments WHERE note_id=?", (note_id,))
+        self.db.execute("DELETE FROM segments WHERE note_id=?", (note_id,))
+        self.db.execute("DELETE FROM segments_fts WHERE note_id=?", (note_id,))
+
+    def add_segments(self, note_id: str, segments: list[dict], touch: bool = True,
+                     new_text: bool = False) -> list[dict]:
+        """Store lines; one whose id is already here is left as it is, or with
+        `new_text` (sync, the other side's copy is newer) given that text.
+        A line dropped when the transcript was made again never returns."""
         out = []
         with self._write:
             if not self._is_live(note_id):             # a line still being written down when the note went
                 return out
+            dropped = None
             for s in segments:
                 text = " ".join(str(s.get("text", "")).split())
                 if not text:
                     continue
                 sid = s.get("id") or new_id()
+                if s.get("id"):
+                    if dropped is None:
+                        dropped = {r[0] for r in self.db.execute(
+                            "SELECT id FROM dropped_segments WHERE note_id=?", (note_id,))}
+                    if sid in dropped:
+                        continue
+                    if new_text and self.db.execute(
+                            "UPDATE segments SET text=? WHERE id=? AND note_id=? AND text<>?",
+                            (text, sid, note_id, text)).rowcount:
+                        self.db.execute("UPDATE segments_fts SET text=? WHERE segment_id=?", (text, sid))
+                        continue
                 cur = self.db.execute(
                     "INSERT OR IGNORE INTO segments(id,note_id,session_n,source,start_s,end_s,text,"
                     "created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -744,8 +796,8 @@ class Store:
         applied = 0
         with self._write:
             for n in changes.get("notes", []):
-                mine = self.db.execute("SELECT updated_at,status,deleted,duration_s FROM notes WHERE id=?",
-                                       (n["id"],)).fetchone()
+                mine = self.db.execute("SELECT updated_at,status,deleted,duration_s,transcript_rev "
+                                       "FROM notes WHERE id=?", (n["id"],)).fetchone()
                 cols = ["title", "title_locked", "my_notes", "summary", "template_id", "folder_id",
                         "status", "error", "duration_s", "created_at", "updated_at", "deleted"]
                 gone = bool(n.get("deleted"))
@@ -777,7 +829,15 @@ class Store:
                         "INSERT OR IGNORE INTO sessions(id,note_id,n,offset_s,started_at,ended_at) "
                         "VALUES(?,?,?,?,?,?)", (s["id"], s["note_id"], s["n"], s["offset_s"],
                                                 s["started_at"], s.get("ended_at")))
-                self.add_segments(n["id"], n.get("segments", []), touch=False)
+                # The transcript was made again over there, after any remake
+                # here: its lines replace these instead of joining them.
+                rev = n.get("transcript_rev") if isinstance(n.get("transcript_rev"), str) else ""
+                if rev and (mine is None or (rev > (mine["transcript_rev"] or "")
+                                             and mine["status"] != "recording")):
+                    if mine is not None:
+                        self._drop_lines(n["id"])
+                    self.db.execute("UPDATE notes SET transcript_rev=? WHERE id=?", (rev, n["id"]))
+                self.add_segments(n["id"], n.get("segments", []), touch=False, new_text=taken)
                 self._reindex(n["id"])
             for f in changes.get("folders", []):
                 self.db.execute(

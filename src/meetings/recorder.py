@@ -1142,9 +1142,7 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
         for f in files:
             if not f.name.endswith(".wait.flac"):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
-        with store._write:
-            store.db.execute("DELETE FROM segments WHERE note_id=?", (note_id,))
-            store.db.execute("DELETE FROM segments_fts WHERE note_id=?", (note_id,))
+        store.replace_transcript(note_id)              # the new lines replace the old on every device
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
         store.update_note(note_id, error="")
         return total
@@ -1158,9 +1156,7 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
         chunks.setdefault((session_n, start_s), {})[source] = [
             {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
              "source": source, "session_n": session_n} for s in segs]
-    with store._write:
-        store.db.execute("DELETE FROM segments WHERE note_id=?", (note_id,))
-        store.db.execute("DELETE FROM segments_fts WHERE note_id=?", (note_id,))
+    store.replace_transcript(note_id)                  # the new lines replace the old on every device
     total = 0
     for per_source in chunks.values():
         if "mic" in per_source and "system" in per_source:
