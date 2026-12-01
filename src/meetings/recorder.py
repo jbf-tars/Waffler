@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audioproc
+from . import audioproc, speakers
 from .audioproc import RATE
 from .paths import audio_dir
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, uses_plus
@@ -972,6 +972,8 @@ class Recorder:
         if "mic" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source.get("system", []),
                                           heard.get("system"), job.start_s)
+        speakers.label_chunk(self.store, job.note_id, per_source,         # who said each line
+                             {n: [(job.start_s, a)] for n, a in heard.items()}, settings)
         for segs in per_source.values():
             self.store.add_segments(job.note_id, segs)
         for path in done:
@@ -1115,11 +1117,27 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
         done += 1
         if "mic" in per_source and "system" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
+        speakers.label_chunk(store, note_id, per_source, _pieces(sources, per_source, settings), settings)
         for segs in per_source.values():
             total += len(store.add_segments(note_id, segs))
         for chunks in sources.values():
             for _, f in chunks:
                 _written(f, keep)
+
+
+def _pieces(sources: dict, per_source: dict, settings: dict) -> dict:
+    """A part's audio, chunk by chunk on the note's clock, for telling its
+    voices apart: read again only for a source that is split."""
+    out: dict = {}
+    for source, chunks in sources.items():
+        if not per_source.get(source) or not settings.get(
+                speakers.SPLIT_CALL if source == "system" else speakers.SPLIT_ROOM, source == "system"):
+            continue
+        try:
+            out[source] = [(start, audioproc.read_audio(f)) for start, f in chunks]
+        except Exception:  # noqa: BLE001 - no voices for this part, the words all the same
+            pass
+    return out
 
 
 def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, backend) -> dict:
@@ -1149,10 +1167,12 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
             if not f.name.endswith(".wait.flac"):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
         store.replace_transcript(note_id)              # the new lines replace the old on every device
+        speakers.reset(store, note_id)
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
         store.update_note(note_id, error="")
         return total
     chunks: dict[tuple[int, float], dict[str, list[dict]]] = {}
+    heard: dict[tuple[int, float], dict] = {}          # the files, read again to tell voices apart
     for f in files:
         m = _CHUNK.match(f.name)
         if not m:
@@ -1162,11 +1182,15 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
         chunks.setdefault((session_n, start_s), {})[source] = [
             {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
              "source": source, "session_n": session_n} for s in segs]
+        heard.setdefault((session_n, start_s), {})[source] = [(start_s, f)]
     store.replace_transcript(note_id)                  # the new lines replace the old on every device
+    speakers.reset(store, note_id)                     # ... and the voices are told apart again
     total = 0
-    for per_source in chunks.values():
+    for at, per_source in chunks.items():
         if "mic" in per_source and "system" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
+        speakers.label_chunk(store, note_id, per_source, _pieces(heard.get(at, {}), per_source, settings),
+                             settings)
         for segs in per_source.values():
             total += len(store.add_segments(note_id, segs))
     for f in waiting_files(note_id):                  # all of it is written down now

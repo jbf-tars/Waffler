@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio_decode, audioproc, llm, tidy_lines
+from . import audio_decode, audioproc, llm, speakers, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
 from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, failure_text,
@@ -334,6 +334,7 @@ class Service:
             # recorder saved since then goes too.
             self.delete_audio(note_id)
             return
+        speakers.settle(self.store, note_id)      # voices that are one joined, numbered 1, 2, 3
         has_text = bool(self.store.segments(note_id))
         settings = self.store.settings()
         if has_text and settings.get("auto_enhance", True):
@@ -497,6 +498,7 @@ class Service:
             if title and not note["title_locked"]:
                 fields["title"] = title
             self.store.update_note(note_id, **fields)
+            self._suggest_names(note_id)
             self._retry_done(note_id)
             if after or (plus_stopped and self._other_writer_now()):
                 self._tidy_lines(note_id)
@@ -514,6 +516,20 @@ class Service:
             with self._lock:
                 self._enhancing.discard(note_id)
             self.sync_soon()
+
+    def _suggest_names(self, note_id: str) -> None:
+        """Names for "Speaker 1", "Speaker 2" from what was said, by the
+        notes' writer (speakers.py): only offered, never applied. Not by the
+        model on this computer, which can take minutes over a long meeting.
+        Never raises."""
+        try:
+            if self._lines_after_notes():
+                return
+            settings = self.store.settings()
+            speakers.suggest_from_transcript(
+                self.store, note_id, lambda system, user: self._ask_writer(settings, system, user, fall_back=False))
+        except Exception:  # noqa: BLE001
+            pass
 
     def ask(self, question: str, note_id: str | None = None, history: list | None = None,
             extra: str = "", on_text=None) -> dict:

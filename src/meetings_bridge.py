@@ -114,6 +114,8 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         # Where each line of the notes came from: {line's plain words: the
         # transcript lines}. Empty for a meeting written before links existed.
         note["links"] = _engine("links").for_note(store, note_id)
+        # Who spoke: "Speaker 1", names, suggestions, and the people invited.
+        note.update(_engine("speakers").for_page(store, note_id))
         return note
 
     def state() -> dict:
@@ -232,6 +234,20 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             svc.retranscribe(note_id)
             ctl._watch(note_id)
             return full(note_id)
+
+    # ── speakers: a name for "Speaker 2", for the whole meeting ─────────────
+    if len(seg) == 3 and seg[0] == "notes" and seg[2] == "speakers" and method == "POST":
+        note_or_404(seg[1])
+        sp = _engine("speakers")
+        try:
+            if body.get("dismiss"):
+                sp.dismiss(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
+            else:
+                sp.rename(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
+        except KeyError:
+            raise _Reply(404, "That speaker is not in this meeting.") from None
+        ctl._on_change()
+        return full(seg[1])
 
     # ── recording (the same recording the hotkey and the bar control) ───────
     if seg == ["record", "start"] and method == "POST":
