@@ -787,10 +787,10 @@ class Recorder:
             if down["busy"] or now < down["next_at"]:
                 continue
             down["busy"] = True
-            threading.Thread(target=self._restart, args=(src, down), daemon=True,
+            threading.Thread(target=self._restart, args=(src, down, self._session_id), daemon=True,
                              name=f"natter-restart-{name}").start()
 
-    def _restart(self, src: Source, down: dict) -> None:
+    def _restart(self, src: Source, down: dict, session_id: str = "") -> None:
         try:
             note = src.restart() or ""
         except Exception:  # noqa: BLE001 - not there yet: tried again in a while
@@ -798,7 +798,8 @@ class Recorder:
             down["next_at"] = time.monotonic() + RESTART_AFTER_S[min(down["tries"], len(RESTART_AFTER_S)) - 1]
             down["busy"] = False
             return
-        if self._stop.is_set() or not self._state.recording:
+        if self._stop.is_set() or not self._state.recording or self._session_id != session_id \
+                or src not in self._sources:
             try:
                 src.stop()                                   # the meeting ended meanwhile
             except Exception:  # noqa: BLE001

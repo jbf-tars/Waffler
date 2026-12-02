@@ -121,3 +121,55 @@ def test_a_rewrite_that_fails_half_way_is_tried_again_by_itself(monkeypatch):
     assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
     assert waiting_files(note["id"]), "the audio waits"
     assert note["id"] in store.retries(), "and it is tried again by itself"
+
+
+def test_a_source_restarted_after_its_meeting_ended_is_closed_even_if_another_meeting_began(monkeypatch):
+    """A microphone being opened again when the meeting is finished, and a
+    new meeting started before it opened: the old one was left open (the
+    microphone light on, a helper process running) for as long as Waffler
+    ran, because the check only asked "is anything recording?"."""
+    import threading
+    import meetings.recorder as rec
+    from _meeting_fakes import FastSource, flaky_backend
+
+    isolate(monkeypatch)
+    monkeypatch.setattr(rec, "STALL_S", 0.5)
+    monkeypatch.setattr(rec, "RESTART_AFTER_S", (0.1,))
+    release = threading.Event()
+    in_restart = threading.Event()
+
+    class Slow(FastSource):
+        running = False
+
+        def start(self):
+            super().start()
+            self.running = True
+
+        def stop(self):
+            self.running = False
+
+        def restart(self):
+            in_restart.set()
+            release.wait(10)
+            self.start()
+            return ""
+
+    old = Slow("mic", per_pull=1.0, stop_after=3)
+    new = FastSource("mic", per_pull=1.0)
+    made = iter([[old], [new]])
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    hold = threading.Event()
+    svc = Service(store=store, source_factory=lambda s: next(made), transcribe_backend=flaky_backend(block=hold))
+    try:
+        svc.start_recording()
+        assert in_restart.wait(10)
+        svc.stop_recording()
+        svc.start_recording()
+        release.set()
+        assert wait_for(lambda: old.starts >= 2, timeout=5), "the slow start finished"
+        assert wait_for(lambda: not old.running, timeout=5), "the old microphone is closed"
+    finally:
+        release.set()
+        svc.stop_recording()
+        hold.set()
