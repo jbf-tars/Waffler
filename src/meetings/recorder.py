@@ -561,6 +561,23 @@ def _save(path: Path, audio: np.ndarray) -> None:
     tmp.replace(path)
 
 
+def _take_over(path: Path) -> bool:
+    """`path` could not be saved over because another program has it open
+    (Windows). A virus scanner or the indexer shares delete, so it can still
+    be deleted, which frees the name: the copy `_save` just wrote as .tmp
+    then takes its place. False when it cannot be deleted (the one saved
+    before stays, and the .tmp waits for the next try)."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        if not tmp.is_file():
+            return False
+        path.unlink(missing_ok=True)
+        tmp.replace(path)
+        return True
+    except OSError:
+        return False
+
+
 def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tuple[dict, dict]:
     """A cut chunk's sources with voice, saved as .wait.flac files: written
     down later from the disk, so a crash or a slow transcriber never loses
@@ -936,8 +953,8 @@ class Recorder:
                     continue
                 _save(path, buf)
                 saved.add(path)
-            except Exception:  # noqa: BLE001 - held open (Windows): the one saved before stays
-                if path in self._tails:
+            except Exception:  # noqa: BLE001 - held open (Windows)
+                if _take_over(path) or path in self._tails:
                     saved.add(path)
         self._retry_stale_tails()
         for old in self._tails - saved:

@@ -53,11 +53,33 @@ def _hold(monkeypatch, path):
     return held
 
 
+def _hold_sharing_delete(monkeypatch, path):
+    """`path` held open the way a virus scanner or the indexer holds a file:
+    it cannot be saved over, but it can be deleted, which frees its name."""
+    real_replace = pathlib.Path.replace
+
+    def replace(self, target):
+        if pathlib.Path(target) == path and path.exists():
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_replace(self, target)
+    monkeypatch.setattr(pathlib.Path, "replace", replace)
+
+
+# Opens the file sharing read, write and delete, as a scanner does (CPython's
+# open() does not share delete).
+HOLDER_SHARING_DELETE = (
+    "import ctypes, sys; from ctypes import wintypes as w; k = ctypes.WinDLL('kernel32');"
+    "k.CreateFileW.restype = w.HANDLE;"
+    "k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE];"
+    "h = k.CreateFileW(sys.argv[1], 0x80000000, 7, None, 3, 0x80, None);"
+    "print('held' if h not in (None, ctypes.c_void_p(-1).value) else 'failed', flush=True); sys.stdin.read()")
+
+
 class _Held:
     """`path` held open by another process, as Windows sees it."""
 
-    def __init__(self, path):
-        self.proc = subprocess.Popen([sys.executable, "-c", HOLDER, str(path)], stdin=subprocess.PIPE,
+    def __init__(self, path, holder=HOLDER):
+        self.proc = subprocess.Popen([sys.executable, "-c", holder, str(path)], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, text=True)
         assert self.proc.stdout.readline().strip() == "held"
 
@@ -158,6 +180,29 @@ def test_a_held_tail_leaves_no_tmp_file_once_its_audio_is_in_a_chunk(monkeypatch
         svc.stop_recording()
 
 
+def test_a_held_tail_that_can_be_deleted_gives_way_to_the_new_one_at_once(monkeypatch):
+    """A scanner or the indexer shares delete: saving over the tail still
+    fails, but it can be deleted, so the tail just written as .tmp takes its
+    place at once. Kept instead (the fix for holds that share nothing), the
+    tail stayed as it was for the whole hold, the newest audio only in the
+    .tmp, which recovery deletes (seen on Windows, 2 Dec 2026, d7ff55f)."""
+    svc, r, folder = _recording(monkeypatch, ["mic"])
+    try:
+        for _ in range(3):
+            r._collect()
+        r._save_tail()
+        tail = _one(folder, "*_mic.tail")
+        before = _seconds(tail)
+        _hold_sharing_delete(monkeypatch, tail)
+        for _ in range(3):
+            r._collect()
+        r._save_tail()
+        assert tail.exists() and _seconds(tail) > before, "the newest audio is in the tail"
+        assert not tail.with_name(tail.name + ".tmp").exists()
+    finally:
+        svc.stop_recording()
+
+
 def test_a_tmp_file_left_beside_a_chunk_is_removed_at_start(monkeypatch):
     isolate(monkeypatch)
     store = Store()
@@ -212,6 +257,28 @@ def test_on_windows_a_tail_really_held_open_does_not_cost_the_other(monkeypatch)
         r._save_tail()
         assert system.exists() and _seconds(system) > before
         assert mic.exists()
+    finally:
+        if held:
+            held.release()
+        svc.stop_recording()
+
+
+@windows
+def test_on_windows_a_tail_held_by_a_scanner_gives_way_to_the_new_one(monkeypatch):
+    svc, r, folder = _recording(monkeypatch, ["mic"])
+    held = None
+    try:
+        for _ in range(3):
+            r._collect()
+        r._save_tail()
+        tail = _one(folder, "*_mic.tail")
+        before = _seconds(tail)
+        held = _Held(tail, HOLDER_SHARING_DELETE)
+        for _ in range(3):
+            r._collect()
+        r._save_tail()
+        assert tail.exists() and _seconds(tail) > before
+        assert not tail.with_name(tail.name + ".tmp").exists()
     finally:
         if held:
             held.release()
