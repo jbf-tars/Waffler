@@ -179,7 +179,7 @@ def forget_orphans(store) -> int:
 
 
 def for_note(store, note_id: str) -> dict[str, list[dict]]:
-    """{line_key: [{id, start_s, source, text}]} for each line of the
+    """{line_key: [{id, start_s, source, who, text}]} for each line of the
     meeting's notes as they are now that has a link. {} for a meeting with
     none. Never raises."""
     try:
@@ -201,7 +201,7 @@ def for_note(store, note_id: str) -> dict[str, list[dict]]:
             if not raw:
                 continue
             found = [{"id": s["id"], "start_s": s["start_s"], "source": s["source"],
-                      "text": s["text"][:_QUOTE_CHARS]} for i in json.loads(raw) if (s := segs.get(i))]
+                      "who": s.get("who") or "", "text": s["text"][:_QUOTE_CHARS]} for i in json.loads(raw) if (s := segs.get(i))]
             if found:
                 out[key] = found
         return out

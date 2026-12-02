@@ -210,3 +210,17 @@ def test_the_page_gets_the_links_with_the_note(tmp_path, monkeypatch):
         assert body["links"][links.page_key("Moved to April")][0]["text"] == "April is fine by us."
     finally:
         ctl.shutdown()
+
+
+def test_a_quote_says_who_spoke_as_the_transcript_does(store):
+    """Found end to end: the hover card on a line of the notes said "Them"
+    while the transcript under it said "Speaker 1" (or the name given), so
+    the two parts of one page disagreed about who spoke."""
+    nid = _note_with_lines(store)
+    store.update_note(nid, summary="- Priya sends the plan\n- April is fine")
+    links.save(store, nid, {links.line_key("Priya sends the plan"): ["s4"],
+                            links.line_key("April is fine"): ["s3"]})
+    got = links.for_note(store, nid)
+    whos = {s["id"]: s["who"] for s in store.segments(nid)}
+    assert got[links.page_key("Priya sends the plan")][0]["who"] == whos["s4"] == "Me"
+    assert got[links.page_key("April is fine")][0]["who"] == whos["s3"]

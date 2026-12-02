@@ -183,6 +183,8 @@ class MicSource(Source):
                 raise RuntimeError("The microphone took too long to open for the meeting.")
             time.sleep(0.02)
         self._resampler = _Resampler(ready["rate"])
+        with self._lock:
+            self._blocks = []                  # nothing from a helper before this one
         self._proc = proc
 
         def read_audio():
@@ -197,7 +199,11 @@ class MicSource(Source):
                 if usable:
                     block = np.frombuffer(data[:usable], dtype="<i2").astype(np.float32) / 32768.0
                     with self._lock:
-                        self._blocks.append(block)
+                        # Only while this helper is the one in use: the last
+                        # part read as a stopped helper closes is not sound
+                        # from the helper started after it.
+                        if self._proc is proc:
+                            self._blocks.append(block)
         threading.Thread(target=read_audio, daemon=True, name="meeting-mic").start()
 
     def stop(self) -> None:
@@ -668,15 +674,32 @@ class Recorder:
             raise RuntimeError("Already recording.")
         settings = self.store.settings()
         sources = self._source_factory(settings)
-        started, self.warnings = [], []
-        for src in sources:
+        self.warnings = []
+        # All opened at once: pressing record waits for the slowest, not the
+        # sum (each may take seconds). When each opened is kept, so one that
+        # opened later starts later on the meeting's clock (below).
+        opened: dict[int, float] = {}
+        failed: dict[int, Exception] = {}
+
+        def open_one(i: int, src: Source) -> None:
             try:
                 src.start()
-                started.append(src)
+                opened[i] = time.monotonic()
             except Exception as e:  # noqa: BLE001
                 if self._on_default_mic(src):
-                    started.append(src)
-                    continue
+                    opened[i] = time.monotonic()
+                    return
+                failed[i] = e
+        threads = [threading.Thread(target=open_one, args=(i, s), daemon=True, name=f"natter-open-{s.name}")
+                   for i, s in enumerate(sources)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        started = [s for i, s in enumerate(sources) if i in opened]
+        for i, src in enumerate(sources):
+            if i in failed:
+                e = failed[i]
                 label = "microphone" if src.name == "mic" else "system audio"
                 detail = str(e).strip()           # the Mac helper says what to allow, in plain words
                 self.warnings.append(f"Couldn't open the {label}: {detail}" if detail
@@ -685,7 +708,12 @@ class Recorder:
             raise RuntimeError("No audio input could be opened. Check your microphone.")
         session = self.store.start_session(note_id)
         self._sources = started
-        self._buffers = {s.name: np.zeros(0, dtype=np.float32) for s in started}
+        first = min(opened.values())
+        # A source's first sample is the moment it opened: one that opened
+        # later begins with silence for the time it was not yet listening,
+        # so "Them" is never placed before the words "Me" heard at that moment.
+        self._buffers = {s.name: np.zeros(int(round((opened[i] - first) * RATE)), dtype=np.float32)
+                         for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
         self._last_heard = {s.name: time.monotonic() for s in started}
         self._down = {}
@@ -743,8 +771,17 @@ class Recorder:
     # capture loop --------------------------------------------------------------
     def _collect(self) -> None:
         for src in self._sources:
-            if src.name in self._down:                         # being started again: left alone
+            down = self._down.get(src.name)
+            if down is not None:                               # being started again
                 self._state.levels[src.name] = 0.0
+                if down.get("back") is None:
+                    continue                                   # not open yet: left alone
+                try:                                           # open again: is there sound?
+                    new = src.pull()
+                except Exception:  # noqa: BLE001
+                    new = np.zeros(0, dtype=np.float32)
+                if len(new):                                   # held until _supervise lines it up
+                    down.setdefault("held", []).append(new)
                 continue
             try:
                 new = src.pull()
@@ -781,7 +818,8 @@ class Recorder:
     def _supervise(self) -> None:
         """Each source that died (its helper exited, or nothing for STALL_S)
         is started again on a thread of its own, waiting longer after each
-        failed try. The person is told only if it is still gone after
+        failed try. It is back when it gives sound again, not merely when it
+        opens. The person is told only if it is still gone after
         LOST_NOTICE_S; one back sooner is not mentioned. When it is back, its
         audio carries on after the gap, in step with the others."""
         now = time.monotonic()
@@ -801,16 +839,33 @@ class Recorder:
                     continue
                 down = self._down[name] = {"tries": 0, "next_at": now, "busy": False, "back": None,
                                            "since": now, "told": False}
-            if not down["told"] and down["back"] is None and now - down["since"] >= LOST_NOTICE_S:
+            # Open again but with no sound yet still counts as gone.
+            if not down["told"] and not down.get("held") and now - down["since"] >= LOST_NOTICE_S:
                 down["told"] = True
                 self._warn(lost)
-            if down["back"] is not None:                     # started again: carry on after the gap
+            if down["back"] is not None and not down.get("held"):
+                # Open again, but no sound yet. A source that opens and stays
+                # silent is not back: after STALL_S it is tried again, and the
+                # person is told as for any other source that is gone.
+                if now - down["back_at"] > STALL_S:
+                    down["back"] = None
+                    down["tries"] += 1
+                    down["next_at"] = now + RESTART_AFTER_S[min(down["tries"], len(RESTART_AFTER_S)) - 1]
+                    down["busy"] = False
+                    try:
+                        src.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                continue
+            if down["back"] is not None:                     # sound again: carry on after the gap
+                held = np.concatenate(down["held"])
                 buf = self._buffers.get(name, np.zeros(0, dtype=np.float32))
                 others = [len(b) for n, b in self._buffers.items() if n != name and n not in self._down]
                 target = max(others) if others else \
                     int((now - self._state.started) * RATE) - self._consumed
-                if target > len(buf):
-                    self._buffers[name] = np.concatenate([buf, np.zeros(target - len(buf), dtype=np.float32)])
+                gap = target - len(held) - len(buf)          # the held sound ends now, as the others do
+                self._buffers[name] = np.concatenate(
+                    [buf, np.zeros(max(0, gap), dtype=np.float32), held])
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
@@ -839,6 +894,7 @@ class Recorder:
             except Exception:  # noqa: BLE001
                 pass
             return
+        down["back_at"] = time.monotonic()
         down["back"] = note
 
     def _run(self) -> None:

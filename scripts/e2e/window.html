@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Waffler (check)</title>
+<link rel="stylesheet" href="/tokens.css">
+<style>html,body{margin:0;height:100%;background:var(--bg)} iframe{border:0;width:100%;height:100%;display:block;background:var(--bg)}</style>
+</head>
+<body data-theme="dark">
+<iframe id="mtFrame"></iframe>
+<script>
+const params = new URLSearchParams(location.search);
+document.body.dataset.theme = params.get("theme") || "dark";
+  const TOKENS = [
+    // colours, shadows (the light and night themes)
+    '--bg', '--surface', '--surface-2', '--card', '--line', '--ring', '--ring-strong', '--ring-ctl', '--tog-on-ring',
+    '--dots', '--text', '--text-2', '--muted', '--faint', '--honey', '--honey-light', '--honey-deep', '--honey-tint',
+    '--honey-wash', '--accent-ink', '--focus', '--tape', '--ok', '--ok-tint', '--danger', '--danger-tint', '--rec',
+    '--rec-grid', '--waffle', '--waffle-grid',
+    '--on-ink-ok', '--on-ink-err', '--btn-pri-bg', '--btn-pri-fg', '--btn-pri-hover', '--btn-sec-bg', '--btn-sec-hover',
+    '--kc-fg', '--kc-bg', '--kc-shadow', '--scrim', '--stage', '--stage-line', '--stage-grid', '--stage-edge',
+    '--heat-0', '--heat-1', '--heat-2', '--heat-3', '--heat-4', '--danger-solid', '--danger-solid-hover',
+    '--shadow-btn', '--shadow-bubble', '--shadow-panel', '--shadow-pop', '--shadow-window',
+    // type, space, shape, motion (the same in both themes)
+    '--f-display', '--f-ui', '--f-mono', '--f-serif', '--t-title', '--t-heading', '--t-stat', '--t-body-lg', '--t-body',
+    '--t-desc', '--t-mono', '--t-label', '--t-accent', '--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s8', '--s10',
+    '--s12', '--gutter', '--column', '--bar-h', '--r-pill', '--r-input', '--r-tile', '--r-media', '--r-card-sm',
+    '--r-card', '--r-card-lg', '--ease', '--ease-out', '--dur-fast', '--dur-ui', '--dur-enter',
+  ];
+window.wafflerTokens = function () {
+  const css = window.getComputedStyle(document.body), tokens = {};
+  TOKENS.forEach((name) => { const v = css.getPropertyValue(name).trim(); if (v) tokens[name] = v; });
+  const sheet = document.querySelector('link[rel="stylesheet"][href$="tokens.css"]');
+  return { type: 'meetings-tokens', theme: document.body.dataset.theme || '', sheet: sheet ? sheet.href : '', tokens };
+};
+window.pywebview = { api: { meetings_api: (method, path, body) =>
+  fetch('/bridge', { method: 'POST', body: JSON.stringify({ method, path, body, theme: document.body.dataset.theme }) }).then(r => r.json()) } };
+window.addEventListener('message', (e) => { if (e.data && e.data.type === 'meetings-tokens-wanted') e.source.postMessage(window.wafflerTokens(), '*'); });
+document.getElementById('mtFrame').src = '/meetings-app/index.html?embed=1';
+</script>
+</body></html>
