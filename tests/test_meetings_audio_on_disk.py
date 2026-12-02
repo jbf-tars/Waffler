@@ -16,10 +16,17 @@ from meetings.store import Store
 
 
 def _seconds_on_disk(note_id):
+    """Seconds of audio in the note's chunks and tails. A file the recorder
+    is saving over or removing at that instant is not counted: on Windows it
+    cannot be opened then (on a Mac it still can), and the callers look again
+    (seen on Windows, 2 Dec 2026: the check itself failed in 2 runs of 8)."""
     total = 0.0
     for f in audio_dir(note_id).iterdir():
         if f.name.endswith(".flac") or f.name.endswith(".tail"):
-            info = sf.info(str(f))
+            try:
+                info = sf.info(str(f))
+            except (OSError, RuntimeError):            # soundfile's LibsndfileError is a RuntimeError
+                continue
             total += info.frames / info.samplerate
     return total
 
