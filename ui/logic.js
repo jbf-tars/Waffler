@@ -2764,6 +2764,54 @@
     };
   }
 
+  // One question on Settings, Words, "To review" (src/vocab_review.py): a
+  // word to add, with what it would do, or a doubt about a listed word. The
+  // tick is ``yes``; ``no`` is Dismiss (or Remove, for a doubt).
+  function vocabReviewView(item) {
+    const word = String((item && item.word) || '');
+    const heard = String((item && item.heard) || '');
+    if (item && item.kind === 'doubt') {
+      const why = {
+        everyday: 'They sound alike.',
+        reverted: 'You changed it back twice.',
+        kept: `Every "${heard}" becomes ${word}.`,
+      }[item.why] || 'They sound alike.';
+      return {
+        question: `"${word}" may be changing "${heard}".`,
+        detail: `${why} Keep, edit, or remove.`,
+        yes: 'Keep', edit: 'Edit', no: 'Remove',
+        yesLabel: `Keep ${word}`, editLabel: `Edit ${word}`,
+        noLabel: item.why === 'kept' ? `Stop changing "${heard}" to ${word}` : `Remove ${word}`,
+      };
+    }
+    let detail = 'Keeps the capitals as you wrote them.';
+    if (heard) {
+      detail = item && item.source === 'names'
+        ? `A meeting wrote "${heard}". It would write "${word}".`
+        : `Heard "${heard}", writes "${word}".`;
+    }
+    return {
+      question: `Add "${word}"?`,
+      detail,
+      yes: 'Add', edit: 'Edit', no: 'Dismiss',
+      yesLabel: `Add ${word} to your words`, editLabel: `Edit ${word} before adding`,
+      noLabel: `Don't ask about ${word} again`,
+    };
+  }
+  function vocabReviewMore(n) {
+    return Number(n) > 0 ? `${Number(n)} more` : '';
+  }
+  // The small count beside Words in the navigation ("" for none).
+  function vocabReviewCount(n) {
+    const k = Number(n) || 0;
+    if (k <= 0) return '';
+    return k > 99 ? '99+' : String(k);
+  }
+  // Whether the list is shared with the person's other devices.
+  function vocabShareLine(shared) {
+    return shared ? 'Shared with your other devices.' : 'Only on this computer.';
+  }
+
   // The toast after the Vocabulary page's "Suggest words from my edits" switch.
   function learnSaved(on) {
     return on ? 'Waffler will offer words from your edits.' : "Waffler won't offer words from your edits.";
@@ -3652,7 +3700,8 @@
   }
 
   return {
-    vocabLastUsed, vocabRecentWhen, vocabSoundsParse, vocabSoundsCheck, vocabEverydayAsk, vocabEverydayNotice, vocabSoundsFresh, vocabRows, vocabSummary,
+    vocabLastUsed, vocabRecentWhen, vocabSoundsParse, vocabSoundsCheck, vocabEverydayAsk, vocabEverydayNotice,
+    vocabReviewView, vocabReviewMore, vocabReviewCount, vocabShareLine, vocabSoundsFresh, vocabRows, vocabSummary,
     VOCAB_SORTS, VOCAB_SORT_DEFAULT, vocabSortId, vocabSortsFor, vocabSortFor, learnSwitchOn, foldText, vocabMatches, vocabFilter, vocabSortRows,
     vocabSearchAnnouncement, vocabKeepSelected, vocabSelectedLabel, vocabBulkDone, vocabImportView,
     vocabImportDone, snippetImportView, snippetImportDone, listExportDone, bytesToBase64,

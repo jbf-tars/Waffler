@@ -218,6 +218,7 @@ function boot() {
   loadHotkeyConfig();
   loadAudioDevices();
   loadCleanupPause();
+  setTimeout(refreshVocabReviewCount, 2000);   // the count beside Words
   // Check for updates after a short delay (don't block startup)
   setTimeout(checkForUpdates, 3000);
 }
@@ -2372,6 +2373,7 @@ async function saveEdit(item, card, form, value) {
   card.replaceWith(fresh);
   showToast(WL.editSavedLine(r.state), 'success', 3500);
   showSuggestions(fresh, r.suggestions || []);
+  setTimeout(refreshVocabReviewCount, 1500);   // the review list is fed in the background
   const btn = fresh.querySelector('.card-edit');
   if (btn) btn.focus();
 }
@@ -2396,7 +2398,14 @@ function _suggestionRow(card, box, v) {
   row.innerHTML = `<div class="j-sug-t"><b>${escHtml(v.question)}</b><span>${escHtml(v.detail)}</span></div>
     <div class="j-sug-b"><button type="button" class="btn btn-quiet btn-sm" data-act="dismiss" aria-label="${escHtml(`Don't add ${v.word}`)}">Dismiss</button><button type="button" class="btn btn-sec btn-sm" data-act="add" aria-label="${escHtml(`Add ${v.word} to your words`)}">Add</button></div>
     <p class="s-error j-sug-err" role="alert" hidden></p>`;
-  row.querySelector('[data-act="dismiss"]').addEventListener('click', () => _dropSuggestion(card, box, row));
+  row.querySelector('[data-act="dismiss"]').addEventListener('click', () => {
+    // Remembered by the review list on Words too: it does not ask again.
+    try {
+      const api = _pageApi();
+      if (api && api.dismiss_vocab_suggestion) api.dismiss_vocab_suggestion(v.word, v.sounds);
+    } catch (e) { /* the row goes either way */ }
+    _dropSuggestion(card, box, row);
+  });
   row.querySelector('[data-act="add"]').addEventListener('click', () => addSuggestedWord(card, box, row, v));
   return row;
 }
@@ -2915,6 +2924,12 @@ let _vocabEditing = '';    // the word whose "sounds like" is open for editing
 // ([{word, spelling}], from the app), and the question before saving one
 // ({ word, spellings, go }: go() saves once the person says to use it).
 let _vocabEveryday = [];
+// To review (src/vocab_review.py): the questions shown, how many more, and
+// the one being edited.
+let _vocabReview = { items: [], more: 0, count: 0 };
+let _vocabReviewAll = false;
+let _vocabReviewEditing = '';
+let _vocabShared = null;
 let _vocabEverydayAsk = null;
 let _vocabEverydaySaid = null;   // set by "Use it anyway" for the save that follows
 let _vocabUndoTimer = null;
@@ -2983,6 +2998,148 @@ async function answerVocabEveryday(word, spelling, keep) {
   _vocabRunTry();
   showToast(keep ? `Every "${spelling}" now becomes ${word}.` : `"${spelling}" no longer changes to ${word}.`, 'success');
   const next = document.querySelector('#vocabEveryday button') || document.getElementById('vocabInput');
+  if (next) next.focus();
+}
+
+// ── To review (src/vocab_review.py) ───────────────────────────────────────
+// A few questions at the top of Words: a tick, Edit and Dismiss (Keep, Edit
+// and Remove for a word already listed). Nothing changes before a tap: every
+// answer goes to answer_vocab_review, which saves through the page's own save.
+
+// The small count beside Words in the navigation.
+function setVocabReviewCount(n) {
+  let el = document.getElementById('snavWordsCount');
+  if (!el) {
+    const words = document.querySelector('.snav-item[data-sec="words"]');
+    if (!words) return;
+    el = document.createElement('span');
+    el.className = 'snav-count';
+    el.id = 'snavWordsCount';
+    el.hidden = true;
+    words.appendChild(el);
+  }
+  const text = WL.vocabReviewCount(n);
+  el.textContent = text;
+  el.hidden = !text;
+  const item = el.closest('.snav-item');
+  if (item) {
+    if (text) item.setAttribute('aria-label', `Words, ${text} to review`);
+    else item.removeAttribute('aria-label');
+  }
+}
+
+// At start-up and after a dictation's edit: how many there are, read from
+// this computer.
+async function refreshVocabReviewCount() {
+  try {
+    const api = window.pywebview && pywebview.api;
+    if (!api || !api.get_vocab_review) return;
+    const res = await api.get_vocab_review();
+    if (res && res.ok) setVocabReviewCount(res.count);
+  } catch (e) { /* the count waits for the next look */ }
+}
+
+function _vocabReviewSay(msg) {
+  const el = document.getElementById('vocabReviewError');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+}
+
+function renderVocabShare() {
+  const el = document.getElementById('vocabShare');
+  if (!el) return;
+  el.hidden = _vocabShared === null;
+  el.textContent = _vocabShared === null ? '' : WL.vocabShareLine(_vocabShared);
+}
+
+function renderVocabReview() {
+  renderVocabShare();
+  const box = document.getElementById('vocabReview');
+  const list = document.getElementById('vocabReviewList');
+  const more = document.getElementById('vocabReviewMore');
+  if (!box || !list) return;
+  const items = Array.isArray(_vocabReview.items) ? _vocabReview.items : [];
+  setVocabReviewCount(_vocabReview.count || 0);
+  box.hidden = !items.length;
+  if (more) {
+    const label = WL.vocabReviewMore(_vocabReview.more);
+    more.textContent = _vocabReviewAll ? 'Show fewer' : label;
+    more.hidden = !(label || _vocabReviewAll);
+  }
+  list.innerHTML = items.map((item, i) => {
+    const t = WL.vocabReviewView(item);
+    const editing = _vocabReviewEditing === item.id;
+    const sounds = (item.sounds_like || []).join(', ');
+    const form = editing ? `<div class="vr-edit">
+        <label class="vocab-field"><input type="text" class="vocab-input" data-f="word" value="${escHtml(item.word)}" aria-label="Word, as it should be written" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="vocab-field"><input type="text" class="vocab-input" data-f="sounds" value="${escHtml(sounds)}" placeholder="It sounds like (optional)" aria-label="What speech to text writes for it, optional" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+        <div class="vr-acts"><button type="button" class="btn btn-quiet btn-sm" data-act="cancel">Cancel</button><button type="button" class="btn btn-pri btn-sm" data-act="save">Save</button></div>
+      </div>` : '';
+    return `<div class="vr-r" data-i="${i}"><div class="ve-q"><b>${escHtml(t.question)}</b><span>${escHtml(t.detail)}</span></div>
+      ${editing ? '' : `<div class="vr-acts"><button type="button" class="btn btn-sec btn-sm" data-act="yes" aria-label="${escHtml(t.yesLabel)}">${WI.icon('check')}<span>${escHtml(t.yes)}</span></button><button type="button" class="btn btn-quiet btn-sm" data-act="edit" aria-label="${escHtml(t.editLabel)}">${escHtml(t.edit)}</button><button type="button" class="btn btn-quiet btn-sm" data-act="no" aria-label="${escHtml(t.noLabel)}">${escHtml(t.no)}</button></div>`}
+      ${form}</div>`;
+  }).join('');
+  list.querySelectorAll('.vr-r').forEach((row) => {
+    const item = items[Number(row.getAttribute('data-i'))];
+    const on = (act, fn) => { const b = row.querySelector(`[data-act="${act}"]`); if (b) b.addEventListener('click', fn); };
+    const doubt = item.kind === 'doubt';
+    on('yes', () => answerVocabReview(item, doubt ? 'keep' : 'accept'));
+    on('no', () => answerVocabReview(item, doubt ? 'remove' : 'dismiss'));
+    on('edit', () => { _vocabReviewEditing = item.id; renderVocabReview(); const f = row.parentNode && list.querySelector(`.vr-r[data-i="${row.getAttribute('data-i')}"] input`); if (f) { f.focus(); f.select(); } });
+    on('cancel', () => { _vocabReviewEditing = ''; renderVocabReview(); });
+    on('save', () => {
+      const word = (row.querySelector('[data-f="word"]') || {}).value || '';
+      const sounds = WL.vocabSoundsParse((row.querySelector('[data-f="sounds"]') || {}).value || '');
+      answerVocabReview(item, 'edit', word, sounds);
+    });
+    row.querySelectorAll('input').forEach((inp) => inp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); const b = row.querySelector('[data-act="save"]'); if (b) b.click(); }
+      if (ev.key === 'Escape') { ev.preventDefault(); _vocabReviewEditing = ''; renderVocabReview(); }
+    }));
+  });
+}
+
+async function _vocabReloadReview() {
+  try {
+    const res = await pywebview.api.get_vocab_review(_vocabReviewAll ? 50 : undefined);
+    if (res && res.ok) {
+      _vocabReview = res;
+      _vocabShared = typeof res.shared === 'boolean' ? res.shared : _vocabShared;
+    }
+  } catch (e) { /* keep what is shown */ }
+}
+
+async function toggleVocabReviewMore() {
+  _vocabReviewAll = !_vocabReviewAll;
+  await _vocabReloadReview();
+  renderVocabReview();
+}
+
+async function answerVocabReview(item, action, word, sounds) {
+  const api = window.pywebview && pywebview.api;
+  if (!api || !api.answer_vocab_review) return;
+  _vocabReviewSay('');
+  let res = null;
+  try { res = await api.answer_vocab_review(item.id, action, word || null, sounds || null); } catch (e) { res = null; }
+  if (!res || !res.ok) {
+    _vocabReviewSay((res && res.error) || "Couldn't save your list. Try again.");
+    return;
+  }
+  _vocabReviewEditing = '';
+  if (res.changed && Array.isArray(res.words)) {
+    _vocabTakeSaved({ words: res.words, sounds_like: res.sounds_like, starred: res.starred, everyday: res.everyday });
+  }
+  if (res.review) _vocabReview = res.review;
+  if (_vocabReviewAll) await _vocabReloadReview();
+  renderVocab();
+  _vocabRunTry();
+  const done = {
+    accept: `Added "${item.word}".`, edit: item.kind === 'doubt' ? 'Saved.' : 'Added.',
+    remove: item.why === 'kept' ? `"${item.heard}" no longer changes to ${item.word}.` : `Removed "${item.word}".`,
+  }[action];
+  if (done) showToast(done, 'success');
+  const next = document.querySelector('#vocabReviewList button') || document.getElementById('vocabInput');
   if (next) next.focus();
 }
 
@@ -3113,6 +3270,8 @@ async function loadVocabPage() {
 
   _vocabImport.close(false);
   _setWordsHow(false);
+  _vocabReviewAll = false;
+  _vocabReviewEditing = '';
   await _vocabReloadBook();
   renderVocab();
   _vocabRunTry();
@@ -3207,6 +3366,8 @@ async function _vocabReloadBook() {
         promptUsed: book.prompt_used === true,
       };
       _vocabEveryday = Array.isArray(book.everyday) ? book.everyday : [];
+      if (book.review && Array.isArray(book.review.items)) _vocabReview = book.review;
+      _vocabShared = typeof book.shared === 'boolean' ? book.shared : null;
     } else {
       const words = (await pywebview.api.get_vocab()) || [];
       _vocabBook = { entries: words.map((w) => ({ word: w, sounds_like: [], count: 0, last: '', starred: false })), total: 0, recent: [], promptUsed: false };
@@ -3222,6 +3383,7 @@ function renderVocab() {
   const inputEl = document.getElementById('vocabInput');
   if (!listEl) return;
   renderVocabEveryday();
+  renderVocabReview();
   renderWordsList();
   const entries = _vocabBook.entries || [];
   const stars = _vocabBook.promptUsed === true;

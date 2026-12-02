@@ -542,6 +542,33 @@ html, body {
 .vocab-input::placeholder { color: var(--muted); opacity: 1; }
 .vocab-add-btn { height: 38px; padding: 0 18px; border-radius: 8px; }
 .vocab-list { margin-top: 16px; }
+/* To review (renderVocabReview): the questions at the top of Words, in the
+   Journal's suggestion colours. */
+.s-note.v-share { margin: -4px 0 16px; }
+.v-share[hidden] { display: none; }
+.v-review { margin: 0 0 14px; display: grid; gap: 8px; }
+.v-review[hidden] { display: none; }
+.v-review-t { margin: 0; font: 600 13px/1.3 var(--f-ui); color: var(--text); }
+.v-review-list { display: grid; gap: 8px; }
+.vr-r {
+  display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: 9px;
+  background: var(--honey-wash); box-shadow: inset 0 0 0 1px rgba(196, 138, 46, 0.4);
+}
+.vr-r .ve-q span { color: var(--text-2); }
+.vr-acts { display: flex; gap: 6px; }
+.vr-acts .btn-sm { height: 28px; padding: 0 11px; font-size: 12.5px; border-radius: 7px; }
+.vr-acts .btn-sm .ic { width: 14px; height: 14px; }
+.vr-edit { flex: 1 1 100%; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.vr-edit .vocab-field { flex: 1 1 160px; height: 32px; }
+.v-review-more { justify-self: start; }
+.v-review-more[hidden] { display: none; }
+.snav-count {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--honey-wash); box-shadow: inset 0 0 0 1px rgba(196, 138, 46, 0.4);
+  font: 600 11px/18px var(--f-ui); color: var(--text); text-align: center;
+}
+.snav-count[hidden] { display: none; }
 .v-everyday { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); display: grid; gap: 10px; }
 .v-everyday[hidden] { display: none; }
 .ve-r { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

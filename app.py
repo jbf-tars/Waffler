@@ -1207,7 +1207,11 @@ def _account_begin_sync(delay_s: float = 0.0) -> None:
             if delay_s:
                 time.sleep(delay_s)
             if _account_mod().status().get("signed_in"):
-                _vocab_sync.start()             # the Vocabulary, shared (src/vocab_sync.py)
+                try:                            # the Vocabulary, shared (src/vocab_sync.py)
+                    import vocab_sync as _vs
+                    _vs.start()
+                except Exception as e:  # noqa: BLE001 - never costs the meetings' sync
+                    _log_to_file(f"[vocab-sync] not started: {type(e).__name__}")
                 _get_meetings().start_sync()
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] sync not started: {type(e).__name__}")

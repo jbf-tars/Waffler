@@ -633,6 +633,17 @@
         <section class="s-sec" id="secWords" data-sec="words" hidden>
           <h1 class="ptitle" id="vocabTitle" tabindex="-1">Words</h1>
           <p class="pdesc">Names and unusual words Waffler should spell your way.</p>
+          <p class="s-note v-share" id="vocabShare" hidden></p>
+          <!-- To review (src/vocab_review.py, renderVocabReview): a few
+               questions about words to add or words already listed, each with
+               a tick, Edit and Dismiss (or Keep, Edit and Remove). Hidden when
+               there are none; nothing changes before a tap. -->
+          <div class="v-review" id="vocabReview" role="region" aria-labelledby="vocabReviewTitle" hidden>
+            <h2 class="v-review-t" id="vocabReviewTitle">To review</h2>
+            <div class="v-review-list" id="vocabReviewList"></div>
+            <p class="s-error" id="vocabReviewError" role="alert" hidden></p>
+            <button type="button" class="link-btn v-review-more" id="vocabReviewMore" hidden data-onclick="toggleVocabReviewMore()"></button>
+          </div>
           <form class="vadd" data-onsubmit="addVocabWord(); return false;">
             <label class="vocab-field">
               <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>
