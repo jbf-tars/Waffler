@@ -395,6 +395,8 @@ def test_an_edit_is_saved_beside_the_entry_and_the_rest_is_untouched(env):
     assert saved[1] == entry(id=2, timestamp="2026-10-16T10:00:00", text="b", styled="B.")
     assert r["item"] == saved[0]
     assert env.cache_calls == [1]
+    import vocab_review                     # the review list is written in the background
+    assert vocab_review.wait_idle(5)
     assert not list(env.data.glob("*.tmp"))
 
 

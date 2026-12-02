@@ -200,6 +200,8 @@ import activity_gate as _activity_gate
 import export_files as _export_files
 import dictionary as _dictionary
 import vocab_rank as _vocab_rank
+import vocab_review as _vocab_review
+import vocab_sync as _vocab_sync
 import snippets_io as _snippets_io
 import table_io as _table_io
 import transcribe_whisper as _transcribe_whisper
@@ -496,6 +498,9 @@ def _vocab_usage_counts() -> dict:
 
 
 _transcribe_whisper.set_vocab_usage_source(_vocab_usage_counts)
+# The review list and the shared Vocabulary log a failure's kind, never a word.
+_vocab_review.set_log(_log_to_file)
+_vocab_sync.set_log(_log_to_file)
 
 # Vocabulary, Try a sentence: the longest text it takes.
 TRY_VOCAB_MAX_CHARS = 2000
@@ -1202,6 +1207,7 @@ def _account_begin_sync(delay_s: float = 0.0) -> None:
             if delay_s:
                 time.sleep(delay_s)
             if _account_mod().status().get("signed_in"):
+                _vocab_sync.start()             # the Vocabulary, shared (src/vocab_sync.py)
                 _get_meetings().start_sync()
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] sync not started: {type(e).__name__}")
@@ -1243,6 +1249,30 @@ def _plus_chosen_here() -> bool:
         return bool(acct.plus_chosen() and acct.status().get("signed_in"))
     except Exception:  # noqa: BLE001
         return False
+
+
+VOCAB_SWEEP_EVERY_S = 6 * 3600
+_vocab_sweep_at = [0.0]
+
+
+def _vocab_review_sweep() -> None:
+    """Now and then, when the review list is read: the names in the latest
+    meetings (speakers, attendees) against their transcripts, on the review
+    thread. Only when the meetings engine is already running: this never
+    starts it. Never raises."""
+    try:
+        svc = getattr(_meetings, "_service", None) if _meetings is not None else None
+        now = time.monotonic()
+        if svc is None or (_vocab_sweep_at[0] and now - _vocab_sweep_at[0] < VOCAB_SWEEP_EVERY_S):
+            return
+        _vocab_sweep_at[0] = now
+        try:
+            from src import meetings_bridge as _mb
+        except ImportError:
+            import meetings_bridge as _mb
+        _vocab_review.soon(_mb.review_recent_names, svc.store)
+    except Exception as e:  # noqa: BLE001
+        _log_to_file(f"[vocab] names not looked at ({type(e).__name__})")
 
 
 def _account_changed():
@@ -2103,6 +2133,9 @@ class Api:
                 # answered yet: the page asks about them (Keep or Remove).
                 from transcribe_whisper import everyday_sounds_pending
                 result["everyday"] = everyday_sounds_pending(result.get("words") or [])
+        if result.get("ok"):
+            import vocab_sync as _vs
+            _vs.changed_soon()          # shared with the person's other devices
         return result
 
     def get_vocab_book(self) -> dict:
@@ -2131,10 +2164,21 @@ class Api:
                 prompt_used = bool(_pipeline.transcriber.takes_vocab_prompt())
             except Exception:
                 prompt_used = False      # setup is still up, or nobody listens yet
+            # The review list (src/vocab_review.py) and whether the list is
+            # shared (src/vocab_sync.py): neither costs the page its words.
+            extras = {}
+            try:
+                import vocab_review as _review
+                import vocab_sync as _vs
+                from transcribe_whisper import load_sounds_kept
+                extras = {"review": _review.view(words, sounds, kept=load_sounds_kept(words)),
+                          "shared": _vs.status()["shared"]}
+            except Exception as e:  # noqa: BLE001
+                _log_to_file(f"[vocab] review list not read ({type(e).__name__})")
             return {"ok": True, "entries": rows, "total": total,
                     "recent": usage["recent"], "starred": _vr.load_stars(words),
                     "everyday": everyday_sounds_pending(words),
-                    "prompt_used": prompt_used}
+                    "prompt_used": prompt_used, **extras}
         except Exception as e:
             _log_to_file(f"[vocab] get_vocab_book failed: {type(e).__name__}: {e}")
             return {"ok": False, "entries": [], "total": 0, "recent": []}
@@ -2157,7 +2201,90 @@ class Api:
             result = _answer(word, spelling, bool(keep))
         _log_to_file(f"[vocab] everyday spelling {'kept' if keep else 'removed'}"
                      f"{'' if result.get('ok') else ' (not saved)'}")
+        if result.get("ok"):
+            import vocab_sync as _vs
+            _vs.changed_soon()          # shared with the person's other devices
         return result
+
+    # ── Vocabulary: the review list (src/vocab_review.py) ─────────────────
+
+    def _vocab_review_view(self, words=None, sounds=None, limit=None) -> dict:
+        from transcribe_whisper import load_vocab, load_sounds_like, load_sounds_kept
+        import vocab_review as _vocab_review
+        if words is None:
+            words = load_vocab()
+        if sounds is None:
+            sounds = load_sounds_like(words)
+        kw = {"limit": int(limit)} if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else {}
+        return _vocab_review.view(words, sounds, kept=load_sounds_kept(words), **kw)
+
+    def get_vocab_review(self, limit=None) -> dict:
+        """The questions at the top of Settings, Words, and how many there
+        are (the navigation's count): {"ok", "items", "more", "count",
+        "shared"}. Read from this computer. Never raises."""
+        _vocab_review_sweep()
+        try:
+            import vocab_sync as _vs
+            view = self._vocab_review_view(limit=limit if isinstance(limit, int) and limit <= 100 else None)
+            return dict(view, ok=True, shared=_vs.status()["shared"])
+        except Exception as e:
+            _log_to_file(f"[vocab] review list not read ({type(e).__name__})")
+            return {"ok": False, "items": [], "more": 0, "count": 0, "shared": False}
+
+    def answer_vocab_review(self, item_id="", action="", word=None, sounds_like=None) -> dict:
+        """The person's answer to one question: "accept" (the tick), "edit"
+        (with ``word`` and ``sounds_like``), "keep" or "remove" (a doubt
+        about a listed word), "dismiss". Nothing changes before this tap,
+        and the change is the page's own save (save_vocab, the stars file).
+        Returns {"ok", "review", "words", "sounds_like", "starred",
+        "changed"} or {"ok": False, "error"}."""
+        from transcribe_whisper import save_vocab, load_sounds_like, load_sounds_kept, everyday_sounds_pending
+        import vocab_review as _vocab_review
+        try:
+            if isinstance(sounds_like, str):
+                sounds_like = [s.strip() for s in sounds_like.split(",") if s.strip()]
+            changed = False
+            with _vocab_rank.LOCK:
+                words, sounds, starred = self._vocab_state()
+                kept = load_sounds_kept(words)
+                plan = _vocab_review.plan_answer(str(item_id or ""), str(action or ""), words, sounds,
+                                                 starred, word=word, sounds_like=sounds_like, kept=kept)
+                if not plan.get("ok"):
+                    return {"ok": False, "error": plan.get("error") or "That didn't work. Try again."}
+                if plan["words"] is not None:
+                    result = save_vocab(plan["words"], plan["sounds"])
+                    if not result.get("ok"):
+                        return {"ok": False, "error": result.get("error") or "Couldn't save your list. Try again."}
+                    starred = _vocab_rank.sync_quietly(result["words"], plan["starred"], _log_to_file)
+                    words = result["words"]
+                    changed = True
+                if action == "dismiss":
+                    _vocab_review.dismiss(plan["item"]["id"])
+                else:
+                    _vocab_review.answered(plan["item"]["id"])
+                sounds = load_sounds_like(words)
+            if changed:
+                import vocab_sync as _vs
+                _vs.changed_soon()
+            _log_to_file(f"[vocab] review: {plan['item']['kind']} {action}{' (saved)' if changed else ''}")
+            return {"ok": True, "changed": changed, "words": words, "sounds_like": sounds,
+                    "starred": starred, "everyday": everyday_sounds_pending(words),
+                    "review": self._vocab_review_view(words, sounds),
+                    "notes": plan.get("notes") or []}
+        except Exception as e:
+            _log_to_file(f"[vocab] review answer failed ({type(e).__name__})")
+            return {"ok": False, "error": "Couldn't save your list. Try again."}
+
+    def dismiss_vocab_suggestion(self, word="", sounds_like=None) -> dict:
+        """Dismiss on a Journal suggestion: the review list does not ask
+        about that word either."""
+        try:
+            import vocab_review as _vocab_review
+            _vocab_review.dismiss_suggestion(word, sounds_like or [])
+            return {"ok": True}
+        except Exception as e:
+            _log_to_file(f"[vocab] suggestion not dismissed ({type(e).__name__})")
+            return {"ok": False}
 
     def try_vocab(self, text: str) -> dict:
         """Vocabulary, Try a sentence: what the saved Vocabulary makes of
@@ -2263,6 +2390,8 @@ class Api:
             return {"ok": False, "error": IMPORT_FAILED}
         _log_to_file(f"[vocab] import: {counts['new']} added, {counts['updated']} changed, "
                      f"{counts['skipped']} left out")
+        import vocab_sync as _vs
+        _vs.changed_soon()
         return dict(view, ok=True, changed=True, words=result["words"],
                     sounds_like=result.get("sounds_like") or plan["sounds"], starred=kept,
                     before=before)
@@ -3477,6 +3606,10 @@ class Api:
             _log_to_file(f"[history] a dictation's text was {state} by the user")
         suggestions = []
         if state == _history_edit.EDITED:
+            # The review list on Settings, Words (src/vocab_review.py): asked
+            # whatever the switch says, in the background, never in the way.
+            import vocab_review as _vr
+            _vr.soon(_vr.after_journal_edit, dict(new), cleaned)
             try:
                 import learn_words as _lw
                 if _lw.enabled(self._load_settings_file()):

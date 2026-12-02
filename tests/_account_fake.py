@@ -42,6 +42,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _when(text: str) -> datetime:
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
 class Seen:
     """One request as the service saw it."""
 
@@ -110,6 +114,14 @@ class FakeAccountServer:
         self.writes: list[dict] = []             # each request's JSON body
         self.write_refusals: list = []           # per coming request, as above
         self.write_reply = lambda body: "TITLE: Kitchen plans\n\n### Decisions\n- The cabinets arrive on the 14th."
+        # The Vocabulary (GET and PUT /api/vocab): per account, a revision and
+        # entries by word in any capitals, newest updated_at wins, a deleted
+        # entry is a tombstone that wins by time too. `vocab_status`: answer
+        # every vocab call with this status instead (404 or 501: a service
+        # without it yet).
+        self.vocab: dict[str, dict] = {}         # user id -> {"rev", "entries": {key: entry}}
+        self.vocab_status: int | None = None
+        self.vocab_puts: list[dict] = []         # each PUT's body
 
     def give_plus(self, email: str, until: str | None = None) -> None:
         """What the owner does by hand: this account has Plus (until `until`)."""
@@ -405,7 +417,33 @@ class FakeAccountServer:
             self.accepted_sizes.append(len(request.content))
             return self._json(200, {"applied": self._merge(user, body)})
 
+        if path == "/api/vocab" and method in ("GET", "PUT"):
+            if self.vocab_status is not None:
+                return self._refuse(self.vocab_status, "Not here yet.")
+            doc = self.vocab.setdefault(user, {"rev": 0, "entries": {}})
+            if method == "PUT":
+                self.vocab_puts.append(body)
+                changed = False
+                for e in body.get("entries") or []:
+                    key = " ".join(str(e.get("word", "")).split()).casefold()
+                    if not key:
+                        continue
+                    have = doc["entries"].get(key)
+                    if have is None or _when(e["updated_at"]) > _when(have["updated_at"]):
+                        doc["entries"][key] = {"word": e["word"], "sounds_like": list(e.get("sounds_like") or []),
+                                               "starred": bool(e.get("starred")),
+                                               "updated_at": e["updated_at"], "deleted": bool(e.get("deleted"))}
+                        changed = True
+                if changed:
+                    doc["rev"] += 1
+            return self._json(200, {"rev": doc["rev"], "entries": [dict(v) for v in doc["entries"].values()]})
+
         return self._refuse(404, "Not found.")
+
+    def vocab_words(self, email: str) -> list[str]:
+        """The account's live Vocabulary words, as the service holds them."""
+        doc = self.vocab.get(self.users.get(email, ""), {"entries": {}})
+        return sorted(e["word"] for e in doc["entries"].values() if not e["deleted"])
 
     # ── sync: a sequence per user, an opaque cursor, pages ──────────────────
     def _changes(self, user: str, since: str) -> dict:

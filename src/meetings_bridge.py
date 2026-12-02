@@ -317,6 +317,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 sp.dismiss(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
             else:
                 sp.rename(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
+                _review_names(store, seg[1], [str(body.get("name") or "")])
         except KeyError:
             raise _Reply(404, "That speaker is not in this meeting.") from None
         ctl._on_change()
@@ -450,8 +451,13 @@ def _lines(svc, seg, method, body, note_or_404, full):
     if len(seg) == 4 and seg[3] != "delete" and method == "PATCH":
         if not " ".join(str(body.get("text") or "").split()):
             raise _Reply(400, "A line can't be empty. Delete it instead.")
+        old = _line_text(svc.store, note_id, seg[3])
         if not edits.edit_line(svc.store, note_id, seg[3], body.get("text")):
             raise _Reply(404, "That line is no longer there.")
+        if old is not None:
+            # A word the Vocabulary might want: asked on Settings, Words
+            # (src/vocab_review.py), in the background.
+            _review().soon(_review().after_line_edit, old, " ".join(str(body.get("text")).split()))
         return full(note_id)
     if seg[3:] == ["delete"] and method == "POST":
         ids = body.get("ids")
@@ -463,6 +469,65 @@ def _lines(svc, seg, method, body, note_or_404, full):
         edits.delete_lines(svc.store, note_id, ids)
         return full(note_id)
     raise _Reply(404, "Not found.")
+
+
+def _review():
+    """src/vocab_review.py, however the app was imported."""
+    try:
+        import vocab_review
+    except ImportError:
+        from src import vocab_review
+    return vocab_review
+
+
+def _line_text(store, note_id: str, segment_id: str):
+    """A transcript line's words before a correction, or None."""
+    try:
+        row = store.db.execute("SELECT text FROM segments WHERE id=? AND note_id=?",
+                               (segment_id, note_id)).fetchone()
+        return str(row[0]) if row and row[0] is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+REVIEW_MAX_LINES = 3000
+
+
+def _review_names(store, note_id: str, names: list) -> None:
+    """Names given to a meeting's speakers or people: the review list asks
+    about one the transcript spells another way. The lines are read here
+    (one query), the comparing is done in the background. Never raises."""
+    try:
+        names = [n for n in names if isinstance(n, str) and n.strip()]
+        if not names:
+            return
+        texts = [str(r[0]) for r in store.db.execute(
+            "SELECT text FROM segments WHERE note_id=? ORDER BY start_s LIMIT ?",
+            (note_id, REVIEW_MAX_LINES)) if r[0]]
+        if texts:
+            _review().soon(_review().after_names, names, texts)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def review_recent_names(store, meetings: int = 20) -> None:
+    """For the review list: the people and named speakers of the latest
+    meetings (attendees from the calendar included) against their
+    transcripts. Run on the review thread. Never raises."""
+    try:
+        ppl, sp = _engine("people"), _engine("speakers")
+        for note in store.list_notes(limit=meetings):
+            names = [p["name"] for p in ppl.people(store, note["id"]) if p.get("name") and not p.get("me")]
+            names += [r["name"] for r in sp.rows(store, note["id"]).values() if r.get("name") and not r.get("me")]
+            if not names:
+                continue
+            texts = [str(r[0]) for r in store.db.execute(
+                "SELECT text FROM segments WHERE note_id=? ORDER BY start_s LIMIT ?",
+                (note["id"], REVIEW_MAX_LINES)) if r[0]]
+            if texts:
+                _review().after_names(names, texts)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _with_people(store, notes: list, person: str) -> list:
@@ -489,6 +554,7 @@ def _people(store, seg, method, body, note_or_404, full):
         if not " ".join(str(body.get("name") or "").split()):
             raise _Reply(400, "Type a name.")
         ppl.add_person(store, note_id, body.get("name"), body.get("email") or "")
+        _review_names(store, note_id, [str(body.get("name") or "")])
         return full(note_id)
     if seg[3:] == ["remove"] and method == "POST":
         ppl.remove_person(store, note_id, body.get("key"))
