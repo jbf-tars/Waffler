@@ -472,7 +472,7 @@ class Store:
         is left inside it."""
         with self._write:
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "notes"):
+                          "dropped_segments", "written_chunks", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             for statement in ("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')",
                               "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",

@@ -298,3 +298,58 @@ def test_a_chunk_that_cannot_be_read_is_set_aside_and_the_rest_written_down(monk
     texts = [s["text"] for s in store.segments(note["id"])]
     assert "4:45 to 5:10 couldn't be transcribed." in texts, texts
     assert texts.count("Some words.") == 2, "the pieces either side are written down"
+
+
+def test_delete_all_my_data_clears_the_record_of_chunks_written_down(monkeypatch):
+    isolate(monkeypatch)
+    store = Store()
+    note = store.create_note(template_id="general")
+    store.add_chunk_lines(note["id"], [{"start_s": 1.0, "end_s": 2.0, "text": "Hi.", "source": "mic",
+                                        "session_n": 1}], ["s1_000000_mic"])
+    store.wipe()
+    assert store.db.execute("SELECT COUNT(*) FROM written_chunks").fetchone()[0] == 0
+
+
+def test_a_tail_windows_would_not_delete_is_removed_later(monkeypatch):
+    """A .tail Windows refused to delete (a scanner had it open) was
+    forgotten and stayed on disk for good."""
+    import pathlib
+    from meetings.paths import audio_dir
+    from meetings.recorder import Recorder
+
+    isolate(monkeypatch)
+    store = Store()
+    note = store.create_note(template_id="general")
+    tail = audio_dir(note["id"]) / "s1_000000_mic.tail"
+    tail.write_bytes(b"x")
+    rec = Recorder(store)
+    rec._tails = {tail}
+    real_unlink = pathlib.Path.unlink
+    held = {"on": True}
+
+    def unlink(self, missing_ok=False):
+        if held["on"] and self.name.endswith(".tail"):
+            raise PermissionError(13, "Access is denied", str(self))
+        return real_unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    rec._drop_tails()
+    assert tail.exists()
+    held["on"] = False
+    rec._drop_tails()                                  # the next chunk
+    assert not tail.exists(), "tried again, and gone"
+
+
+def test_a_tail_left_from_an_earlier_run_is_removed_at_start(monkeypatch):
+    from meetings import audioproc
+    from meetings.paths import audio_dir
+
+    isolate(monkeypatch)
+    store = Store()
+    note = store.create_note(template_id="general")
+    store.update_note(note["id"], status="ready")
+    folder = audio_dir(note["id"])
+    (folder / "s1_000000_mic.flac").write_bytes(audioproc.to_flac(speech(5)))
+    (folder / "s1_000000_mic.tail").write_bytes(audioproc.to_flac(speech(3)))
+    Service(store=store, transcribe_backend=_words, llm_backend=_Writer())
+    assert not (folder / "s1_000000_mic.tail").exists()
+    assert (folder / "s1_000000_mic.flac").exists()

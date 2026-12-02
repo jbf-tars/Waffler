@@ -57,6 +57,7 @@ class Service:
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
         interrupted = self._take_interrupted()
+        self._drop_old_tails()
         self._note_waiting()
         self.recorder = Recorder(self.store, source_factory=source_factory,
                                  transcribe_backend=transcribe_backend, on_idle=self._after_recording,
@@ -144,6 +145,21 @@ class Service:
             fields["error"] = INTERRUPTED.format(at=_clock_text(duration))
         self.store.update_note(note_id, touch=False, **fields)
         return note_id
+
+    def _drop_old_tails(self) -> None:
+        """A ".tail" left beside the chunk that holds its audio (Windows would
+        not let it be deleted at the time): removed now. One with no such
+        chunk is left alone. Never raises."""
+        try:
+            for tail in (data_dir() / "audio").glob("*/s*_*.tail"):
+                stem = tail.name[:-len(".tail")]
+                if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
+                    try:
+                        tail.unlink(missing_ok=True)
+                    except OSError:
+                        pass                       # still held: next start
+        except Exception:  # noqa: BLE001
+            pass
 
     def _note_waiting(self) -> None:
         """A meeting whose audio was still waiting to be written down when

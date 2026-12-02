@@ -594,6 +594,7 @@ class Recorder:
         self._consumed = 0                # samples of this session already cut into chunks
         self._session_id = ""
         self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
+        self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
         self._tail_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -842,6 +843,7 @@ class Recorder:
                 saved.add(path)
         except Exception:  # noqa: BLE001 - the next chunk saves it all the same
             pass
+        self._retry_stale_tails()
         for old in self._tails - saved:
             try:
                 old.unlink(missing_ok=True)
@@ -850,12 +852,19 @@ class Recorder:
         self._tails = saved
 
     def _drop_tails(self) -> None:
-        for old in self._tails:
+        """The saved tails are in a chunk now. One that cannot be deleted yet
+        (held open on Windows) is tried again later, not forgotten."""
+        self._stale_tails |= self._tails
+        self._tails = set()
+        self._retry_stale_tails()
+
+    def _retry_stale_tails(self) -> None:
+        for old in list(self._stale_tails):
             try:
                 old.unlink(missing_ok=True)
+                self._stale_tails.discard(old)
             except OSError:
                 pass
-        self._tails = set()
 
     def _cut(self, n: int) -> None:
         """Cut `n` samples off the front as a chunk: saved to disk here, on
