@@ -28,7 +28,7 @@ import zlib
 
 import numpy as np
 
-from . import keys
+from . import keys, vocab as _vocab
 from .audioproc import RATE, to_flac, voiced_between, voiced_mask, window_rms
 
 try:
@@ -257,10 +257,12 @@ def _classify(exc: Exception) -> str:
 
 
 def _call_openai_compatible(audio: np.ndarray, api_key: str, base_url: str | None, model: str,
-                            language: str) -> list:
+                            language: str, prompt: str = "") -> list:
     from openai import OpenAI
     client = OpenAI(api_key=api_key, base_url=base_url, timeout=120.0, max_retries=1)
     kwargs = {"language": language} if language else {}
+    if prompt:
+        kwargs["prompt"] = prompt
     resp = client.audio.transcriptions.create(
         file=("chunk.flac", to_flac(audio), "audio/flac"), model=model,
         response_format="verbose_json", temperature=0.0, **kwargs)
@@ -368,7 +370,8 @@ def part_seconds(settings: dict | None = None) -> float:
     return PLUS_PART_S if plus_for_now(settings) else 0.0
 
 
-def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = False) -> list[dict]:
+def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = False,
+                     vocab: list | None = None) -> list[dict]:
     """One part of a meeting, written down by the account service (POST
     /api/plus/transcribe). No key is read and no model here is asked. Too
     many in a minute: it waits as long as the service says, twice at most
@@ -380,7 +383,7 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
     acct = _account()
     flac = to_flac(audio)
     for attempt in range(3):
-        answer = acct.transcribe(flac, language=language)
+        answer = acct.transcribe(flac, language=language, **({"words": vocab} if vocab else {}))
         reason = answer.get("reason")
         waits = reason == "too_many" or (reason == "plus_burst" and not can_fall_back)
         if answer.get("ok") or not waits or attempt == 2:
@@ -415,7 +418,8 @@ def local_ready(settings: dict | None = None) -> bool:
         return False
 
 
-def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend) -> list[dict]:
+def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
+                      vocab: list | None = None) -> list[dict]:
     """On this machine only, with the model dictation uses (src/local_stt.py).
     A failure here is never retried in the cloud: the user chose on-device so
     that the audio stays on the device. The audio is kept, so the transcript
@@ -425,7 +429,9 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend)
     try:
         # background: a dictation that arrives while a meeting is being
         # written down goes first.
-        raw = local_stt.transcribe_segments(audio, language or None, background=True)
+        hint = _vocab.prompt(vocab or [], "local")
+        raw = local_stt.transcribe_segments(audio, language or None, background=True,
+                                            **({"prompt": hint} if hint else {}))
     except local_stt.LocalSTTError as e:
         kind = "no_local" if e.kind in ("unavailable", "not_downloaded") else "other"
         raise TranscribeError(str(e), kind) from e
@@ -438,6 +444,16 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend)
 
 def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
                fall_back: bool = True) -> list[dict]:
+    """The chunk written down (_transcribe), with the Vocabulary's "sounds like"
+    corrections applied to each line, as for a dictation (vocab.correct). The
+    Vocabulary is read now, so a new transcription or a re-transcribe uses the
+    list as it is today; lines already stored are never rewritten."""
+    vocab = _vocab.words()
+    return _vocab.correct(_transcribe(audio, settings, backend, fall_back, vocab), vocab)
+
+
+def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bool,
+                vocab: list) -> list[dict]:
     """16 kHz mono float32 → [{start_s, end_s, text}] (times within the chunk).
 
     Returns [] without calling anyone when the chunk holds no voice.
@@ -464,7 +480,7 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
         way = fallback_way(settings)
         if not (plus_resting("transcribe") and way):
             try:
-                return _transcribe_plus(audio, language, can_fall_back=bool(way))
+                return _transcribe_plus(audio, language, can_fall_back=bool(way), vocab=vocab)
             except TranscribeError as e:
                 way = fallback_way(settings)
                 if e.kind != "plus_down" or not fall_back or not way:
@@ -472,9 +488,9 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
                 _log(f"[meetings] Waffler Plus failed on its side: written down with "
                      f"{'the model on this computer' if way == 'local' else 'your key'}")
         if way == "local":
-            return _transcribe_local(audio, settings, language, backend)
+            return _transcribe_local(audio, settings, language, backend, vocab)
     if uses_local(settings):
-        return _transcribe_local(audio, settings, language, backend)
+        return _transcribe_local(audio, settings, language, backend, vocab)
     order = [preferred] + [p for p in ("groq", "openai") if p != preferred]
     if backend is None:
         order = [p for p in order if keys.get_key(p)]
@@ -489,9 +505,11 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
                 if backend is not None:
                     raw = backend(audio, provider, model, language)
                 else:
+                    hint = _vocab.prompt(vocab, provider)
                     raw = _call_openai_compatible(
                         audio, keys.get_key(provider),
-                        GROQ_BASE_URL if provider == "groq" else None, model, language)
+                        GROQ_BASE_URL if provider == "groq" else None, model, language,
+                        *((hint,) if hint else ()))
                 return clean_segments(raw, audio)
             except Exception as e:      # noqa: BLE001 - classified below, never logged with a key
                 last = e

@@ -24,6 +24,7 @@ import re
 import time
 
 from . import keys
+from . import vocab as _vocab
 from .transcribe import GROQ_BASE_URL, SERVICE_FAULTS, _account, _log, plus_resting, rest_plus, uses_plus
 
 try:
@@ -612,7 +613,7 @@ def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings:
                 "Condense this part of a transcript into detailed bullet points. Keep every fact, "
                 "figure, name, decision, request and action, and who said it (as the transcript labels "
                 "them). No preamble."
-                + (links.CONDENSE_KEEP if cite else ""),
+                + (links.CONDENSE_KEEP if cite else "") + _vocab.writer_note(),
                 [{"role": "user", "content": f"Part {i} of {len(parts)}:\n\n{part}"}],
                 settings, max_tokens=4000, backend=backend, background=True, fall_back=False))
         transcript = "\n\n".join(f"[Part {i}]\n{c}" for i, c in enumerate(condensed, 1))
@@ -630,7 +631,8 @@ def _write_notes(transcript: str, my_notes: str, template_prompt: str, settings:
     # starts again with the other writer, its parts sized for it.
     if cite:
         user.append(links.CITE_RULE)
-    reply = complete(notes_system(provider), [{"role": "user", "content": "\n\n".join(user)}],
+    reply = complete(notes_system(provider) + _vocab.writer_note(),
+                     [{"role": "user", "content": "\n\n".join(user)}],
                      settings, backend=backend, background=True, fall_back=False)
     title, notes = parse_notes(reply)
     if not title and notes and provider == "local":
@@ -679,5 +681,5 @@ def _ask(question: str, context: str, history: list[dict], settings: dict, backe
         if h.get("role") in ("user", "assistant") and h.get("content"):
             messages.append({"role": h["role"], "content": str(h["content"])})
     messages.append({"role": "user", "content": question})
-    return complete(system or ASK_SYSTEM, messages, settings, max_tokens=4000, backend=backend, effort="low",
+    return complete((system or ASK_SYSTEM) + _vocab.writer_note(), messages, settings, max_tokens=4000, backend=backend, effort="low",
                     on_text=on_text, fall_back=False)
