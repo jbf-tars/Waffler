@@ -25,10 +25,12 @@ def _chunk_starts(note_id, source):
     return sorted(out)
 
 
-def _service(sources, monkeypatch):
+def _service(sources, monkeypatch, notice_s=0.0):
+    """`notice_s` 0: the person is told the moment a source drops."""
     isolate(monkeypatch)
     monkeypatch.setattr(rec, "STALL_S", 1.0)
     monkeypatch.setattr(rec, "RESTART_AFTER_S", (0.2, 0.5, 1.0))
+    monkeypatch.setattr(rec, "LOST_NOTICE_S", notice_s, raising=False)
     store = Store()
     store.set_settings({"auto_enhance": False})
     hold = threading.Event()
@@ -87,6 +89,44 @@ def test_the_microphone_comes_back_in_step_with_the_system_audio(monkeypatch):
         b = svc.recorder._buffers
         gap = abs(len(b["mic"]) - len(b["system"])) / 16000
         assert gap < 3, f"the mic's new audio is placed after the gap, not in it ({gap:.1f} s apart)"
+    finally:
+        svc.stop_recording()
+        hold.set()
+
+
+def test_a_quick_reconnect_shows_nothing(monkeypatch):
+    """Zoom or Teams switching AirPods to call mode drops the microphone for
+    a moment. Back within a few seconds, nothing is said; the audio is
+    handled just the same."""
+    mic = FastSource("mic", per_pull=1.0, stop_after=4)
+    svc, hold = _service([mic], monkeypatch, notice_s=5.0)
+    told, down_seen = [], []
+    svc.on_change = lambda: told.append(list(svc.state()["warnings"]))
+    try:
+        note = svc.start_recording()
+        while not wait_for(lambda: mic.starts >= 2 and not svc.recorder._down, timeout=0.05):
+            down_seen.append(svc.state()["sources_down"])
+            if len(down_seen) > 200:
+                break
+        assert mic.starts >= 2, "it was started again"
+        assert svc.state()["warnings"] == [] and told == []
+        assert not any(down_seen), "the page never showed it as stopped"
+        assert wait_for(lambda: mic.given >= 40, timeout=20)
+    finally:
+        svc.stop_recording()
+        hold.set()
+    assert any(s > 4 for s in _chunk_starts(note["id"], "mic")), "audio after the restart is kept"
+
+
+def test_a_microphone_still_gone_after_a_few_seconds_is_shown(monkeypatch):
+    mic = GoneMic("mic", per_pull=1.0, stop_after=2)
+    svc, hold = _service([mic], monkeypatch, notice_s=1.5)
+    try:
+        svc.start_recording()
+        assert wait_for(lambda: svc.recorder._down, timeout=5)
+        assert svc.state()["warnings"] == [] and svc.state()["sources_down"] == [], "not at once"
+        assert wait_for(lambda: svc.state()["sources_down"] == ["mic"], timeout=5)
+        assert svc.state()["warnings"] == ["Microphone lost. Trying to reconnect."]
     finally:
         svc.stop_recording()
         hold.set()

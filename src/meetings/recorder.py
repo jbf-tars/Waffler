@@ -36,6 +36,10 @@ TAIL_EVERY_S = 5.0
 # after each failed try.
 STALL_S = 3.0
 RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0, 30.0)
+# A source started again within this long is not mentioned at all: Zoom or
+# Teams switching AirPods to call mode drops the microphone for a moment.
+# Only one still gone after this is shown as lost.
+LOST_NOTICE_S = 5.0
 _LABEL = {"mic": "Microphone", "system": "System audio"}
 
 
@@ -627,7 +631,8 @@ class Recorder:
                 "elapsed_s": round(elapsed, 1), "note_elapsed_s": round(s.offset_s + elapsed, 1),
                 "levels": dict(s.levels), "pending_chunks": pending, "error": s.error,
                 "sources": [src.name for src in self._sources] if s.recording else [],
-                "sources_down": sorted(self._down) if s.recording else [],
+                "sources_down": sorted(n for n, d in self._down.items() if d.get("told"))
+                if s.recording else [],
                 "warnings": list(self.warnings), "progress": dict(self.progress)}
 
     def say_part(self, note_id: str):
@@ -754,8 +759,9 @@ class Recorder:
     def _supervise(self) -> None:
         """Each source that died (its helper exited, or nothing for STALL_S)
         is started again on a thread of its own, waiting longer after each
-        failed try; the person is told at once. When it is back, its audio
-        carries on after the gap, in step with the others."""
+        failed try. The person is told only if it is still gone after
+        LOST_NOTICE_S; one back sooner is not mentioned. When it is back, its
+        audio carries on after the gap, in step with the others."""
         now = time.monotonic()
         for src in self._sources:
             name = src.name
@@ -771,7 +777,10 @@ class Recorder:
                     reason = "no sound"
                 if not reason:
                     continue
-                down = self._down[name] = {"tries": 0, "next_at": now, "busy": False, "back": None}
+                down = self._down[name] = {"tries": 0, "next_at": now, "busy": False, "back": None,
+                                           "since": now, "told": False}
+            if not down["told"] and down["back"] is None and now - down["since"] >= LOST_NOTICE_S:
+                down["told"] = True
                 self._warn(lost)
             if down["back"] is not None:                     # started again: carry on after the gap
                 buf = self._buffers.get(name, np.zeros(0, dtype=np.float32))
@@ -783,7 +792,9 @@ class Recorder:
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
-                self._warn(f"{label} back: {note}." if note else f"{label} back after a short gap.", drop=lost)
+                if down["told"] or note:                     # a quick silent reconnect says nothing
+                    self._warn(f"{label} back: {note}." if note else f"{label} back after a short gap.",
+                               drop=lost)
                 continue
             if down["busy"] or now < down["next_at"]:
                 continue
