@@ -886,7 +886,7 @@ class Store:
         applied = 0
         with self._write:
             for n in changes.get("notes", []):
-                mine = self.db.execute("SELECT updated_at,status,deleted,duration_s,transcript_rev "
+                mine = self.db.execute("SELECT updated_at,status,error,deleted,duration_s,transcript_rev "
                                        "FROM notes WHERE id=?", (n["id"],)).fetchone()
                 cols = ["title", "title_locked", "my_notes", "summary", "template_id", "folder_id",
                         "status", "error", "duration_s", "created_at", "updated_at", "deleted"]
@@ -906,6 +906,10 @@ class Store:
                 elif n["updated_at"] > mine["updated_at"] and mine["status"] != "recording":
                     if not gone:
                         vals["duration_s"] = max(vals["duration_s"] or 0, mine["duration_s"])
+                        if self._working_on(n["id"], mine["status"]):
+                            # Being written down here, or a try booked to finish
+                            # it: how that stands is this computer's to say.
+                            vals["status"], vals["error"] = mine["status"], mine["error"]
                     self.db.execute(f"UPDATE notes SET {','.join(c + '=?' for c in cols)} WHERE id=?",
                                     (*[vals[c] for c in cols], n["id"]))
                     taken = True
@@ -953,6 +957,14 @@ class Store:
         return {"applied": applied}
 
     # ── retries (this computer's own work, never synced) ─────────────────────
+    def _working_on(self, note_id: str, status: str) -> bool:
+        """This computer has work pending on the note: it is being recorded or
+        written down here, or a try is booked to finish it. Its status and
+        error are then this computer's own, whatever sync brings."""
+        if status in ("recording", "processing"):
+            return True
+        return self.db.execute("SELECT 1 FROM retries WHERE note_id=?", (note_id,)).fetchone() is not None
+
     def schedule_retry(self, note_id: str, now: float) -> float:
         """Book another try for a note that could not be finished. Returns when."""
         with self._write:
