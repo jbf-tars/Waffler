@@ -1,18 +1,21 @@
 """A made-up meeting as real audio, for the end-to-end check.
 
-Three macOS voices read a script: "Me" (the microphone track) and two
-others, Priya and Tom (the computer-sound track). The two tracks are 16 kHz
-mono 16-bit WAV files of the same length, and `script.json` says exactly
-when each line starts and ends on each track, so a check can tell whether a
-time in the app really points at the words said then.
+Three voices read a script: "Me" (the microphone track) and two others,
+Priya and Tom (the computer-sound track). The two tracks are 16 kHz mono
+16-bit WAV files of the same length, and `script.json` says exactly when each
+line starts and ends on each track, so a check can tell whether a time in the
+app really points at the words said then.
 
     python scripts/e2e/make_audio.py OUT_DIR
 
-Needs macOS `say`. Nothing is sent anywhere. The result is cached: a second
-run with the same script reuses the files.
+The voices are the computer's own: macOS `say`, or on Windows the speech
+voices Windows comes with (System.Speech, written to files, never played).
+Nothing is sent anywhere. The result is cached: a second run with the same
+script and voices reuses the files.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
@@ -24,7 +27,11 @@ import numpy as np
 import soundfile as sf
 
 RATE = 16000
-VOICES = {"me": "Daniel", "priya": "Flo (English (UK))", "tom": "Fred"}
+WINDOWS = sys.platform == "win32"
+# Priya and Tom share the computer-sound track, so they are two voices that
+# sound unlike each other on both systems.
+VOICES = ({"me": "Microsoft Zira Desktop", "priya": "Microsoft Hazel Desktop", "tom": "Microsoft David Desktop"}
+          if WINDOWS else {"me": "Daniel", "priya": "Flo (English (UK))", "tom": "Fred"})
 TRACK = {"me": "mic", "priya": "system", "tom": "system"}
 
 SCRIPT = [
@@ -91,8 +98,39 @@ GAP_S = 0.7          # a pause between two people
 SAME_GAP_S = 0.45    # a pause between two lines by one person
 
 
-def _say(voice: str, text: str, out: Path) -> np.ndarray:
-    subprocess.run(["say", "-v", voice, "-o", str(out), "--data-format=LEI16@16000", text], check=True)
+# Windows: one PowerShell for every line, reading them from a JSON file, each
+# written by System.Speech straight to a 16 kHz mono 16-bit WAV.
+_SAPI = """
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Speech
+$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,
+  [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+foreach ($item in (Get-Content -Raw -Encoding UTF8 -LiteralPath '{items}' | ConvertFrom-Json)) {{
+  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+  $s.SelectVoice($item.voice)
+  $s.SetOutputToWaveFile($item.out, $fmt)
+  $s.Speak($item.text)
+  $s.Dispose()
+}}
+"""
+
+
+def _render(items: list[tuple[str, str, Path]]) -> None:
+    """Each (voice, text, out) spoken into its WAV file."""
+    if not WINDOWS:
+        for voice, text, out in items:
+            subprocess.run(["say", "-v", voice, "-o", str(out), "--data-format=LEI16@16000", text], check=True)
+        return
+    listing = items[0][2].with_name("items.json")
+    listing.write_text(json.dumps([{"voice": v, "text": t, "out": str(o)} for v, t, o in items]),
+                       encoding="utf-8")
+    script = _SAPI.format(items=str(listing).replace("'", "''"))
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                    base64.b64encode(script.encode("utf-16-le")).decode("ascii")], check=True)
+
+
+def _say(out: Path) -> np.ndarray:
+    """A spoken line from its file, trimmed to the voice."""
     audio, rate = sf.read(str(out), dtype="int16")
     assert rate == RATE, rate
     if audio.ndim > 1:
@@ -110,10 +148,10 @@ def build(out_dir: Path) -> dict:
         meta = json.loads(meta_path.read_text())
         if meta.get("digest") == digest and (out_dir / "mic.wav").exists() and (out_dir / "system.wav").exists():
             return meta
-    pieces = []
     with tempfile.TemporaryDirectory() as tmp:
-        for i, (who, text) in enumerate(SCRIPT):
-            pieces.append((who, text, _say(VOICES[who], text, Path(tmp) / f"{i}.wav")))
+        files = [Path(tmp) / f"{i}.wav" for i in range(len(SCRIPT))]
+        _render([(VOICES[who], text, out) for (who, text), out in zip(SCRIPT, files)])
+        pieces = [(who, text, _say(out)) for (who, text), out in zip(SCRIPT, files)]
     t = 1.0
     lines = []
     prev = None

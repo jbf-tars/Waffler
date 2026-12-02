@@ -48,7 +48,8 @@ for k in list(os.environ):
     if k.endswith("_API_KEY") or k in ("NATTER_HOME",):
         os.environ.pop(k)
 os.environ.update(WAFFLER_DATA_DIR=str(RUN / "data"), WAFFLER_MEETINGS_HOME=str(RUN / "meetings"),
-                  HOME=str(RUN / "home"), NATTER_NO_KEYRING="1")
+                  HOME=str(RUN / "home"), NATTER_NO_KEYRING="1",
+                  USERPROFILE=str(RUN / "home"))       # Windows' home (Path.home() reads it there, not HOME)
 py = sys.executable
 cap = HERE / "fake_capture.py"
 os.environ["MEETINGS_MIC_COMMAND"] = f"'{py}' '{cap}' '{RUN / 'audio' / 'mic.wav'}' '{RUN / 'control'}' mic 48000"
@@ -65,6 +66,23 @@ import soundfile as sf  # noqa: E402
 T_IMPORT = time.time()
 from src import meetings_bridge, meetings_ctl  # noqa: E402
 from src.meetings import export_md  # noqa: E402
+
+if sys.platform == "win32":
+    # On Windows what the computer plays is WASAPI loopback (SystemSource),
+    # not a helper process, so the stand-in is given to the recorder through
+    # the Mac source's pipe protocol (MacSystemSource with a command). The real
+    # loopback, which would record whatever this PC is playing, is never opened.
+    from src.meetings import recorder as _recorder
+
+    class _StandInComputerSound(_recorder.MacSystemSource):
+        @staticmethod
+        def supported() -> bool:
+            return True
+
+        def __init__(self):
+            super().__init__(command=[py, str(cap), str(RUN / "audio" / "system.wav"), str(RUN / "control"),
+                                      "system", "48000"])
+    _recorder.SystemSource = _StandInComputerSound
 
 LOG = RUN / "server.log"
 
