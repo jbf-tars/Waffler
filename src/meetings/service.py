@@ -582,6 +582,8 @@ class Service:
                 # (as for an import): the audio is kept, the page says what to do.
                 setup = isinstance(e, TranscribeError) and e.kind in ("no_key", "no_local")
                 self.store.update_note(note_id, status="ready", error=SPEECH_NEEDS_SETUP if setup else str(e))
+                if waiting_files(note_id):
+                    self._schedule_retry(note_id)      # the rest is written down by itself, later
             finally:
                 self.recorder.progress.pop(note_id, None)
         threading.Thread(target=run, daemon=True).start()

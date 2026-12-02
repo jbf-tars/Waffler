@@ -87,3 +87,37 @@ def test_recovery_leaves_alone_chunks_of_earlier_recordings(monkeypatch):
     texts = [s["text"] for s in store.segments(note["id"])]
     assert texts == ["Their words."], texts
     assert not heard, "nothing from the finished recording is sent again"
+
+
+def test_a_rewrite_that_fails_half_way_is_tried_again_by_itself(monkeypatch):
+    """With Waffler Plus, writing a meeting down again drops the old lines
+    first and then sends the audio part by part. A failure there left the
+    meeting with no (or half a) transcript and no retry booked: it waited
+    for the next start or for the network to come back."""
+    import meetings.recorder as rec
+    from meetings import audioproc
+    from meetings.paths import audio_dir
+    from meetings.recorder import chunk_name
+
+    isolate(monkeypatch)
+    monkeypatch.setattr(rec, "part_seconds", lambda settings=None: 600.0)
+    store = Store()
+    note = store.create_note(template_id="general")
+    (audio_dir(note["id"]) / (chunk_name(1, 0.0, "mic") + ".flac")).write_bytes(audioproc.to_flac(speech(20)))
+    store.add_segments(note["id"], [{"start_s": 1.0, "end_s": 3.0, "text": "Old line.",
+                                     "source": "mic", "session_n": 1}])
+    store.update_note(note["id"], status="ready")
+
+    class Down(Exception):
+        pass
+
+    def down(audio, provider, model, language):
+        e = Down("connection reset")
+        e.status_code = 503
+        raise e
+    svc = Service(store=store, transcribe_backend=down, llm_backend=_Writer())
+    svc.clock = FakeClock()
+    svc.retranscribe(note["id"])
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert waiting_files(note["id"]), "the audio waits"
+    assert note["id"] in store.retries(), "and it is tried again by itself"
