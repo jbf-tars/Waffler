@@ -5,15 +5,32 @@ How a line gets its speaker
 ---------------------------
 Waffler's speech providers (Groq and OpenAI Whisper, Waffler Plus, the model
 on this computer) return words and times, never who spoke, so voices are
-told apart here, on this computer, from the audio of each line
-(voices.py makes a voiceprint of it). Each meeting keeps one voiceprint per
-speaker heard so far (`speaker_voices`), so a voice keeps its number from
-one 15-28 second chunk to the next, across a resume and after Waffler
-restarts. A line close to a known voice is that speaker; one clearly unlike
-every voice so far, and long enough to judge, is a new speaker; anything in
-between, or too short to judge, goes with the nearest. When the recording
-ends (`settle`) speakers that turn out to be one voice are joined and the
-numbers made 1, 2, 3 again.
+told apart here, on this computer, from the audio of each line. Each line
+long enough to judge (JUDGE_MIN_S) keeps its measurement (`speaker_lines`,
+voices.py `features`). With every chunk (15-28 seconds) all the meeting's
+lines so far are grouped by voice again (diarize.py: on the meeting's own
+scale, so two voices alike in general but unlike each other are still two,
+and one voice is never split for small differences), and each group keeps
+the speaker most of its earlier lines had, so a voice keeps its number from
+chunk to chunk, across a resume and after Waffler restarts. Only the new
+lines are given a speaker then. When the recording ends (`settle`) every
+line is grouped once more with the whole meeting heard and the lines that
+were given the wrong voice early on are put right; speakers keep their
+numbers, and names the person gave stay with their lines. The corrected
+lines reach other devices that know speakers with the note.
+
+A line too short to judge goes with the person on both sides of it when
+they are one person close by, or with the only voice heard so far;
+otherwise it gets no speaker and reads "Them" ("Me"): a short "Yes."
+between two people could be either, and no name beats a wrong one.
+
+Measured with scripts/eval_speakers.py on a hard synthetic set (macOS
+voices, 1 to 6 speakers, look-alike voices, short turns, overlaps, phone
+audio, noise, loudness differences), voices never used for tuning: the
+error rate (DER) went from 27.5% to 14.6%, two people merged into one from
+66% to 52%, one person split in two stayed rare (0 to 1.5%), a one-voice call
+stayed one voice every time. Synthetic voices are steadier than people:
+these figures say which way is better, not how good it is on real calls.
 
 Computer sound ("system": the other side of a call) is split by default.
 The microphone ("Me") is split only with the setting `split_room_voices`
@@ -27,7 +44,9 @@ The person renames "Speaker 2" once and it applies to the whole meeting,
 the notes included (the words "Speaker 2" in the notes become the name).
 Giving a speaker the name another speaker already has joins the two. A
 name given to a voice is kept with its voiceprint (`known_voices`, on this
-computer only) and offered for a similar voice in a later meeting.
+computer only) and offered for a similar voice in a later meeting, only
+when a trained speaker model measured it (MEMORY_KINDS): with the built-in
+measurement about half such offers were wrong, whatever the bar.
 
 Suggestions (`speaker_hints`, on this computer only) are only ever offered,
 never applied by themselves: from the calendar (one other person invited
@@ -45,7 +64,7 @@ not split): those still read "Me" and "Them". `note_speakers` holds each
 speaker's number, name, "Me" mark and what it was joined to; it travels
 with the note in sync (`speakers` in the note, merged row by row, newest
 edit wins), and a device that does not know these fields ignores them.
-Voiceprints and suggestions never leave this computer. Deleting a meeting
+Voiceprints, line measurements and suggestions never leave this computer. Deleting a meeting
 deletes all of it (triggers, as people.py does).
 """
 from __future__ import annotations
@@ -55,18 +74,23 @@ import re
 
 import numpy as np
 
-from . import voices
+from . import diarize, voices
 
 SPLIT_CALL = "split_call_voices"     # settings: split the computer's sound into voices (on)
 SPLIT_ROOM = "split_room_voices"     # ... and the microphone (off)
 
-JOIN = 0.55          # a line this close to a speaker's voice is them, and teaches the voiceprint
-NEW_BELOW = 0.30     # a line further than this from every voice, long enough, is someone new
-NEW_MIN_S = 2.0      # seconds a line needs before it can start a new speaker
-MERGE = 0.65         # two speakers this alike when the recording ends are one
+JUDGE_MIN_S = 1.0    # a line shorter than this is not judged by its voice (_fill_unsure)
+UNSURE_GAP_S = 2.0   # ... it goes with the person on both sides of it only when they are this close
+JOIN = 0.55          # voiceprints this alike are one voice (meetings labelled before speaker_lines)
+MERGE = 0.65         # ... settle joins two such speakers (the older way, no speaker_lines)
 SMALL_S = 4.0        # a speaker heard for less than this ...
-SMALL_MERGE = 0.40   # ... is joined to a voice at least this alike
-KNOWN = 0.80         # a voice this close to one named before is offered that name
+SMALL_MERGE = 0.40   # ... is joined to a voice at least this alike (the older way)
+KNOWN = 0.80         # a voice this close to one named before is offered that name ...
+KNOWN_MARGIN = 0.05  # ... when no other name is within this of it ...
+KNOWN_MIN_S = 20.0   # ... and it was heard for this long in the meeting ...
+MEMORY_KINDS = {"model"}  # ... and measured by a trained model: with the spectral voiceprint about
+                          # half the names offered across meetings were wrong whatever the bar
+                          # (scripts/eval_speakers.py memory), so none are offered from it
 MAX_SPEAKERS = 8     # per side of a meeting
 WEIGHT_CAP_S = 90.0  # a voiceprint follows the voice, slowly, after this much speech
 MAX_NAME = 60
@@ -109,6 +133,23 @@ CREATE TABLE IF NOT EXISTS known_voices (
   voice TEXT NOT NULL,
   PRIMARY KEY (note_id, id)
 );
+CREATE TABLE IF NOT EXISTS speaker_lines (
+  note_id TEXT NOT NULL,
+  side TEXT NOT NULL,
+  start_s REAL NOT NULL,
+  end_s REAL NOT NULL,
+  kind TEXT NOT NULL DEFAULT '',
+  feats TEXT NOT NULL,
+  speaker TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (note_id, side, start_s, end_s)
+);
+CREATE TRIGGER IF NOT EXISTS speaker_lines_on_delete AFTER UPDATE OF deleted ON notes
+WHEN NEW.deleted = 1 BEGIN
+  DELETE FROM speaker_lines WHERE note_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS speaker_lines_on_remove AFTER DELETE ON notes BEGIN
+  DELETE FROM speaker_lines WHERE note_id = OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS note_speakers_on_delete AFTER UPDATE OF deleted ON notes
 WHEN NEW.deleted = 1 BEGIN
   DELETE FROM note_speakers WHERE note_id = NEW.id;
@@ -292,65 +333,169 @@ def label_chunk(store, note_id: str, per_source: dict, pieces: dict, settings: d
         pass
 
 
+def _dumps(v) -> str:
+    return json.dumps([round(float(x), 5) for x in v])
+
+
+def _new_speaker(store, note_id: str, side: str) -> str:
+    """A new speaker row. Call with _write held."""
+    sid, n = _next_id(store, note_id)
+    first_mic = side == "mic" and not store.db.execute(
+        "SELECT 1 FROM note_speakers WHERE note_id=? AND side='mic'", (note_id,)).fetchone()
+    store.db.execute(
+        "INSERT INTO note_speakers(note_id, id, side, n, me, updated_at) VALUES(?,?,?,?,?,?)",
+        (note_id, sid, side, 0 if first_mic else n, 1 if first_mic else 0, _now()))
+    return sid
+
+
+def _match(owners: dict, prefer=()) -> dict:
+    """{group: speaker id}, one to one, by the seconds each group's lines
+    already had with each speaker (`owners`: {group: {id: seconds}}).
+    Speakers in `prefer` (named ones) are matched first."""
+    pairs = sorted(((sid in prefer, secs, g, sid) for g, d in owners.items() for sid, secs in d.items()
+                    if secs > 0), key=lambda p: (-p[0], -p[1], str(p[2]), p[3]))
+    out, used = {}, set()
+    for _, _, g, sid in pairs:
+        if g in out or sid in used:
+            continue
+        out[g] = sid
+        used.add(sid)
+    return out
+
+
+def _lines_of(store, note_id: str, side: str, kind: str) -> list[dict]:
+    rows_ = []
+    for r in store.db.execute("SELECT start_s, end_s, feats, speaker FROM speaker_lines "
+                              "WHERE note_id=? AND side=? AND kind=? ORDER BY start_s, end_s",
+                              (note_id, side, kind)):
+        v = _vec(r["feats"])
+        if v is not None:
+            rows_.append({"start_s": r["start_s"], "end_s": r["end_s"], "feats": v, "speaker": r["speaker"]})
+    dim = max((len(r["feats"]) for r in rows_), default=0)
+    return [r for r in rows_ if len(r["feats"]) == dim]
+
+
+def _group(lines: list[dict], emb) -> np.ndarray:
+    prints = [emb.print_of(r["feats"]) for r in lines]
+    if any(p is None for p in prints):
+        prints = None
+    return diarize.cluster(np.array([r["feats"] for r in lines]),
+                           np.array([max(0.0, r["end_s"] - r["start_s"]) for r in lines]),
+                           getattr(emb, "usual_spread", None), prints)
+
+
+def _fill_unsure(segs: list, one_voice: str = "") -> None:
+    """Lines too short to judge: the speaker of the lines on both sides when
+    those are one person close by, or the only voice heard so far; otherwise
+    no speaker (the line reads "Them"/"Me"): a short reply between two
+    people could be either, and no name beats a wrong one."""
+    judged = sorted((s for s in segs if s.get("speaker") and not s.get("_unsure")),
+                    key=lambda s: float(s["start_s"]))
+    for s in segs:
+        if not s.get("_unsure"):
+            continue
+        s.pop("_unsure", None)
+        t0, t1 = float(s["start_s"]), float(s["end_s"])
+        before = [j for j in judged if float(j["start_s"]) < t0]
+        after = [j for j in judged if float(j["start_s"]) > t0]
+        if before and after and before[-1]["speaker"] == after[0]["speaker"] \
+                and t0 - float(before[-1]["end_s"]) <= UNSURE_GAP_S and float(after[0]["start_s"]) - t1 <= UNSURE_GAP_S:
+            s["speaker"] = before[-1]["speaker"]
+        elif one_voice:
+            s["speaker"] = one_voice
+        else:
+            s["speaker"] = ""
+
+
+def _live_voices(store, note_id: str, side: str) -> list[str]:
+    table = rows(store, note_id)
+    return sorted({_root(table, r["speaker"]) for r in store.db.execute(
+        "SELECT DISTINCT speaker FROM speaker_lines WHERE note_id=? AND side=? AND speaker<>''", (note_id, side))})
+
+
+def _save_voices(store, note_id: str, side: str, lines: list[dict], emb) -> None:
+    """Each speaker's voiceprint: the average of its lines' (for suggesting
+    names in later meetings, and for meetings labelled the older way)."""
+    acc: dict[str, list] = {}
+    for r in lines:
+        p = emb.print_of(r["feats"]) if r["speaker"] else None
+        if p is None:
+            continue
+        dur = max(0.0, r["end_s"] - r["start_s"])
+        a = acc.setdefault(r["speaker"], [np.zeros_like(p), 0.0])
+        a[0] = a[0] + p * min(max(dur, 0.5), 10.0)
+        a[1] += dur
+    for sid, (vec, secs) in acc.items():
+        store.db.execute(
+            "INSERT INTO speaker_voices(note_id, id, side, voice, seconds) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(note_id, id) DO UPDATE SET voice=excluded.voice, seconds=excluded.seconds",
+            (note_id, sid, side, _dumps(_unit(vec)), secs))
+
+
 def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -> None:
+    """The chunk's lines are measured and kept (speaker_lines); then every
+    line of the meeting on this side is grouped again (diarize.py) and each
+    group matched to the speaker most of its earlier lines had, so numbers
+    stay put. Only the new lines are given a speaker here; earlier lines are
+    put right, if needed, when the meeting ends (settle)."""
     ensure(store)
-    prints = []
+    kind = getattr(emb, "name", "")
+    feats = []
     for s in segs:
         clip = _clip(pieces, float(s["start_s"]), float(s["end_s"]))
-        prints.append(emb.embed(clip) if clip is not None and len(clip) else None)
+        f = emb.features(clip) if clip is not None and len(clip) else None
+        feats.append(None if f is None else np.asarray(f, dtype=np.float32))
     with store._write:
         if not store.db.execute("SELECT 1 FROM notes WHERE id=? AND deleted=0", (note_id,)).fetchone():
             return
-        voices_ = [{"id": r["id"], "vec": _vec(r["voice"]), "seconds": r["seconds"]}
-                   for r in store.db.execute("SELECT id, voice, seconds FROM speaker_voices "
-                                             "WHERE note_id=? AND side=?", (note_id, side))]
-        voices_ = [v for v in voices_ if v["vec"] is not None]
-        changed = set()
-        for s, p in zip(segs, prints):
-            if p is None:
-                continue
-            dur = max(0.0, float(s["end_s"]) - float(s["start_s"]))
-            sims = [voices.similarity(p, v["vec"]) if len(v["vec"]) == len(p) else -1.0 for v in voices_]
-            best = int(np.argmax(sims)) if sims else -1
-            sim = sims[best] if sims else -1.0
-            if not voices_ or (sim < NEW_BELOW and dur >= NEW_MIN_S and len(voices_) < MAX_SPEAKERS):
-                sid, n = _next_id(store, note_id)
-                first_mic = side == "mic" and not store.db.execute(
-                    "SELECT 1 FROM note_speakers WHERE note_id=? AND side='mic'", (note_id,)).fetchone()
+        for s, f in zip(segs, feats):
+            if f is not None and float(s["end_s"]) - float(s["start_s"]) >= JUDGE_MIN_S:
                 store.db.execute(
-                    "INSERT INTO note_speakers(note_id, id, side, n, me, updated_at) VALUES(?,?,?,?,?,?)",
-                    (note_id, sid, side, 0 if first_mic else n, 1 if first_mic else 0, _now()))
-                voices_.append({"id": sid, "vec": np.asarray(p, dtype=np.float32), "seconds": dur})
-                changed.add(sid)
-                s["speaker"] = sid
-                continue
-            v = voices_[best]
-            if sim >= JOIN:
-                w = min(v["seconds"], WEIGHT_CAP_S)
-                v["vec"] = _unit(v["vec"] * w + np.asarray(p, dtype=np.float32) * max(dur, 0.5))
-                v["seconds"] += dur
-                changed.add(v["id"])
-            s["speaker"] = v["id"]
-        # Lines too short to judge go with the nearest line that was judged.
-        judged = [s for s in segs if s.get("speaker")]
-        if judged:
+                    "INSERT OR REPLACE INTO speaker_lines(note_id, side, start_s, end_s, kind, feats, speaker) "
+                    "VALUES(?,?,?,?,?,?,'')", (note_id, side, float(s["start_s"]), float(s["end_s"]), kind, _dumps(f)))
+            else:
+                s["_unsure"] = True
+        lines = _lines_of(store, note_id, side, kind)
+        if lines:
+            labels = _group(lines, emb)
+            table = rows(store, note_id)
+            owners: dict[int, dict[str, float]] = {}
+            for r, g in zip(lines, labels):
+                if r["speaker"]:
+                    d = owners.setdefault(int(g), {})
+                    root = _root(table, r["speaker"])
+                    d[root] = d.get(root, 0.0) + max(0.0, r["end_s"] - r["start_s"])
+            named = {k for k, v in table.items() if v["name"]}
+            match = _match(owners, named)
+            known = sum(1 for v in table.values() if v["side"] == side and not v["merged_into"])
+            fresh = {(r["start_s"], r["end_s"]): int(g) for r, g in zip(lines, labels) if not r["speaker"]}
+            for g in sorted(set(fresh.values())):
+                if g not in match:
+                    if known >= MAX_SPEAKERS and match:      # no more room: the voice heard most
+                        match[g] = max(match.values(), key=lambda k: sum(d.get(k, 0.0) for d in owners.values()))
+                    else:
+                        match[g] = _new_speaker(store, note_id, side)
+                        known += 1
+            for r in lines:
+                if not r["speaker"]:
+                    r["speaker"] = match[fresh[(r["start_s"], r["end_s"])]]
+                    store.db.execute("UPDATE speaker_lines SET speaker=? WHERE note_id=? AND side=? AND "
+                                     "start_s=? AND end_s=?", (r["speaker"], note_id, side, r["start_s"], r["end_s"]))
+            by_time = {(r["start_s"], r["end_s"]): r["speaker"] for r in lines}
             for s in segs:
-                if not s.get("speaker"):
-                    near = min(judged, key=lambda j: abs(float(j["start_s"]) - float(s["start_s"])))
-                    s["speaker"] = near["speaker"]
-        else:
+                if not s.get("_unsure"):
+                    s["speaker"] = by_time.get((float(s["start_s"]), float(s["end_s"])), "")
+            _save_voices(store, note_id, side, lines, emb)
+        live = _live_voices(store, note_id, side)
+        if not lines and not live:
             last = store.db.execute(
                 "SELECT speaker FROM segments WHERE note_id=? AND source=? AND speaker<>'' "
-                "ORDER BY start_s DESC LIMIT 1", (note_id, side)).fetchone()
-            if last:
-                for s in segs:
-                    s["speaker"] = last["speaker"]
-        for v in voices_:
-            if v["id"] in changed:
-                store.db.execute(
-                    "INSERT INTO speaker_voices(note_id, id, side, voice, seconds) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(note_id, id) DO UPDATE SET voice=excluded.voice, seconds=excluded.seconds",
-                    (note_id, v["id"], side, json.dumps([round(float(x), 5) for x in v["vec"]]), v["seconds"]))
+                "ORDER BY start_s DESC LIMIT 1", (note_id, side)).fetchone()   # a meeting labelled the older way
+            live = [last["speaker"]] if last else []
+        _fill_unsure(segs, live[0] if len(live) == 1 else "")
+        for s in segs:
+            if not s.get("speaker"):
+                s.pop("speaker", None)
 
 
 def reset(store, note_id: str) -> None:
@@ -360,6 +505,7 @@ def reset(store, note_id: str) -> None:
     ensure(store)
     with store._write:
         store.db.execute("DELETE FROM speaker_voices WHERE note_id=?", (note_id,))
+        store.db.execute("DELETE FROM speaker_lines WHERE note_id=?", (note_id,))
         store.db.execute("DELETE FROM speaker_hints WHERE note_id=?", (note_id,))
 
 
@@ -391,6 +537,74 @@ def _merge_into(store, note_id: str, a: str, b: str, vs: dict) -> None:
         del vs[a]
 
 
+def _embedder_for(kind: str):
+    """What settle needs of the embedder that measured a meeting's lines:
+    its usual spread and how a voiceprint is made from its numbers."""
+    return voices.SpectralEmbedder() if kind == voices.SpectralEmbedder.name else voices.Embedder()
+
+
+def _regroup(store, note_id: str, side: str) -> bool:
+    """When the meeting ends: every line of this side grouped once more,
+    now with the whole meeting heard, and each group given the speaker most
+    of its lines already had (named speakers first), so numbers and names
+    stay. A line the person's naming has settled (a named speaker, or one
+    joined to another by a name) stays where it is. Lines too short to
+    judge are looked at again (_fill_unsure). False when the meeting has no
+    kept lines (labelled before they were kept). Call with _write held."""
+    kinds = store.db.execute("SELECT kind, COUNT(*) AS c FROM speaker_lines WHERE note_id=? AND side=? "
+                             "GROUP BY kind ORDER BY c DESC, kind LIMIT 1", (note_id, side)).fetchone()
+    if not kinds:
+        return False
+    emb = _embedder_for(kinds["kind"])
+    lines = _lines_of(store, note_id, side, kinds["kind"])
+    if not lines:
+        return False
+    labels = _group(lines, emb)
+    table = rows(store, note_id)
+    named = {k for k, v in table.items() if v["name"] and not v["merged_into"]}
+
+    def pinned(sid):
+        return bool(sid) and (_root(table, sid) != sid or _root(table, sid) in named)
+    owners: dict[int, dict[str, float]] = {}
+    for r, g in zip(lines, labels):
+        if r["speaker"]:
+            d = owners.setdefault(int(g), {})
+            root = _root(table, r["speaker"])
+            d[root] = d.get(root, 0.0) + max(0.0, r["end_s"] - r["start_s"])
+    match = _match(owners, named)
+    for g in sorted(set(int(x) for x in labels)):
+        if g not in match:
+            match[g] = _new_speaker(store, note_id, side)
+    for r, g in zip(lines, labels):
+        new = _root(table, r["speaker"]) if pinned(r["speaker"]) else match[int(g)]
+        if new != r["speaker"]:
+            store.db.execute("UPDATE speaker_lines SET speaker=? WHERE note_id=? AND side=? AND start_s=? "
+                             "AND end_s=?", (new, note_id, side, r["start_s"], r["end_s"]))
+            r["speaker"] = new
+    by_time = {(r["start_s"], r["end_s"]): r["speaker"] for r in lines}
+    segs = [dict(x) for x in store.db.execute(
+        "SELECT id, start_s, end_s, speaker FROM segments WHERE note_id=? AND source=? ORDER BY start_s",
+        (note_id, side))]
+    for s in segs:
+        s["_was"] = s["speaker"]
+        key = (s["start_s"], s["end_s"])
+        if key in by_time:
+            s["speaker"] = by_time[key]
+        elif not pinned(s["speaker"]):
+            s["_unsure"] = True
+    voices_ = sorted({r["speaker"] for r in lines})
+    _fill_unsure(segs, voices_[0] if len(voices_) == 1 else "")
+    for s in segs:
+        if (s.get("speaker") or "") != s["_was"]:
+            store.db.execute("UPDATE segments SET speaker=? WHERE id=? AND note_id=?",
+                             (s.get("speaker") or "", s["id"], note_id))
+    _save_voices(store, note_id, side, lines, emb)
+    gone = [k for k, v in table.items() if v["side"] == side and k not in voices_]
+    for k in gone:
+        store.db.execute("DELETE FROM speaker_voices WHERE note_id=? AND id=?", (note_id, k))
+    return True
+
+
 def _settle(store, note_id: str) -> None:
     ensure(store)
     with store._write:
@@ -402,6 +616,8 @@ def _settle(store, note_id: str) -> None:
                                         (note_id,))}
         vs = {k: v for k, v in vs.items() if v["vec"] is not None}
         for side in ("system", "mic"):
+            if _regroup(store, note_id, side):
+                continue
             while True:                                    # the two most alike, until none are
                 live = [k for k in vs if vs[k]["side"] == side and not table.get(k, {}).get("merged_into")
                         and not table.get(k, {}).get("name")]
@@ -419,6 +635,9 @@ def _settle(store, note_id: str) -> None:
                 a, b = sorted(pair, key=lambda k: vs[k]["seconds"])     # the smaller joins the larger
                 _merge_into(store, note_id, a, b, vs)
                 table = rows(store, note_id)
+        table = rows(store, note_id)
+        vs = {r["id"]: {"seconds": r["seconds"]} for r in store.db.execute(
+            "SELECT id, seconds FROM speaker_voices WHERE note_id=?", (note_id,))}
         # "Me": the microphone voice heard most.
         mics = [k for k, r in table.items() if r["side"] == "mic" and not r["merged_into"]]
         if mics:
@@ -464,21 +683,36 @@ def _unnamed(store, note_id: str, side: str | None = None) -> list[str]:
 
 
 def _offer_known_voices(store, note_id: str) -> None:
-    known = [(r["name"], _vec(r["voice"])) for r in store.db.execute(
-        "SELECT name, voice FROM known_voices WHERE note_id<>?", (note_id,))]
-    known = [(n, v) for n, v in known if v is not None]
+    """A name from an earlier meeting, offered only when one name is
+    clearly closest: at least KNOWN alike, KNOWN_MARGIN ahead of any other
+    name, and the voice heard for KNOWN_MIN_S here. A wrong name is worse
+    than none, so most voices get no offer."""
+    known: dict[str, tuple[str, list]] = {}
+    for r in store.db.execute("SELECT name, voice FROM known_voices WHERE note_id<>?", (note_id,)):
+        v = _vec(r["voice"])
+        if v is not None:
+            known.setdefault(r["name"].casefold(), (r["name"], []))[1].append(v)
     if not known:
         return
     for sid in _unnamed(store, note_id):
-        r = store.db.execute("SELECT voice FROM speaker_voices WHERE note_id=? AND id=?", (note_id, sid)).fetchone()
+        r = store.db.execute("SELECT voice, seconds FROM speaker_voices WHERE note_id=? AND id=?",
+                             (note_id, sid)).fetchone()
         v = _vec(r["voice"]) if r else None
-        if v is None:
+        if v is None or r["seconds"] < KNOWN_MIN_S:
             continue
-        sims = [(voices.similarity(v, kv), n) for n, kv in known if len(kv) == len(v)]
-        if sims:
-            sim, name = max(sims)
-            if sim >= KNOWN:
-                _hint(store, note_id, sid, name, "voice", "Sounds like the voice you named in an earlier meeting.")
+        kind = store.db.execute("SELECT kind FROM speaker_lines WHERE note_id=? AND speaker=? LIMIT 1",
+                                (note_id, sid)).fetchone()
+        if (kind["kind"] if kind else "") not in MEMORY_KINDS:
+            continue
+        per_name = sorted(((max(voices.similarity(v, kv) for kv in kvs), name)
+                           for name, kvs in known.values() if any(len(kv) == len(v) for kv in kvs)
+                           for kvs in [[kv for kv in kvs if len(kv) == len(v)]]), reverse=True)
+        if not per_name:
+            continue
+        sim, name = per_name[0]
+        runner = per_name[1][0] if len(per_name) > 1 else -1.0
+        if sim >= KNOWN and sim - runner >= KNOWN_MARGIN:
+            _hint(store, note_id, sid, name, "voice", "Sounds like the voice you named in an earlier meeting.")
 
 
 def _offer_from_calendar(store, note_id: str) -> None:

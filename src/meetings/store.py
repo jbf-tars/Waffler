@@ -564,9 +564,10 @@ class Store:
         self.db.execute("DELETE FROM written_chunks WHERE note_id=?", (note_id,))
 
     def add_segments(self, note_id: str, segments: list[dict], touch: bool = True,
-                     new_text: bool = False) -> list[dict]:
+                     new_text: bool = False, new_speaker: bool = False) -> list[dict]:
         """Store lines; one whose id is already here is left as it is, or with
-        `new_text` (sync, the other side's copy is newer) given that text.
+        `new_text` (sync, the other side's copy is newer) given that text, and
+        with `new_speaker` (... and that side knows speakers) its speaker.
         A line dropped when the transcript was made again never returns."""
         out = []
         with self._write:
@@ -587,6 +588,13 @@ class Store:
                     # Words corrected by hand win line by line, by when (line_edits.py);
                     # words never corrected follow the newer note (`new_text`).
                     edited = s.get("edited_at") if isinstance(s.get("edited_at"), str) else ""
+                    if new_speaker and "speaker" in s:
+                        # Who said it follows the newer note too, from a device
+                        # that knows speakers: a meeting's lines are regrouped
+                        # when it ends (speakers.settle).
+                        who = speakers.clean_id(s.get("speaker"))
+                        self.db.execute("UPDATE segments SET speaker=? WHERE id=? AND note_id=? AND speaker<>?",
+                                        (who, sid, note_id, who))
                     if (edited and self.db.execute(
                             "UPDATE segments SET text=?, edited_at=? WHERE id=? AND note_id=? AND edited_at<?",
                             (text, edited, sid, note_id, edited)).rowcount) or (
@@ -996,7 +1004,8 @@ class Store:
                 # a computer that never held them must not take them now.
                 held = self.db.execute("SELECT transcript_rev FROM notes WHERE id=?", (n["id"],)).fetchone()
                 segs = _since(n.get("segments", []), sane_rev(held["transcript_rev"]) if held else "")
-                self.add_segments(n["id"], segs, touch=False, new_text=taken)
+                self.add_segments(n["id"], segs, touch=False, new_text=taken,
+                                  new_speaker=taken and isinstance(n.get("speakers"), list))
                 speakers.take_rows(self, n["id"], n.get("speakers"))
                 self._reindex(n["id"])
             for f in changes.get("folders", []):

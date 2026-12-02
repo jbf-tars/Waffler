@@ -83,18 +83,19 @@ def test_voices_are_remembered_by_the_store_not_the_process(store, tmp_path):
     assert labels(again, note["id"]) == ["Speaker 1", "Speaker 2", "Speaker 2", "Speaker 1"]
 
 
-def test_a_short_line_goes_with_the_nearest_judged_line(store):
+def test_a_short_line_after_another_voice_is_left_unassigned(store):
     note = store.create_note("Call")
     chunk(store, note["id"], 0, [(1, 5), (2, 5)])
     lines = chunk(store, note["id"], 20, [(2, 4), (1, 0.4)])       # "Yes." is too short to judge
-    assert lines[1]["speaker"] == lines[0]["speaker"]
+    assert not lines[1].get("speaker")                             # a reply: could be anyone, so "Them"
+    assert labels(store, note["id"])[-1] == "Them"
 
 
-def test_a_chunk_with_nothing_to_judge_keeps_the_last_speaker(store):
+def test_a_chunk_with_nothing_to_judge_is_left_unassigned_when_two_voices_were_heard(store):
     note = store.create_note("Call")
     chunk(store, note["id"], 0, [(1, 5), (2, 5)])
     lines = chunk(store, note["id"], 20, [(1, 0.5)])
-    assert lines[0]["speaker"] == store.segments(note["id"])[1]["speaker"]
+    assert not lines[0].get("speaker")
 
 
 def test_a_short_unlike_line_does_not_start_a_new_speaker(store):
@@ -227,7 +228,9 @@ def test_renaming_a_speaker_the_meeting_does_not_have(store):
         S.rename(store, note["id"], "s9", "Priya")
 
 
-def test_a_named_voice_is_offered_in_a_later_meeting_and_never_applied(store):
+def test_a_named_voice_is_offered_in_a_later_meeting_and_never_applied(store, monkeypatch):
+    monkeypatch.setattr(S, "MEMORY_KINDS", {"fake"})                # as a trained model's voiceprints
+    monkeypatch.setattr(S, "KNOWN_MIN_S", 5.0)
     first = store.create_note("Monday")
     chunk(store, first["id"], 0, [(1, 5), (2, 6)], emb=FakeVoice(noise=0.01))
     S.settle(store, first["id"])
