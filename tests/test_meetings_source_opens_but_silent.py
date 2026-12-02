@@ -66,3 +66,29 @@ def test_a_microphone_that_opens_but_stays_silent_is_shown_as_lost(monkeypatch):
     finally:
         svc.stop_recording()
         hold.set()
+
+
+def test_the_last_bit_read_from_a_stopped_microphone_helper_is_not_taken_as_sound_again(tmp_path, monkeypatch):
+    """The real reason the stand-in microphone came back: the reader takes
+    the helper's output 4096 bytes at a time, and the part read when the old
+    helper closed landed after the restart, so the new, silent helper looked
+    as if it gave sound."""
+    import sys
+    import time as _t
+    from meetings.recorder import MicSource
+    talker = tmp_path / "talk.py"
+    talker.write_text("import sys,time\nsys.stderr.write('ready 16000\\n'); sys.stderr.flush()\n"
+                      "sys.stdout.buffer.write(b'\\x01\\x00' * 1000); sys.stdout.flush()\n"
+                      "sys.stdin.buffer.read()\n")
+    silent = tmp_path / "silent.py"
+    silent.write_text("import sys\nsys.stderr.write('ready 16000\\n'); sys.stderr.flush()\nsys.stdin.buffer.read()\n")
+    monkeypatch.setenv("MEETINGS_MIC_COMMAND", f"'{sys.executable}' '{talker}'")
+    mic = MicSource()
+    mic.start()
+    _t.sleep(0.5)                      # 2000 bytes written: less than one read, still held by the reader
+    monkeypatch.setenv("MEETINGS_MIC_COMMAND", f"'{sys.executable}' '{silent}'")
+    mic.restart()
+    _t.sleep(0.5)
+    got = mic.pull()
+    mic.stop()
+    assert len(got) == 0, f"{len(got)} samples from the helper that was stopped"

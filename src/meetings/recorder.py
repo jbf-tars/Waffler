@@ -180,6 +180,8 @@ class MicSource(Source):
                 raise RuntimeError("The microphone took too long to open for the meeting.")
             time.sleep(0.02)
         self._resampler = _Resampler(ready["rate"])
+        with self._lock:
+            self._blocks = []                  # nothing from a helper before this one
         self._proc = proc
 
         def read_audio():
@@ -194,7 +196,11 @@ class MicSource(Source):
                 if usable:
                     block = np.frombuffer(data[:usable], dtype="<i2").astype(np.float32) / 32768.0
                     with self._lock:
-                        self._blocks.append(block)
+                        # Only while this helper is the one in use: the last
+                        # part read as a stopped helper closes is not sound
+                        # from the helper started after it.
+                        if self._proc is proc:
+                            self._blocks.append(block)
         threading.Thread(target=read_audio, daemon=True, name="meeting-mic").start()
 
     def stop(self) -> None:
