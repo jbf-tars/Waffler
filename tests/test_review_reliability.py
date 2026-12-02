@@ -53,3 +53,37 @@ def test_the_transcriber_thread_survives_an_unexpected_error(monkeypatch):
     other = store.create_note(template_id="general")
     svc.ingest_audio(other["id"], _audio(20))
     assert wait_for(lambda: store.get_note(other["id"])["status"] == "ready", timeout=20)
+
+
+def test_recovery_leaves_alone_chunks_of_earlier_recordings(monkeypatch):
+    """A meeting resumed and then cut short by a crash: a chunk of its first,
+    finished recording that has no lines (the microphone only heard the call,
+    so its words were dropped as echo, by a Waffler from before the
+    written-chunk record) must not be written down again, or the other
+    side's words come back as "Me"."""
+    from meetings import audioproc
+    from meetings.paths import audio_dir
+    from meetings.recorder import chunk_name
+
+    isolate(monkeypatch)
+    store = Store()
+    note = store.create_note(template_id="general")
+    first = store.start_session(note["id"])
+    folder = audio_dir(note["id"])
+    (folder / (chunk_name(1, 0.0, "system") + ".flac")).write_bytes(audioproc.to_flac(speech(20)))
+    (folder / (chunk_name(1, 0.0, "mic") + ".flac")).write_bytes(audioproc.to_flac(speech(20)))
+    store.add_segments(note["id"], [{"start_s": 1.0, "end_s": 3.0, "text": "Their words.",
+                                     "source": "system", "session_n": 1}])
+    store.end_session(first["id"], note["id"], 20.0)
+    store.start_session(note["id"])                 # resumed, then Waffler closed
+    store.update_note(note["id"], status="recording")
+    heard = []
+
+    def backend(audio, provider, model, language):
+        heard.append(len(audio))
+        return [{"start": 0.5, "end": 2.0, "text": "Their words."}]
+    Service(store=store, transcribe_backend=backend, llm_backend=_Writer())
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    texts = [s["text"] for s in store.segments(note["id"])]
+    assert texts == ["Their words."], texts
+    assert not heard, "nothing from the finished recording is sent again"

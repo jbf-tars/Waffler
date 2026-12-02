@@ -112,6 +112,10 @@ class Service:
                 tail.replace(folder / (stem + ".wait.flac"))
         segments = self.store.segments(note_id)
         end = max([s["end_s"] for s in segments] or [0.0])
+        # Only the last recording can hold a chunk saved but never sent: an
+        # earlier one was finished, and a chunk of it with no lines had none.
+        last_n = self.store.db.execute("SELECT max(n) FROM sessions WHERE note_id=?",
+                                       (note_id,)).fetchone()[0]
         for f in folder.glob("s*_*.flac"):
             m = _CHUNK.match(f.name)
             if not m:
@@ -123,7 +127,7 @@ class Service:
             except Exception:  # noqa: BLE001
                 length = 0.0
             end = max(end, start + length)
-            if not m.group(4) and not any(s["source"] == source and s["start_s"] < start + length
+            if not m.group(4) and int(m.group(1)) == last_n and not any(s["source"] == source and s["start_s"] < start + length
                                           and s["end_s"] > start for s in segments) \
                     and not self.store.chunks_written(note_id, [f.name[:-len(".flac")]]):
                 # Saved before it was sent (Waffler before this check) and
