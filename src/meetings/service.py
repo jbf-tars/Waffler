@@ -2,6 +2,7 @@
 drive this."""
 from __future__ import annotations
 
+import shutil
 import socket
 import threading
 import time
@@ -23,6 +24,25 @@ from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 # stays once the meeting is finished: the recording stops there.
 INTERRUPTED_START = "Waffler closed while this was recording."
 INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
+
+
+def _take_tail(tail: Path, wait: Path) -> None:
+    """A ".tail" becomes a chunk waiting to be written down. On Windows one
+    another program has open cannot be renamed, but can still be read: its
+    audio is copied instead, and the .tail, beside its chunk now, is removed
+    at a later start (Service._drop_old_tails)."""
+    try:
+        tail.replace(wait)
+        return
+    except OSError:
+        pass
+    tmp = wait.with_name(wait.name + ".tmp")
+    shutil.copyfile(tail, tmp)
+    tmp.replace(wait)
+    try:
+        tail.unlink()
+    except OSError:
+        pass
 
 
 def _clock_text(seconds: float) -> str:
@@ -104,13 +124,19 @@ class Service:
         import soundfile as sf
         folder = audio_dir(note_id)
         for tmp in folder.glob("*.tmp"):           # a file cut off as it was written
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:                        # held open (Windows): a later start
+                pass
         for tail in folder.glob("s*_*.tail"):      # what was heard after the last chunk
             stem = tail.name[:-len(".tail")]
-            if (folder / (stem + ".flac")).exists() or (folder / (stem + ".wait.flac")).exists():
-                tail.unlink(missing_ok=True)       # already in a chunk
-            else:
-                tail.replace(folder / (stem + ".wait.flac"))
+            try:
+                if (folder / (stem + ".flac")).exists() or (folder / (stem + ".wait.flac")).exists():
+                    tail.unlink(missing_ok=True)   # already in a chunk
+                else:
+                    _take_tail(tail, folder / (stem + ".wait.flac"))
+            except OSError:                        # not even readable: the rest is recovered all the same
+                pass
         segments = self.store.segments(note_id)
         end = max([s["end_s"] for s in segments] or [0.0])
         # Only the last recording can hold a chunk saved but never sent: an
@@ -147,12 +173,15 @@ class Service:
         return note_id
 
     def _drop_old_tails(self) -> None:
-        """A ".tail" left beside the chunk that holds its audio (Windows would
-        not let it be deleted at the time): removed now. One with no such
-        chunk is left alone. Never raises."""
+        """A ".tail", or the ".tail.tmp" saving one left, beside the chunk
+        that holds its audio (Windows would not let it be deleted at the
+        time): removed now. One with no such chunk is left alone. Never
+        raises."""
         try:
-            for tail in (data_dir() / "audio").glob("*/s*_*.tail"):
-                stem = tail.name[:-len(".tail")]
+            for tail in (data_dir() / "audio").glob("*/s*_*.tail*"):
+                if not tail.name.endswith((".tail", ".tail.tmp")):
+                    continue
+                stem = tail.name[:tail.name.rindex(".tail")]
                 if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
                     try:
                         tail.unlink(missing_ok=True)

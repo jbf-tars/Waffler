@@ -840,20 +840,27 @@ class Recorder:
     def _save_tail(self) -> None:
         """The audio heard since the last chunk, saved as it stands (one
         ".tail" file a source). Waffler closing before the next chunk
-        leaves it to be written down on the next start. Never raises."""
+        leaves it to be written down on the next start. Never raises.
+        Each source on its own: one whose tail another program has open
+        (Windows will not let it be saved over) keeps the tail it saved
+        last, and the other sources' tails are saved all the same."""
         self._tail_at = time.monotonic()
         start_s = self._state.offset_s + self._consumed / RATE
         saved: set[Path] = set()
         try:
             folder = audio_dir(self._state.note_id)
-            for name, buf in self._buffers.items():
+        except Exception:  # noqa: BLE001 - the next chunk saves it all the same
+            return
+        for name, buf in self._buffers.items():
+            path = folder / (chunk_name(self._state.session_n, start_s, name) + ".tail")
+            try:
                 if len(buf) < RATE or audioproc.voiced_seconds(buf) < 0.3:
                     continue
-                path = folder / (chunk_name(self._state.session_n, start_s, name) + ".tail")
                 _save(path, buf)
                 saved.add(path)
-        except Exception:  # noqa: BLE001 - the next chunk saves it all the same
-            pass
+            except Exception:  # noqa: BLE001 - held open (Windows): the one saved before stays
+                if path in self._tails:
+                    saved.add(path)
         self._retry_stale_tails()
         for old in self._tails - saved:
             try:
@@ -870,12 +877,17 @@ class Recorder:
         self._retry_stale_tails()
 
     def _retry_stale_tails(self) -> None:
+        """Tails whose audio is in a chunk now go, with the .tmp a held one
+        left behind (written, then not allowed over it)."""
         for old in list(self._stale_tails):
-            try:
-                old.unlink(missing_ok=True)
+            left = False
+            for path in (old, old.with_name(old.name + ".tmp")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    left = True
+            if not left:
                 self._stale_tails.discard(old)
-            except OSError:
-                pass
 
     def _cut(self, n: int) -> None:
         """Cut `n` samples off the front as a chunk: saved to disk here, on
