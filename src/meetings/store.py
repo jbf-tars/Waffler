@@ -222,6 +222,12 @@ def sane_rev(rev) -> str:
     return rev
 
 
+def _busy(e: Exception) -> bool:
+    """SQLite's answer when another connection holds the database."""
+    text = str(e).lower()
+    return "locked" in text or "busy" in text
+
+
 def new_id() -> str:
     return uuid.uuid4().hex
 
@@ -257,7 +263,16 @@ class Store:
             con = sqlite3.connect(self.path, timeout=30, isolation_level=None)
             try:
                 con.row_factory = sqlite3.Row
-                con.execute("PRAGMA journal_mode=WAL")
+                for attempt in range(6):
+                    # Turning on WAL wants the database to itself: another
+                    # opener at the same moment answers "locked" at once.
+                    try:
+                        con.execute("PRAGMA journal_mode=WAL")
+                        break
+                    except sqlite3.OperationalError as e:
+                        if attempt == 5 or not _busy(e):
+                            raise
+                        time.sleep(0.2 * (attempt + 1))
                 con.execute("PRAGMA synchronous=NORMAL")
                 con.execute("PRAGMA secure_delete=ON")     # what is deleted is overwritten, not left in free pages
             except BaseException:
@@ -275,20 +290,46 @@ class Store:
             con.close()
             self._local.con = None
 
+    # Columns added since a database was made: (table, column, definition).
+    # `transcript_rev`: when the note's transcript was last made again from
+    # its audio (retranscribe), "" for one never remade; sync carries it
+    # (import_changes). `edited_at` on a line: when its words were corrected
+    # by hand (line_edits.py). `speaker`: who said a line (speakers.py), ""
+    # for none: Me/Them.
+    COLUMNS = (("notes", "transcript_rev", "TEXT NOT NULL DEFAULT ''"),
+               ("segments", "edited_at", "TEXT NOT NULL DEFAULT ''"),
+               ("segments", "speaker", "TEXT NOT NULL DEFAULT ''"))
+
+    def _columns(self, table: str) -> set:
+        return {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+
     def _migrate(self) -> None:
-        """Columns added since a database was made. `transcript_rev`: when the
-        note's transcript was last made again from its audio (retranscribe),
-        "" for one never remade; sync carries it (import_changes)."""
-        have = {r["name"] for r in self.db.execute("PRAGMA table_info(notes)")}
-        if "transcript_rev" not in have:
-            self.db.execute("ALTER TABLE notes ADD COLUMN transcript_rev TEXT NOT NULL DEFAULT ''")
-        seg_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(segments)")}
-        # `edited_at` on a line: when its words were corrected by hand (line_edits.py).
-        if "edited_at" not in seg_cols:
-            self.db.execute("ALTER TABLE segments ADD COLUMN edited_at TEXT NOT NULL DEFAULT ''")
-        # `speaker`: who said a line (speakers.py), "" for none: Me/Them.
-        if "speaker" not in seg_cols:
-            self.db.execute("ALTER TABLE segments ADD COLUMN speaker TEXT NOT NULL DEFAULT ''")
+        """Add the columns a database made by an older Waffler lacks. Waffler
+        and the Claude connector can open the database at the same moment the
+        first time after an update: the look and the change are one write
+        transaction, a column the other added meanwhile is no error, and a
+        database busy with the other opener is tried again."""
+        for attempt in range(6):
+            try:
+                self.db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                if attempt == 5 or not _busy(e):
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+                continue
+            try:
+                for table, column, definition in self.COLUMNS:
+                    if column not in self._columns(table):
+                        try:
+                            self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                        except sqlite3.OperationalError as e:
+                            if "duplicate column" not in str(e).lower():
+                                raise
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            return
 
     def _seed(self) -> None:
         for tid, name, prompt in BUILTIN_TEMPLATES:
