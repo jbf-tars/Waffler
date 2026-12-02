@@ -71,8 +71,14 @@ def _when(iso: str) -> str:
 
 
 class Service:
+    # Every Service not yet closed, so tests/conftest.py can close the ones a
+    # test made (close() stops their threads). The app never closes one.
+    _open: "set[Service]" = set()
+
     def __init__(self, store: Store | None = None, source_factory=None,
                  transcribe_backend=None, llm_backend=None):
+        self._closed = threading.Event()
+        self._loops: list[threading.Thread] = []      # the retry and sync loops, for close()
         self.store = store or Store()
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
@@ -101,6 +107,29 @@ class Service:
         # that syncs with the signed-in account, and does nothing when nobody
         # is signed in. The hub setting below is separate and still works.
         self.account_sync = None
+        Service._open.add(self)
+
+    def close(self, timeout: float = 10.0) -> None:
+        """Stop this engine's threads: the retry and sync loops end, and the
+        recorder stops (Recorder.close: a recording is stopped and what waits
+        is written down, for up to `timeout` seconds). Safe to call twice.
+
+        For tests: tests/conftest.py closes every Service a test made, so no
+        thread outlives its test and acts on the next one's data folder. Not
+        called by the app: its shutdown (MeetingsController.shutdown, from
+        src/safe_exit.py) deliberately does not wait for the transcriber, and
+        the process ending stops these daemon threads."""
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        Service._open.discard(self)
+        self._retry_wake.set()                         # a waiting retry loop sees close at once
+        for loop in self._loops:
+            if loop is not threading.current_thread():
+                loop.join(timeout=2.0)
+        close = getattr(self.recorder, "close", None)  # a test's stand-in recorder may have none
+        if close is not None:
+            close(timeout)
 
     def _name_the_microphone(self) -> None:
         """Until 2 Dec 2026 the meeting's microphone was kept as a PortAudio
@@ -239,6 +268,9 @@ class Service:
     def sync_soon(self) -> None:
         """Sync in the background with the account and the hub, whichever is
         set up. Returns at once and never raises: recording never waits on it."""
+        if self._closed.is_set():
+            return
+
         def run():
             if not self._sync_lock.acquire(blocking=False):
                 return                     # a round is running: it will carry this change, or the next will
@@ -261,10 +293,12 @@ class Service:
 
     def start_auto_sync(self, every_s: float = 120.0) -> None:
         def loop():
-            while True:
+            while not self._closed.is_set():
                 self.sync_soon()
-                threading.Event().wait(every_s)
-        threading.Thread(target=loop, daemon=True, name="natter-autosync").start()
+                self._closed.wait(every_s)             # close() ends the wait at once
+        t = threading.Thread(target=loop, daemon=True, name="natter-autosync")
+        self._loops.append(t)
+        t.start()
 
     def _changed(self) -> None:
         if self.on_change is not None:
@@ -352,9 +386,11 @@ class Service:
         def loop():
             was_up = self.network_up()
             self.retry_due(everything=was_up)
-            while True:
+            while not self._closed.is_set():
                 self._retry_wake.wait(every_s)
                 self._retry_wake.clear()
+                if self._closed.is_set():
+                    return
                 everything, self._wake_all = self._wake_all, False
                 try:
                     if not self.store.retries() and not everything:
@@ -366,6 +402,7 @@ class Service:
                     pass
                 self.retry_due(everything=everything)
         self._retry_loop = threading.Thread(target=loop, daemon=True, name="natter-retry")
+        self._loops.append(self._retry_loop)
         self._retry_loop.start()
 
     # ── recording ───────────────────────────────────────────────────────────

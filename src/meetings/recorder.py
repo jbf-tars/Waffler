@@ -607,7 +607,14 @@ class RecState:
     error: str = ""
 
 
+_CLOSE = object()                  # put on a Recorder's queue by close(): its worker stops
+
+
 class Recorder:
+    # Every Recorder not yet closed, so tests/conftest.py can close the ones
+    # a test made (close() stops their threads). The app never closes one.
+    _open: "set[Recorder]" = set()
+
     def __init__(self, store, source_factory=None, transcribe_backend=None, on_idle=None,
                  on_stuck=None, on_warning=None):
         self.store = store
@@ -632,6 +639,7 @@ class Recorder:
         self._pending = 0
         self._pending_lock = threading.Lock()
         self._finishing: set[str] = set()
+        self._closed = False
         self._worker = threading.Thread(target=self._work, daemon=True, name="natter-transcribe")
         self._worker.start()
         self.warnings: list[str] = []
@@ -639,6 +647,35 @@ class Recorder:
         # "Part 2 of 5". One meeting at a time.
         self.progress: dict[str, str] = {}
         self._parts_lock = threading.Lock()
+        Recorder._open.add(self)
+
+    def close(self, timeout: float = 10.0) -> None:
+        """Stop this recorder's threads: a recording is stopped (its audio
+        kept), what waits for the transcriber is written down, for up to
+        `timeout` seconds, and then the worker stops. What is still waiting
+        then stays on disk, as when Waffler closes, and the worker takes
+        nothing more. Safe to call twice. For tests (tests/conftest.py)."""
+        if self._closed:
+            return
+        self._closed = True
+        Recorder._open.discard(self)
+        if self._state.recording:
+            try:
+                self.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        end = time.monotonic() + timeout
+        while self.busy_any() and time.monotonic() < end:
+            time.sleep(0.02)
+        if self.busy_any():                    # still stuck: nothing queued is started after this
+            try:
+                while True:
+                    self._jobs.get_nowait()
+            except queue.Empty:
+                pass
+        self._jobs.put(_CLOSE)
+        if threading.current_thread() is not self._worker:
+            self._worker.join(timeout=max(0.0, end - time.monotonic()) + 1.0)
 
     # sources -----------------------------------------------------------------
     def _default_sources(self, settings: dict) -> list[Source]:
@@ -1018,6 +1055,8 @@ class Recorder:
     def _work(self) -> None:
         while True:
             job = self._jobs.get()
+            if job is _CLOSE:
+                return
             if isinstance(job, tuple):               # ("done", note_id)
                 note_id = job[1]
                 if waiting_files(note_id):

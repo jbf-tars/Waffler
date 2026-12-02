@@ -227,6 +227,46 @@ def _no_real_audio_hardware():
                     + "; ".join(sorted(set(asked))), pytrace=False)
 
 
+# The meetings engine's own threads. Everything they touch (the data folder,
+# Waffler Plus) follows the test running at that moment, so one that outlives
+# its test acts on the next: on Windows, 2 Dec 2026, 23 retry loops from earlier
+# tests were still running in test_plus_meetings, and an earlier test's
+# transcriber worker sent its backlog to that test's stand-in for Plus.
+_ENGINE_THREADS = ("natter-retry", "natter-autosync", "natter-transcribe")
+
+
+def close_meeting_engines() -> None:
+    """Close every meetings engine not yet closed, in both copies of the
+    engine a run has (`meetings`, and `src.meetings` for the controller):
+    each Service (its loops and its recorder), then any Recorder made on its
+    own. Service.close and Recorder.close."""
+    import sys
+    for name in ("meetings.service", "src.meetings.service"):
+        mod = sys.modules.get(name)
+        for svc in list(getattr(getattr(mod, "Service", None), "_open", ())):
+            svc.close()
+    for name in ("meetings.recorder", "src.meetings.recorder"):
+        mod = sys.modules.get(name)
+        for rec in list(getattr(getattr(mod, "Recorder", None), "_open", ())):
+            rec.close()
+
+
+@pytest.fixture(autouse=True)
+def _meeting_engines_closed():
+    """Every meetings engine a test made is closed when the test ends, and
+    none of its threads may still be running then."""
+    import threading
+    before = set(threading.enumerate())
+    yield
+    close_meeting_engines()
+    left = sorted(t.name for t in threading.enumerate()
+                  if t not in before and t.name in _ENGINE_THREADS and t.is_alive())
+    if left:
+        pytest.fail("meetings engine threads still running after the test (close() could not "
+                    "stop them; release whatever the test left blocked): " + ", ".join(left),
+                    pytrace=False)
+
+
 # A test's id is also the value of an environment variable (PYTEST_CURRENT_TEST), and on
 # Windows that cannot exceed 32,767 characters: a parametrized 60,000-character string
 # made CI fail there with "the environment variable is longer than 32767 characters".
