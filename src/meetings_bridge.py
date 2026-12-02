@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import re
 import tempfile
+import zlib
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -65,6 +66,43 @@ def _decode_failure(e: Exception) -> dict | None:
     if type(e).__module__.rsplit(".", 1)[-1] == "audio_decode" and isinstance(getattr(e, "reason", None), str):
         return {"ok": False, "reason": e.reason, "error": str(e)}
     return None
+
+
+def _mic_id(name: str) -> int:
+    """The number the page knows a microphone by (its select stores a
+    Number): the same for one name every time, wherever PortAudio lists it.
+    An index changes as devices come and go, so none is kept."""
+    return zlib.crc32(name.encode("utf-8"))
+
+
+def _microphones(chosen) -> tuple[list, dict, object]:
+    """The page's microphones, each with its number; the names behind those
+    numbers; and the number the page's choice shows ("" for the system's
+    default). A chosen microphone that is not connected is listed too, as
+    "(not connected)", so the page still shows what was chosen."""
+    try:
+        from src.meetings.recorder import list_microphones
+        from src.mic_devices import Device, find
+    except ImportError:
+        from meetings.recorder import list_microphones
+        from mic_devices import Device, find
+    mics, names = [], {}
+    for m in list_microphones():
+        mics.append(dict(m, id=_mic_id(m["name"])))
+        names[_mic_id(m["name"])] = m["name"]
+    shown = ""
+    if isinstance(chosen, str) and chosen:
+        found = find({"name": chosen}, [Device(name=m["name"]) for m in mics])
+        shown = _mic_id(found.name if found is not None else chosen)
+        if found is None:
+            mics.append({"id": shown, "name": f"{chosen} (not connected)", "default": False, "api": ""})
+            names[shown] = chosen
+    return mics, names, shown
+
+
+def _mic_shown(chosen):
+    """The page's number for the chosen microphone; "" for the default."""
+    return _microphones(chosen)[2] if isinstance(chosen, str) and chosen else ""
 
 
 def handle(ctl, method: str, path: str, body=None, waffler_theme: str = "") -> dict:
@@ -144,6 +182,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if transcribe.uses_plus():
             local = {"speech": True, "writing": True, "plus": True}
         settings["theme"] = _theme(waffler_theme)            # the page follows Waffler's theme
+        settings["mic_device"] = _mic_shown(settings.get("mic_device"))
         return {"name": "Waffler", "version": __version__, "settings": settings, "keys": keys.status(),
                 "local": local,
                 "local_whisper_available": False, "key_store": "waffler",
@@ -159,15 +198,27 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         except ImportError:
             from meetings.store import DEFAULT_SETTINGS
         allowed = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS and k != "theme"}
+        if "mic_device" in allowed:
+            # The page sends a microphone's number (_mic_id); its name is kept.
+            # A number from a list the page had before is left as it was.
+            chosen = allowed.pop("mic_device")
+            if chosen in ("", None) or isinstance(chosen, str):
+                allowed["mic_device"] = chosen or ""
+            elif isinstance(chosen, (int, float)) and not isinstance(chosen, bool):
+                names = _microphones(store.settings().get("mic_device"))[1]
+                if int(chosen) in names:
+                    allowed["mic_device"] = names[int(chosen)]
         out = dict(store.set_settings(allowed))
         out["theme"] = _theme(waffler_theme)
+        out["mic_device"] = _mic_shown(out.get("mic_device"))
         return out
     if seg == ["devices"] and method == "GET":
         try:
-            from src.meetings.recorder import SystemSource, list_microphones
+            from src.meetings.recorder import SystemSource
         except ImportError:
-            from meetings.recorder import SystemSource, list_microphones
-        return {"microphones": list_microphones(), "system_audio_supported": SystemSource.supported()}
+            from meetings.recorder import SystemSource
+        return {"microphones": _microphones(store.settings().get("mic_device"))[0],
+                "system_audio_supported": SystemSource.supported()}
     if seg == ["local-status"] and method == "GET":
         return {"installed": False}
     if seg and seg[0] == "keys":

@@ -76,6 +76,7 @@ class Service:
         self.store = store or Store()
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
+        self._name_the_microphone()
         interrupted = self._take_interrupted()
         self._drop_old_tails()
         self._note_waiting()
@@ -100,6 +101,22 @@ class Service:
         # that syncs with the signed-in account, and does nothing when nobody
         # is signed in. The hub setting below is separate and still works.
         self.account_sync = None
+
+    def _name_the_microphone(self) -> None:
+        """Until 2 Dec 2026 the meeting's microphone was kept as a PortAudio
+        index, which can name another microphone once devices come and go.
+        One kept that way becomes the name of the microphone at that index
+        now (most likely the one chosen), or the system's default when the
+        index names nothing. Never raises."""
+        try:
+            chosen = self.store.settings().get("mic_device")
+            if isinstance(chosen, bool) or not isinstance(chosen, int):
+                return
+            from . import recorder
+            names = {m.get("id"): m.get("name") for m in recorder.list_microphones()}
+            self.store.set_settings({"mic_device": names.get(chosen) or ""})
+        except Exception:  # noqa: BLE001
+            pass
 
     def _take_interrupted(self) -> list[str]:
         """Meetings Waffler closed in the middle of (recording, or being

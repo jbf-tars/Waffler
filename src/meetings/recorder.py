@@ -102,7 +102,10 @@ class _Resampler:
 class MicSource(Source):
     """The microphone, read from a helper process (src/meeting_mic.py) so it
     never shares an audio stream, or the audio library's state, with
-    dictation in the app. MEETINGS_MIC_COMMAND (tests) replaces the command."""
+    dictation in the app. `device` is the chosen microphone's name (an index
+    in settings from before names were kept), turned into an index by the
+    helper from its own, fresh list. MEETINGS_MIC_COMMAND (tests) replaces
+    the command."""
     name = "mic"
 
     def __init__(self, device: str | int | None = None):
@@ -671,6 +674,9 @@ class Recorder:
                 src.start()
                 started.append(src)
             except Exception as e:  # noqa: BLE001
+                if self._on_default_mic(src):
+                    started.append(src)
+                    continue
                 label = "microphone" if src.name == "mic" else "system audio"
                 detail = str(e).strip()           # the Mac helper says what to allow, in plain words
                 self.warnings.append(f"Couldn't open the {label}: {detail}" if detail
@@ -691,6 +697,22 @@ class Recorder:
         self._thread = threading.Thread(target=self._run, daemon=True, name="natter-record")
         self._thread.start()
         return self.state()
+
+    def _on_default_mic(self, src: Source) -> bool:
+        """The chosen microphone is not there as the meeting starts (AirPods
+        in their case): the system's default records instead, and the person
+        is told. False when that cannot be opened either."""
+        if not isinstance(src, MicSource) or src.device is None:
+            return False
+        chosen, src.device = src.device, None
+        try:
+            src.start()
+        except Exception:  # noqa: BLE001
+            src.device = chosen
+            return False
+        name = chosen if isinstance(chosen, str) else "The chosen microphone"
+        self.warnings.append(f"{name} couldn't be opened, so the default microphone is recording.")
+        return True
 
     def stop(self) -> dict:
         if not self._state.recording:

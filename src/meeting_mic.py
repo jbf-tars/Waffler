@@ -42,15 +42,35 @@ class _Unopened(Exception):
         super().__init__(" ".join(str(cause).split()) or type(cause).__name__)
 
 
+def _device(chosen: str, sd):
+    """What to open: None for the system's default; an index for a choice
+    saved as one (digits: settings from before names were kept); else the
+    microphone of that name, in the list PortAudio made when this process
+    started, which is the list as it is now. One that is not there is said,
+    never swapped for another: MicSource opens the default and says so."""
+    if not chosen:
+        return None
+    if chosen.lstrip("-").isdigit():
+        return int(chosen)
+    try:
+        from src import mic_devices as md
+    except ImportError:
+        import mic_devices as md
+    inputs = md.devices_from_portaudio(sd.query_devices(), sd.query_hostapis(),
+                                       sd.default.device[0], sd.default.hostapi)
+    found = md.find({"name": chosen}, inputs)
+    if found is None:
+        raise LookupError(f"{chosen} is not connected")
+    return found.index
+
+
 def _main() -> int:
     try:
         import sounddevice as sd
     except Exception as e:  # noqa: BLE001 - PortAudio missing from the build
         raise _Unopened(e) from e
     args = sys.argv[sys.argv.index("--meeting-mic") + 1:]
-    device = args[0] if args and args[0] else None
-    if device is not None and device.lstrip("-").isdigit():
-        device = int(device)
+    chosen = args[0] if args else ""
     out = sys.stdout.buffer
 
     heard = {"at": time.monotonic()}
@@ -65,6 +85,7 @@ def _main() -> int:
 
     rate = 16000
     try:
+        device = _device(chosen, sd)
         try:
             stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
                                        device=device, callback=callback, blocksize=1024)
