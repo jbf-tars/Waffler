@@ -265,3 +265,36 @@ def test_recording_carries_on_when_windows_holds_the_tail_file(monkeypatch):
     finally:
         svc.stop_recording()
         hold.set()
+
+
+def test_a_chunk_that_cannot_be_read_is_set_aside_and_the_rest_written_down(monkeypatch):
+    """A corrupt or unreadable waiting chunk used to stop the rest of its
+    meeting being written down, tried again for ever. After a few tries it
+    is set aside (kept, renamed, in case it can be recovered), the
+    transcript says plainly which stretch is missing, and the rest goes on."""
+    from meetings import audioproc
+    from meetings.paths import audio_dir
+    from meetings.recorder import chunk_name, finish_waiting
+
+    isolate(monkeypatch)
+    store = Store()
+    note = store.create_note(template_id="general")
+    folder = audio_dir(note["id"])
+    for i in range(3):
+        path = folder / (chunk_name(1, 260.0 + 25.0 * i, "mic") + ".wait.flac")
+        path.write_bytes(audioproc.to_flac(_audio(25)) if i != 1 else b"not audio at all" * 100)
+    tries = 0
+    for _ in range(10):
+        tries += 1
+        try:
+            finish_waiting(store, note["id"], backend=_words)
+            break
+        except Exception:  # noqa: BLE001 - tried again, as the retry loop would
+            continue
+    assert tries <= 5, "it stops trying after a few goes"
+    assert not waiting_files(note["id"]), "nothing waits for ever"
+    kept = [p.name for p in folder.iterdir() if "285000" in p.name]
+    assert kept and not kept[0].endswith(".flac"), f"the bad piece is kept, set aside: {kept}"
+    texts = [s["text"] for s in store.segments(note["id"])]
+    assert "4:45 to 5:10 couldn't be transcribed." in texts, texts
+    assert texts.count("Some words.") == 2, "the pieces either side are written down"

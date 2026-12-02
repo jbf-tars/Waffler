@@ -1168,6 +1168,10 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
             if e.kind == "plus_down" and not part_seconds(settings):
                 continue                       # Plus rests now: this part again, the other way
             raise
+        except Exception:
+            if _set_aside_unreadable(store, note_id, sources):
+                continue                       # the rest of the meeting goes on without it
+            raise
         done += 1
         if "mic" in per_source and "system" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
@@ -1177,6 +1181,62 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
         for chunks in sources.values():
             for _, f in chunks:
                 _written(f, keep)
+
+
+# A waiting chunk that cannot be read (a corrupt file) is tried this many
+# times, then set aside so the rest of its meeting is written down. It is
+# kept, renamed, in case it can be recovered. Counted while Waffler runs.
+UNREADABLE_TRIES = 3
+UNREADABLE = ".unreadable"
+_unreadable_tries: dict[str, int] = {}
+
+
+def clock_text(seconds: float) -> str:
+    """4:05 or 1:02:03, as a meeting's times are shown."""
+    s = int(max(0, seconds))
+    h, m, sec = s // 3600, s // 60 % 60, s % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def _set_aside_unreadable(store, note_id: str, sources: dict) -> bool:
+    """A part could not be written down for some reason other than the
+    transcriber. Each of its chunks that cannot be read counts a try; one
+    tried UNREADABLE_TRIES times is set aside: renamed (not deleted), and
+    the transcript says plainly which stretch is missing. True when one was
+    set aside, so the meeting carries on without it."""
+    bad = []
+    for chunks in sources.values():
+        for start, f in chunks:
+            try:
+                audioproc.read_audio(f)
+                continue
+            except Exception:  # noqa: BLE001
+                if not f.exists():
+                    continue                       # gone (the note was deleted, say): not this
+            key = str(f)
+            _unreadable_tries[key] = _unreadable_tries.get(key, 0) + 1
+            if _unreadable_tries[key] >= UNREADABLE_TRIES:
+                bad.append((start, f))
+    if not bad:
+        return False
+    note = store.get_note(note_id) or {}
+    starts = sorted({int(m.group(2)) / 1000 for f in audio_dir(note_id).glob("s*_*.flac")
+                     if (m := _CHUNK.match(f.name))})
+    for start, f in bad:
+        m = _CHUNK.match(f.name)
+        session_n, source = int(m.group(1)), m.group(3)
+        later = [s for s in starts if s > start]
+        end = min(later[0] if later else max(note.get("duration_s") or 0.0, start + CHUNK_MAX_S),
+                  start + CHUNK_MAX_S)
+        line = {"start_s": start, "end_s": end, "source": source, "session_n": session_n,
+                "text": f"{clock_text(start)} to {clock_text(end)} couldn't be transcribed."}
+        try:
+            f.replace(f.with_name(_stem(f) + UNREADABLE))
+        except OSError:
+            return False                           # still in the way: tried again later
+        _unreadable_tries.pop(str(f), None)
+        store.add_chunk_lines(note_id, [line], [_stem(f)])
+    return True
 
 
 def _pieces(sources: dict, per_source: dict, settings: dict) -> dict:
