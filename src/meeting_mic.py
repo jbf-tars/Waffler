@@ -22,7 +22,31 @@ SILENT_S = 2.0
 
 
 def main() -> int:
-    import sounddevice as sd
+    """0 when the app closed stdin, 3 when the device went away, 2 when no
+    microphone could be opened. Each failure is one "error ..." line on
+    stderr, never an exception: in the built Windows app an exception that
+    escapes shows a box and waits for someone to close it, and MicSource
+    would wait for "ready" until it gives up."""
+    try:
+        return _main()
+    except _Unopened as e:
+        sys.stderr.write(f"error {e}\n")
+        sys.stderr.flush()
+        return 2
+
+
+class _Unopened(Exception):
+    """No microphone could be opened: the chosen one gone, none at all."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(" ".join(str(cause).split()) or type(cause).__name__)
+
+
+def _main() -> int:
+    try:
+        import sounddevice as sd
+    except Exception as e:  # noqa: BLE001 - PortAudio missing from the build
+        raise _Unopened(e) from e
     args = sys.argv[sys.argv.index("--meeting-mic") + 1:]
     device = args[0] if args and args[0] else None
     if device is not None and device.lstrip("-").isdigit():
@@ -41,14 +65,17 @@ def main() -> int:
 
     rate = 16000
     try:
-        stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
-                                   device=device, callback=callback, blocksize=1024)
-    except Exception:
-        rate = int(sd.query_devices(device, "input")["default_samplerate"])
-        stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
-                                   device=device, callback=callback, blocksize=1024)
-    heard["at"] = time.monotonic()
-    stream.start()
+        try:
+            stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
+                                       device=device, callback=callback, blocksize=1024)
+        except Exception:
+            rate = int(sd.query_devices(device, "input")["default_samplerate"])
+            stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16",
+                                       device=device, callback=callback, blocksize=1024)
+        heard["at"] = time.monotonic()
+        stream.start()
+    except Exception as e:  # noqa: BLE001 - no such device, none at all, or it would not start
+        raise _Unopened(e) from e
     sys.stderr.write(f"ready {rate}\n")
     sys.stderr.flush()
     closed = threading.Event()
