@@ -1,0 +1,192 @@
+"""Grouping a meeting's lines by voice, all at once.
+
+speakers.py keeps one measurement per line (voices.py `features`) and asks
+this module which lines are one voice. Two steps:
+
+1. The measurements are put on this meeting's own scale: each number is
+   divided by how much it varies in this meeting (with a floor, so a
+   meeting with one voice does not blow its small differences up), and the
+   meeting's average voice is taken off. What is left is what makes one
+   voice unlike the others in the same meeting, not what all speech (or the
+   one call line) has in common. Lines are then joined, the two most alike
+   groups first (average cosine), while groups are more alike than not.
+2. That first step leans towards too many groups. Two groups are kept apart
+   only if their centres are clearly further apart than the lines inside
+   each group are from their own centre (`APART`, a ratio, so it does not
+   depend on how loud, noisy or long the meeting is). A group with fewer
+   than three lines borrows the meeting's typical spread, so a single odd
+   line is never a new person on its own.
+
+Groups with less than `SMALL_S` seconds of speech are joined to the group
+they are nearest to unless they are very clearly apart (`SMALL_APART`): one
+short odd line is far more often the same person on a bad moment than
+someone new.
+
+Measured with scripts/eval_speakers.py (synthetic voices, 1 to 6 speakers,
+similar voices, phone audio, noise, overlaps): see the docstring of
+speakers.py for the figures. numpy only; nothing leaves this computer.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+FLOOR = 0.25        # a number's spread in a meeting is counted as at least this share of its usual spread
+FIRST = 0.0         # step 1 joins groups while their average cosine is at least this
+APART = 2.0         # step 2 keeps two groups apart when centre distance / spread inside is at least this
+BORROW = 2.0        # lines' worth of the meeting's typical spread a small group borrows
+SMALL_S = 8.0       # a group with less speech than this joins the group it is nearest to ...
+SMALL_APART = 8.0   # ... unless it is at least this far apart (step 2's measure; two lines alone give 6), or, with at
+NEW_MIN_S = 2.0     # least this much speech, plainly unlike in absolute terms (DIFFERENT)
+DIFFERENT = 0.5     # groups whose usual voiceprints (voices.py) are less alike than this are never joined
+MAX_LINES = 600     # step 1 runs on at most this many lines (the longest); the rest go to the nearest group
+
+
+def meeting_scale(feats: np.ndarray, usual_spread=None) -> np.ndarray:
+    """Each number divided by its spread in this meeting, never by less than
+    FLOOR x its usual spread (`usual_spread`; None: no floor and no
+    division, for a trained model's voiceprints, already on one scale)."""
+    feats = np.asarray(feats, dtype=np.float64)
+    if usual_spread is None or len(feats) == 0:
+        return feats
+    spread = feats.std(axis=0) if len(feats) > 1 else np.zeros(feats.shape[1])
+    usual = np.asarray(usual_spread, dtype=np.float64)
+    return feats / np.sqrt(spread ** 2 + (FLOOR * usual) ** 2)
+
+
+def _first_step(Z: np.ndarray) -> np.ndarray:
+    """Average-linkage grouping on cosine after the meeting's average is
+    taken off; joins while the best pair is at least FIRST alike."""
+    n = len(Z)
+    X = Z - Z.mean(axis=0)
+    X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
+    sim = X @ X.T
+    np.fill_diagonal(sim, -np.inf)
+    size = np.ones(n)
+    alive = np.ones(n, dtype=bool)
+    owner = np.arange(n)
+    while alive.sum() > 1:
+        flat = int(np.argmax(sim))
+        i, j = divmod(flat, n)
+        if sim[i, j] < FIRST:
+            break
+        # j joins i (Lance-Williams update for average linkage)
+        new = (size[i] * sim[i] + size[j] * sim[j]) / (size[i] + size[j])
+        sim[i, :] = new
+        sim[:, i] = new
+        sim[i, i] = -np.inf
+        sim[j, :] = -np.inf
+        sim[:, j] = -np.inf
+        size[i] += size[j]
+        alive[j] = False
+        owner[owner == j] = i
+    _, labels = np.unique(owner, return_inverse=True)
+    return labels
+
+
+def _spread(Z, w, idx):
+    if len(idx) < 2:
+        return 0.0
+    c = np.average(Z[idx], axis=0, weights=w[idx])
+    return float(np.average(((Z[idx] - c) ** 2).sum(axis=1), weights=w[idx]))
+
+
+def _typical(Z, w, groups) -> float:
+    """The meeting's usual spread of a voice's lines around its centre."""
+    big = [g for g in groups if len(g) >= 3]
+    if big:
+        return float(np.average([_spread(Z, w, g) for g in big], weights=[w[g].sum() for g in big]))
+    return _spread(Z, w, list(range(len(Z)))) or 1.0
+
+
+def _apart(Z, w, a, b, pool, P=None) -> float:
+    """How far apart two groups' centres are, against the spread inside
+    them (a group of few lines borrows the meeting's usual spread). With
+    voiceprints `P`, two groups plainly unlike in absolute terms are always
+    apart: with only a line or two each, the spread inside cannot be told."""
+    if P is not None:
+        pa, pb = P[a].mean(axis=0), P[b].mean(axis=0)
+        if float(pa @ pb) / max(float(np.linalg.norm(pa) * np.linalg.norm(pb)), 1e-12) < DIFFERENT:
+            return np.inf
+    stats = []
+    for g in (a, b):
+        c = np.average(Z[g], axis=0, weights=w[g])
+        stats.append((c, (len(g) * _spread(Z, w, g) + BORROW * pool) / (len(g) + BORROW)))
+    return float(((stats[0][0] - stats[1][0]) ** 2).sum()) / ((stats[0][1] + stats[1][1]) / 2 + 1e-12)
+
+
+def _second_step(Z: np.ndarray, w: np.ndarray, groups: list[list[int]], P=None) -> list[list[int]]:
+    groups = [list(g) for g in groups]
+    while len(groups) > 1:
+        pool = _typical(Z, w, groups)
+        best, pair = np.inf, None
+        for a in range(len(groups)):
+            for b in range(a + 1, len(groups)):
+                d = _apart(Z, w, groups[a], groups[b], pool, P)
+                if d < best:
+                    best, pair = d, (a, b)
+        if best >= APART:
+            break
+        a, b = pair
+        groups[a] += groups[b]
+        del groups[b]
+    return groups
+
+
+def _join_small(Z, w, groups, seconds, P=None):
+    """A group with little speech joins the group it is nearest to, unless
+    it is very clearly another voice (SMALL_APART)."""
+    groups = [g for g in groups if g]
+    kept: set[int] = set()
+    while len(groups) > 1:
+        secs = [float(seconds[g].sum()) if i not in kept else np.inf for i, g in enumerate(groups)]
+        k = int(np.argmin(secs))
+        if secs[k] >= SMALL_S:
+            break
+        pool = _typical(Z, w, groups)
+        near = [np.inf if j == k else _apart(Z, w, groups[k], groups[j], pool) for j in range(len(groups))]
+        j = int(np.argmin(near))
+        # With no voice heard in three lines or more, the spread inside a
+        # voice is not known yet: only a plain absolute difference counts.
+        trusted = any(len(g) >= 3 for g in groups)
+        unlike = secs[k] >= NEW_MIN_S and _apart(Z, w, groups[k], groups[j], pool, P) == np.inf
+        if unlike or (trusted and near[j] >= SMALL_APART):
+            kept.add(k)
+            continue
+        groups[j] += groups[k]
+        del groups[k]
+        kept = {i if i < k else i - 1 for i in kept if i != k}
+    return groups
+
+
+def cluster(feats, seconds, usual_spread=None, prints=None) -> np.ndarray:
+    """Labels 0..k-1, one per line: which lines are one voice. `feats`:
+    [lines, numbers]; `seconds`: each line's length; `prints`: each line's
+    unit voiceprint on the usual (not the meeting's) scale, or None."""
+    feats = np.asarray(feats, dtype=np.float64)
+    n = len(feats)
+    if n == 0:
+        return np.zeros(0, dtype=int)
+    if n == 1:
+        return np.zeros(1, dtype=int)
+    seconds = np.asarray(seconds, dtype=np.float64)
+    w = np.minimum(np.maximum(seconds, 0.5), 10.0)
+    P = None if prints is None else np.asarray(prints, dtype=np.float64)
+    Z = meeting_scale(feats, usual_spread)
+    order = np.argsort(-seconds, kind="stable")
+    core = np.sort(order[:MAX_LINES])
+    first = _first_step(Z[core])
+    groups = [list(core[first == k]) for k in range(int(first.max()) + 1)]
+    groups = _second_step(Z, w, groups, P)
+    if len(core) < n:                               # the rest go to the nearest centre
+        X = Z - Z[core].mean(axis=0)
+        cents = np.array([X[g].mean(axis=0) for g in groups])
+        cents /= np.maximum(np.linalg.norm(cents, axis=1, keepdims=True), 1e-12)
+        rest = np.setdiff1d(np.arange(n), core)
+        near = np.argmax(X[rest] @ cents.T, axis=1)
+        for i, k in zip(rest, near):
+            groups[int(k)].append(int(i))
+    groups = _join_small(Z, w, groups, seconds, P)
+    labels = np.zeros(n, dtype=int)
+    for k, g in enumerate(sorted(groups, key=min)):
+        labels[g] = k
+    return labels

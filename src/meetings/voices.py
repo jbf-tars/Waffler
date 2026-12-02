@@ -14,7 +14,13 @@ None`):
   80 log-mel bands, frames of 25 ms every 10 ms) when the `onnxruntime`
   package and a model file are both on this computer. Neither ships with
   Waffler today, so it is never used unless someone puts them there; it is
-  here so the rest of the code does not change when one is added.
+  here so the rest of the code does not change when one is added. The
+  one to try first (not downloaded; needs the owner's yes): WeSpeaker
+  ResNet34-LM trained on VoxCeleb, `voxceleb_resnet34_LM.onnx` (26.5 MB,
+  CC BY 4.0: commercial use and redistribution with credit), from
+  huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM. It expects
+  Kaldi-style 80-band filterbanks; check it with scripts/eval_speakers.py
+  (`--embedder onnx:PATH`) before relying on these features matching.
 
 Audio is 16 kHz mono float32, as everywhere in the meetings engine.
 Nothing here keeps or sends audio; a voiceprint cannot be turned back into
@@ -112,9 +118,24 @@ class Embedder:
     """`embed(audio)`: a unit-length voiceprint, or None when there is too
     little speech to say. `name` says which way it is."""
     name = "none"
+    # How much each number of `features` usually varies (diarize.py puts a
+    # meeting on its own scale, never finer than a share of this); None for
+    # numbers already on one scale.
+    usual_spread = None
 
     def embed(self, audio: np.ndarray):  # pragma: no cover - interface
         raise NotImplementedError
+
+    def features(self, audio: np.ndarray):
+        """What a line keeps for grouping the whole meeting (diarize.py):
+        the voiceprint itself unless an embedder keeps something finer."""
+        return self.embed(audio)
+
+    def print_of(self, feats):
+        """The unit voiceprint from `features`."""
+        v = np.asarray(feats, dtype=np.float32)
+        norm = float(np.linalg.norm(v))
+        return v / norm if norm > 0 else None
 
 
 class SpectralEmbedder(Embedder):
@@ -135,9 +156,15 @@ class SpectralEmbedder(Embedder):
 
     def embed(self, audio: np.ndarray):
         raw = self.raw(audio)
-        if raw is None:
-            return None
-        vec = (raw - _CENTRE) / _SCALE
+        return None if raw is None else self.print_of(raw)
+
+    def features(self, audio: np.ndarray):
+        """The measurements before centring: diarize.py scales them by the
+        meeting itself."""
+        return self.raw(audio)
+
+    def print_of(self, feats):
+        vec = (np.asarray(feats, dtype=np.float32) - _CENTRE) / _SCALE
         norm = float(np.linalg.norm(vec))
         return (vec / norm).astype(np.float32) if norm > 0 else None
 
@@ -161,6 +188,7 @@ _SCALE = np.array([
     2.1, 2.59, 11.9, 4.64, 3.3, 3.35, 2.68, 2.61, 1.74, 1.73, 1.45, 1.26, 1.46, 1.26, 1.24, 1.07, 1.15,
     1.21, 1.41, 1.17, 1.2, 5.18, 2.39, 1.34, 1.41, 0.944, 0.701, 0.566, 0.393, 0.37, 0.343, 0.37, 0.36,
     0.378, 0.371, 0.364, 0.398, 0.42, 0.412, 0.371, 2.59], dtype=np.float32)
+SpectralEmbedder.usual_spread = _SCALE
 
 
 class OnnxEmbedder(Embedder):
