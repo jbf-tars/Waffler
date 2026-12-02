@@ -809,15 +809,21 @@ class Recorder:
 
     def _run(self) -> None:
         while not self._stop.wait(_TICK_S):
-            self._collect()
-            self._supervise()
-            if self._available() >= CHUNK_MAX_S * RATE:
-                mix = sum(b[:int(CHUNK_MAX_S * RATE)] if len(b) >= CHUNK_MAX_S * RATE else
-                          np.pad(b, (0, int(CHUNK_MAX_S * RATE) - len(b)))
-                          for b in self._buffers.values())
-                self._cut(audioproc.quiet_cut(mix, CHUNK_MIN_S, CHUNK_MAX_S))
-            elif time.monotonic() - self._tail_at >= TAIL_EVERY_S:
-                self._save_tail()
+            try:
+                self._tick()
+            except Exception:  # noqa: BLE001 - one bad moment never ends the recording
+                pass
+
+    def _tick(self) -> None:
+        self._collect()
+        self._supervise()
+        if self._available() >= CHUNK_MAX_S * RATE:
+            mix = sum(b[:int(CHUNK_MAX_S * RATE)] if len(b) >= CHUNK_MAX_S * RATE else
+                      np.pad(b, (0, int(CHUNK_MAX_S * RATE) - len(b)))
+                      for b in self._buffers.values())
+            self._cut(audioproc.quiet_cut(mix, CHUNK_MIN_S, CHUNK_MAX_S))
+        elif time.monotonic() - self._tail_at >= TAIL_EVERY_S:
+            self._save_tail()
 
     def _save_tail(self) -> None:
         """The audio heard since the last chunk, saved as it stands (one
@@ -837,7 +843,10 @@ class Recorder:
         except Exception:  # noqa: BLE001 - the next chunk saves it all the same
             pass
         for old in self._tails - saved:
-            old.unlink(missing_ok=True)
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:                            # held open (Windows): tried again next time
+                saved.add(old)
         self._tails = saved
 
     def _drop_tails(self) -> None:

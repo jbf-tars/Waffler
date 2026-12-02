@@ -222,3 +222,46 @@ def _quiet(fn, *a):
         fn(*a[:2], backend=a[2])
     except Exception:  # noqa: BLE001
         pass
+
+
+def test_recording_carries_on_when_windows_holds_the_tail_file(monkeypatch):
+    """On Windows a file another program has open (a virus scanner, the
+    search indexer) can be neither replaced nor removed. A .tail that could
+    not be saved over was then removed outside any guard: the error ended
+    the recording thread, and the meeting looked as if it was recording
+    while nothing more was kept."""
+    import pathlib
+    import threading
+    import meetings.recorder as rec
+    from _meeting_fakes import FastSource, flaky_backend
+
+    isolate(monkeypatch)
+    monkeypatch.setattr(rec, "TAIL_EVERY_S", 0.2)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=1.0)
+    hold = threading.Event()
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=flaky_backend(block=hold))
+    real_save, real_unlink = rec._save, pathlib.Path.unlink
+    saves = {"n": 0}
+
+    def save(path, audio):
+        if path.name.endswith(".tail"):
+            saves["n"] += 1
+            if saves["n"] >= 2:
+                raise PermissionError(13, "Access is denied", str(path))
+        return real_save(path, audio)
+
+    def unlink(self, missing_ok=False):
+        if self.name.endswith(".tail"):
+            raise PermissionError(13, "Access is denied", str(self))
+        return real_unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(rec, "_save", save)
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    try:
+        svc.start_recording()
+        assert wait_for(lambda: saves["n"] >= 3, timeout=10), "the tail is still being saved"
+        assert svc.recorder._thread.is_alive(), "the recording thread is still running"
+    finally:
+        svc.stop_recording()
+        hold.set()
