@@ -894,6 +894,8 @@ class Recorder:
                 continue
             try:
                 self._transcribe_job(job)
+            except Exception:  # noqa: BLE001 - its file keeps waiting: written down when the meeting ends
+                pass
             finally:
                 with self._pending_lock:
                     self._pending -= 1
