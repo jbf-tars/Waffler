@@ -1,0 +1,668 @@
+"""Measure "who said what" (src/meetings/speakers.py) offline.
+
+Runs the real labelling code (speakers.label_chunk chunk by chunk, then
+speakers.settle) over audio with a known answer and reports:
+
+* DER, the diarisation error rate: the share of speech time given to the
+  wrong person, missed, or given to someone when nobody spoke (collar
+  0.25 s around each reference turn, overlapped speech included).
+* confusion: only the wrong-person part of DER.
+* merged: the share of real people who share their main "Speaker N" with
+  another real person (two people turned into one).
+* split: the share of real people who are the main voice of two or more
+  "Speaker N" (one person turned into two).
+* count: the share of meetings where the number of speakers is right, and
+  the average miss.
+* unassigned: the share of speech in lines left without a speaker.
+
+Everything is deterministic and offline. Nothing is sent anywhere.
+
+Use
+---
+  python scripts/eval_speakers.py make DIR [--seed 7] [--cases 40] [--split dev|test]
+      Builds a hard synthetic set from macOS `say` voices (similar voices,
+      short turns, overlaps, background noise, phone-band audio, loudness
+      differences). Voices are cut into two groups (dev / test) so that
+      anything tuned on dev is measured on voices it never saw.
+  python scripts/eval_speakers.py run DIR [--json]
+      Scores every case folder in DIR.
+  python scripts/eval_speakers.py memory DIR
+      Cross-meeting voice memory: every speaker of every case is named with
+      their real name after the case; the names offered in later cases are
+      counted right or wrong.
+  python scripts/eval_speakers.py real DIR
+      Audio with no answer (for example copies of microphone chunks): how
+      many voices are found, how much speech the main voice has, and how
+      stable the answer is when the same audio is cut into chunks
+      differently.
+
+A case folder holds `audio.wav` (16 kHz mono) and `ref.json`:
+  {"turns": [{"speaker": "A", "start": 0.0, "end": 2.5}, ...],
+   "lines": [{"start": 0.0, "end": 2.4}, ...],     # optional: the
+                                                   # transcriber's lines
+   "chunk_s": 20, "tags": ["n2", "phone"], "names": {"A": "Tom"}}
+Without "lines", lines are made from the turns. Real audio with a known
+answer can be dropped in the same way (an RTTM file `ref.rttm` is read too).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+RATE = 16000
+
+# ── scoring ─────────────────────────────────────────────────────────────────
+
+FRAME_S = 0.01
+
+
+def _assign(overlap: np.ndarray) -> list[tuple[int, int]]:
+    """Reference/hypothesis pairs that share the most time, one to one."""
+    if not overlap.size:
+        return []
+    try:
+        from scipy.optimize import linear_sum_assignment
+        r, c = linear_sum_assignment(-overlap)
+        return [(int(i), int(j)) for i, j in zip(r, c) if overlap[i, j] > 0]
+    except ImportError:  # greedy, still deterministic
+        pairs, used_r, used_c = [], set(), set()
+        for flat in np.argsort(-overlap, axis=None, kind="stable"):
+            i, j = divmod(int(flat), overlap.shape[1])
+            if i in used_r or j in used_c or overlap[i, j] <= 0:
+                continue
+            pairs.append((i, j))
+            used_r.add(i)
+            used_c.add(j)
+        return pairs
+
+
+def score(turns: list[dict], lines: list[dict], collar: float = 0.25, min_talk_s: float = 2.0) -> dict:
+    """turns: reference [{speaker, start, end}]; lines: [{start, end,
+    speaker}] where speaker "" is a line left without one. Returns sums
+    (frames) and per-person counts so cases can be added up."""
+    end = max([t["end"] for t in turns] + [ln["end"] for ln in lines] + [0.0])
+    n = int(math.ceil(end / FRAME_S)) + 1
+    refs = sorted({t["speaker"] for t in turns})
+    hyps = sorted({ln["speaker"] for ln in lines if ln["speaker"]})
+    R = np.zeros((len(refs), n), dtype=bool)
+    H = np.zeros((len(hyps), n), dtype=bool)
+    U = np.zeros(n, dtype=bool)                       # in a line with no speaker
+    keep = np.ones(n, dtype=bool)
+    for t in turns:
+        a, b = int(round(t["start"] / FRAME_S)), int(round(t["end"] / FRAME_S))
+        R[refs.index(t["speaker"]), a:b] = True
+        c = int(round(collar / FRAME_S))
+        if c:
+            keep[max(0, a - c):a + c] = False
+            keep[max(0, b - c):b + c] = False
+    for ln in lines:
+        a, b = int(round(ln["start"] / FRAME_S)), int(round(ln["end"] / FRAME_S))
+        if ln["speaker"]:
+            H[hyps.index(ln["speaker"]), a:b] = True
+        else:
+            U[a:b] = True
+    Rk, Hk = R & keep, H & keep
+    nref, nhyp = Rk.sum(0), Hk.sum(0)
+    overlap = (Rk[:, None, :] & Hk[None, :, :]).sum(2).astype(float) if len(refs) and len(hyps) \
+        else np.zeros((len(refs), len(hyps)))
+    pairs = _assign(overlap)
+    correct = sum(overlap[i, j] for i, j in pairs)
+    total = float(nref.sum())
+    miss = float(np.maximum(nref - nhyp, 0).sum())
+    fa = float(np.maximum(nhyp - nref, 0).sum())
+    conf = float(np.minimum(nref, nhyp).sum() - correct)
+    unassigned = float((U & keep & (nref > 0)).sum())
+    # merged / split, among people who talked enough to judge
+    talk = R.sum(1) * FRAME_S
+    real = [i for i in range(len(refs)) if talk[i] >= min_talk_s]
+    full = (R[:, None, :] & H[None, :, :]).sum(2).astype(float) if len(refs) and len(hyps) \
+        else np.zeros((len(refs), len(hyps)))
+    main_hyp = {i: int(np.argmax(full[i])) for i in real if full.shape[1] and full[i].max() > 0}
+    merged = sum(1 for i in real if i in main_hyp
+                 and any(k != i and main_hyp.get(k) == main_hyp[i] for k in real))
+    owners: dict[int, int] = {}
+    for j in range(len(hyps)):
+        if full[:, j].sum() * FRAME_S < min_talk_s:
+            continue
+        r = int(np.argmax(full[:, j]))
+        owners[r] = owners.get(r, 0) + 1
+    split = sum(1 for i in real if owners.get(i, 0) >= 2)
+    return {"total": total, "miss": miss, "fa": fa, "conf": conf, "unassigned": unassigned,
+            "people": len(real), "merged": merged, "split": split,
+            "n_ref": len(real), "n_hyp": sum(1 for j in range(len(hyps)) if H[j].sum() * FRAME_S >= 1.0)}
+
+
+def summarise(results: list[dict]) -> dict:
+    if not results:
+        return {}
+    tot = sum(r["total"] for r in results) or 1.0
+    people = sum(r["people"] for r in results) or 1
+    return {
+        "cases": len(results),
+        "DER": round(100 * sum(r["miss"] + r["fa"] + r["conf"] for r in results) / tot, 1),
+        "confusion": round(100 * sum(r["conf"] for r in results) / tot, 1),
+        "merged": round(100 * sum(r["merged"] for r in results) / people, 1),
+        "split": round(100 * sum(r["split"] for r in results) / people, 1),
+        "count_right": round(100 * sum(r["n_ref"] == r["n_hyp"] for r in results) / len(results), 1),
+        "count_off": round(sum(abs(r["n_ref"] - r["n_hyp"]) for r in results) / len(results), 2),
+        "unassigned": round(100 * sum(r["unassigned"] for r in results) / tot, 1),
+    }
+
+
+# ── running the real code over a case ──────────────────────────────────────
+
+def read_case(folder: Path) -> tuple[np.ndarray, dict]:
+    import soundfile as sf
+    audio, rate = sf.read(str(folder / "audio.wav"), dtype="float32", always_2d=False)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if rate != RATE:
+        raise SystemExit(f"{folder}: audio must be {RATE} Hz mono")
+    if (folder / "ref.json").exists():
+        ref = json.loads((folder / "ref.json").read_text())
+    else:
+        ref = {"turns": []}
+        for row in (folder / "ref.rttm").read_text().splitlines():
+            p = row.split()
+            if len(p) >= 8 and p[0] == "SPEAKER":
+                ref["turns"].append({"speaker": p[7], "start": float(p[3]),
+                                     "end": float(p[3]) + float(p[4])})
+    if not ref.get("lines"):
+        ref["lines"] = [{"start": t["start"], "end": t["end"]} for t in ref["turns"]]
+    return audio, ref
+
+
+def chunked_lines(lines: list[dict], total_s: float, chunk_s: float, offset: float = 0.0):
+    """[(chunk start, chunk end, [lines inside, cut at the edges])], the
+    way the recorder writes each 15-28 s chunk down on its own."""
+    edges = [0.0] + [x for x in np.arange(offset or chunk_s, total_s, chunk_s)] + [total_s]
+    edges = sorted(set(round(e, 3) for e in edges if 0.0 <= e <= total_s))
+    out = []
+    for a, b in zip(edges, edges[1:]):
+        inside = []
+        for ln in lines:
+            s, e = max(ln["start"], a), min(ln["end"], b)
+            if e - s >= 0.2:
+                inside.append({"start_s": s, "end_s": e})
+        out.append((a, b, inside))
+    return out
+
+
+def run_case(audio: np.ndarray, ref: dict, emb, store=None, note_title="case", source="system",
+             chunk_offset: float = 0.0) -> tuple[list[dict], object, str]:
+    """Labels a case with the real code. Returns (lines with speaker label,
+    store, note id)."""
+    from src.meetings import speakers as S
+    from src.meetings.store import Store
+    if store is None:
+        store = Store(Path(tempfile.mkdtemp(prefix="evalspk_")) / "m.db")
+    note = store.create_note(note_title)
+    total_s = len(audio) / RATE
+    settings = {"split_room_voices": True, "split_call_voices": True}
+    for a, b, inside in chunked_lines(ref["lines"], total_s, float(ref.get("chunk_s", 20)), chunk_offset):
+        if not inside:
+            continue
+        for k, ln in enumerate(inside):
+            ln.update({"text": f"line {a:.0f}-{k}", "source": source, "session_n": 1})
+        piece = audio[int(a * RATE):int(b * RATE)]
+        S.label_chunk(store, note["id"], {source: inside}, {source: [(a, piece)]}, settings=settings,
+                      embedder_=emb)
+        store.add_segments(note["id"], inside)
+    S.settle(store, note["id"])
+    out = []
+    for s in store.segments(note["id"]):
+        who = s["who"] if s["speaker"] else ""
+        out.append({"start": s["start_s"], "end": s["end_s"], "speaker": who, "id": s["speaker"]})
+    return out, store, note["id"]
+
+
+def get_embedder(spec: str):
+    from src.meetings import voices as V
+    if spec.startswith("onnx:"):
+        import onnxruntime
+        return V.OnnxEmbedder(onnxruntime.InferenceSession(spec[5:], providers=["CPUExecutionProvider"]))
+    return V.SpectralEmbedder()
+
+
+def cases_in(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.iterdir() if p.is_dir() and (p / "audio.wav").exists())
+
+
+def cmd_run(args) -> dict:
+    emb = get_embedder(args.embedder)
+    groups: dict[str, list] = {"all": []}
+    for case in cases_in(Path(args.dir)):
+        audio, ref = read_case(case)
+        hyp, store, _ = run_case(audio, ref, emb)
+        store.db.close()
+        r = score(ref["turns"], hyp)
+        groups["all"].append(r)
+        for tag in ref.get("tags", []):
+            groups.setdefault(tag, []).append(r)
+        if args.verbose:
+            print(case.name, summarise([r]))
+    table = {k: summarise(v) for k, v in groups.items()}
+    if args.json:
+        print(json.dumps(table, indent=1))
+    else:
+        cols = ["cases", "DER", "confusion", "merged", "split", "count_right", "count_off", "unassigned"]
+        print(f"{'group':12s}" + "".join(f"{c:>12s}" for c in cols))
+        for k, v in table.items():
+            print(f"{k:12s}" + "".join(f"{v[c]:>12}" for c in cols))
+    return table
+
+
+# ── voice memory across meetings ───────────────────────────────────────────
+
+def cmd_memory(args) -> dict:
+    from src.meetings import speakers as S
+    from src.meetings.store import Store
+    emb = get_embedder(args.embedder)
+    store = Store(Path(tempfile.mkdtemp(prefix="evalmem_")) / "m.db")
+    right = wrong = offered_to = could = 0
+    for case in cases_in(Path(args.dir)):
+        audio, ref = read_case(case)
+        names = ref.get("names") or {}
+        hyp, store, note_id = run_case(audio, ref, emb, store=store, note_title=case.name)
+        # who each speaker really is: the reference voice with most of their time
+        truth = _truth(ref["turns"], hyp, names)
+        named_before = {r["name"] for r in store.db.execute("SELECT DISTINCT name FROM known_voices")}
+        page = S.for_page(store, note_id)
+        for spk in page["speakers"]:
+            real = truth.get(spk["id"])
+            if real and real in named_before:
+                could += 1
+            hints = [h["name"] for h in spk["hints"] if h["why"] == "voice"]
+            if hints:
+                offered_to += 1
+                if real and hints[0] == real:
+                    right += 1
+                else:
+                    wrong += 1
+        for spk in page["speakers"]:                  # the person names everyone
+            real = truth.get(spk["id"])
+            if real:
+                S.rename(store, note_id, spk["id"], real)
+    out = {"offered": offered_to, "right": right, "wrong": wrong,
+           "wrong_share": round(100 * wrong / offered_to, 1) if offered_to else 0.0,
+           "found_of_possible": round(100 * right / could, 1) if could else 0.0, "possible": could}
+    print(json.dumps(out))
+    return out
+
+
+def _truth(turns, hyp, names) -> dict:
+    """{speaker id: real name} for speakers whose time is at least 80% one
+    real voice."""
+    per: dict[str, dict[str, float]] = {}
+    for ln in hyp:
+        if not ln["id"]:
+            continue
+        for t in turns:
+            o = min(ln["end"], t["end"]) - max(ln["start"], t["start"])
+            if o > 0:
+                d = per.setdefault(ln["id"], {})
+                d[t["speaker"]] = d.get(t["speaker"], 0.0) + o
+    from src.meetings import speakers as S  # noqa: F401 - the ids are roots after settle
+    out = {}
+    for sid, d in per.items():
+        top = max(d, key=d.get)
+        if d[top] >= 0.8 * sum(d.values()):
+            out[sid] = names.get(top, top)
+    return out
+
+
+# ── audio with no answer ───────────────────────────────────────────────────
+
+def pause_lines(audio: np.ndarray, max_s: float = 12.0) -> list[dict]:
+    """Lines cut at pauses, roughly as a transcriber would."""
+    from src.meetings import voices as V
+    _, loud = V.log_mel(audio)
+    on = V.voiced(loud)
+    lines, start, quiet = [], None, 0
+    for i, v in enumerate(on):
+        t = i * V.HOP / RATE
+        if v:
+            if start is None:
+                start = t
+            quiet = 0
+        elif start is not None:
+            quiet += 1
+            if quiet >= 50 or t - start >= max_s:
+                if t - start >= 0.6:
+                    lines.append({"start": start, "end": t - quiet * V.HOP / RATE})
+                start, quiet = None, 0
+    if start is not None:
+        lines.append({"start": start, "end": len(on) * V.HOP / RATE})
+    return [ln for ln in lines if ln["end"] - ln["start"] >= 0.3]
+
+
+def _agreement(a: list[str], b: list[str]) -> float:
+    """Share of line pairs that both answers put together or apart alike."""
+    n = len(a)
+    if n < 2:
+        return 1.0
+    same = tot = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            tot += 1
+            same += (a[i] == a[j]) == (b[i] == b[j])
+    return same / tot
+
+
+def cmd_real(args) -> dict:
+    import soundfile as sf
+    emb = get_embedder(args.embedder)
+    files = sorted(Path(args.dir).glob("*.flac")) + sorted(Path(args.dir).glob("*.wav"))
+    parts = []
+    for f in files:
+        a, rate = sf.read(str(f), dtype="float32", always_2d=False)
+        if a.ndim > 1:
+            a = a.mean(axis=1)
+        if rate != RATE:
+            raise SystemExit(f"{f}: {RATE} Hz needed")
+        parts.append(a)
+    audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+    lines = pause_lines(audio)
+    ref = {"lines": lines, "chunk_s": 20}
+    runs = []
+    for offset in (0.0, 7.0):
+        hyp, store, _ = run_case(audio, ref, emb, source=args.source, chunk_offset=offset)
+        store.db.close()
+        runs.append(hyp)
+    out = {"minutes": round(len(audio) / RATE / 60, 1), "lines": len(lines)}
+    for k, hyp in enumerate(runs):
+        talk: dict[str, float] = {}
+        for ln in hyp:
+            talk[ln["speaker"] or "-"] = talk.get(ln["speaker"] or "-", 0.0) + ln["end"] - ln["start"]
+        tot = sum(talk.values()) or 1.0
+        out[f"run{k}_voices"] = len([w for w in talk if w != "-"])
+        out[f"run{k}_main_share"] = round(100 * max([v for w, v in talk.items() if w != "-"] or [0]) / tot, 1)
+        out[f"run{k}_unassigned"] = round(100 * talk.get("-", 0.0) / tot, 1)
+    # the two runs' lines are cut differently at chunk edges: compare by time
+    grid = np.arange(0, len(audio) / RATE, 0.5)
+
+    def at(hyp, t):
+        for ln in hyp:
+            if ln["start"] <= t < ln["end"]:
+                return ln["speaker"] or "-"
+        return None
+    pairs = [(at(runs[0], t), at(runs[1], t)) for t in grid]
+    pairs = [p for p in pairs if p[0] and p[1]]
+    out["stability"] = round(100 * _agreement([p[0] for p in pairs], [p[1] for p in pairs]), 1)
+    print(json.dumps(out))
+    return out
+
+
+# ── the hard synthetic set ─────────────────────────────────────────────────
+
+UK, US = "(English (UK))", "(English (US))"
+PAIRED = ["Eddy", "Flo", "Grandma", "Grandpa", "Reed", "Rocko", "Sandy", "Shelley"]
+SINGLE = ["Albert", "Daniel", "Fred", "Karen", "Kathy", "Moira", "Ralph", "Rishi", "Samantha",
+          "Tessa", "Aman (English (India))", "Tara (English (India))", "Junior"]
+DEV_BASES = {"Eddy", "Flo", "Grandma", "Rocko", "Albert", "Fred", "Karen", "Moira", "Rishi",
+             "Tara (English (India))", "Junior"}
+
+SENTENCES = [
+    "Right, so let's go over the numbers from last quarter before we decide anything.",
+    "I think the main problem is that the supplier keeps changing the delivery dates.",
+    "Can you send me the latest version of the slides after the call?",
+    "We tried that in March and it didn't really move the needle.",
+    "Honestly, I'd rather we spent the money on hiring another engineer.",
+    "The client asked whether we could bring the launch forward by two weeks.",
+    "That's fair, but we need to check with legal first.",
+    "My worry is the onboarding flow, people drop off at the second screen.",
+    "So the plan is to ship the beta on Friday and gather feedback over the weekend.",
+    "I spoke to Sarah yesterday and she's happy with the new pricing.",
+    "Could we schedule a follow up for Thursday afternoon?",
+    "The data looks odd for the northern region, I'll dig into it.",
+    "We should probably write this down so nobody forgets what we agreed.",
+    "If we cut the scope a little, the deadline becomes realistic.",
+    "I'm not sure the survey results are representative of our actual users.",
+    "Let me share my screen so everyone can see the dashboard.",
+    "The budget for next year hasn't been signed off yet.",
+    "Our response times have improved a lot since we changed the rota.",
+    "There's a risk that the integration breaks when they update their system.",
+    "I'll take that action and report back next week.",
+    "What does success look like for this project in six months?",
+    "We lost two customers last month and both mentioned the same issue.",
+    "Can everyone hear me okay? My connection has been a bit patchy today.",
+    "The warehouse in Leeds is running at about ninety percent capacity.",
+    "I'd like to hear what the design team thinks before we commit.",
+    "Marketing wants a short video for the website by the end of the month.",
+    "It's not perfect, but it's a lot better than what we had before.",
+    "Let's park that for now and come back to it at the end.",
+    "The contract renewal is due in January, so we have some time.",
+    "To be clear, I'm not against the idea, I just want more detail.",
+    "We could run a small pilot with three clinics and see how it goes.",
+    "The new hire starts on Monday and will need access to everything.",
+    "I've noticed that the reports take much longer to load in the afternoon.",
+    "Does anyone have any objections before we move on?",
+    "That would mean rewriting most of the billing code.",
+    "Thanks everyone, that was really useful.",
+]
+SHORT = ["Yes.", "Yeah, exactly.", "Mm-hm.", "Okay.", "Right.", "Sure, go ahead.", "No, not yet.",
+         "Agreed.", "Sorry, go on.", "Got it.", "Makes sense.", "Fair enough."]
+
+
+def voice_names(split: str) -> list[str]:
+    out = []
+    for b in PAIRED:
+        if (b in DEV_BASES) == (split == "dev"):
+            out += [f"{b} {UK}", f"{b} {US}"]
+    for b in SINGLE:
+        if (b in DEV_BASES) == (split == "dev"):
+            out.append(b)
+    return out
+
+
+def _say(voice: str, text: str, path: Path) -> None:
+    if path.exists():
+        return
+    tmp = path.with_suffix(".tmp.wav")
+    subprocess.run(["say", "-v", voice, "-o", str(tmp), "--file-format=WAVEf",
+                    "--data-format=LEI16@16000", text], check=True, capture_output=True)
+    tmp.replace(path)
+
+
+def render(cache: Path, voices_: list[str]) -> dict:
+    """{voice: {"long": [clips], "short": [clips]}}, rendered once."""
+    import soundfile as sf
+    cache.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for v in voices_:
+        key = "".join(c for c in v if c.isalnum())
+        for i, t in enumerate(SENTENCES):
+            jobs.append((v, t, cache / f"{key}_L{i:02d}.wav"))
+        for i, t in enumerate(SHORT):
+            jobs.append((v, t, cache / f"{key}_S{i:02d}.wav"))
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda j: _say(*j), jobs))
+    out: dict = {}
+    for v, t, p in jobs:
+        a, _ = sf.read(str(p), dtype="float32")
+        a = _trim(a)
+        out.setdefault(v, {"long": [], "short": []})["short" if "_S" in p.stem else "long"].append(a)
+    return out
+
+
+def _trim(a: np.ndarray) -> np.ndarray:
+    idx = np.nonzero(np.abs(a) > 0.01)[0]
+    return a[max(0, idx[0] - 160):idx[-1] + 160] if len(idx) else a
+
+
+def _band(a: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    spec = np.fft.rfft(a)
+    f = np.fft.rfftfreq(len(a), 1 / RATE)
+    spec[(f < lo) | (f > hi)] = 0
+    return np.fft.irfft(spec, len(a)).astype(np.float32)
+
+
+def _phone(a: np.ndarray) -> np.ndarray:
+    a = _band(a, 300, 3400)
+    mu = 255.0                                          # a little codec grit
+    peak = float(np.abs(a).max()) or 1.0
+    x = a / peak
+    y = np.sign(x) * np.log1p(mu * np.abs(x)) / np.log1p(mu)
+    y = np.round(y * 64) / 64
+    return (np.sign(y) * ((1 + mu) ** np.abs(y) - 1) / mu * peak).astype(np.float32)
+
+
+def _pink(n: int, rng) -> np.ndarray:
+    spec = np.fft.rfft(rng.normal(0, 1, n))
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    spec /= np.sqrt(np.maximum(f, 20.0))
+    x = np.fft.irfft(spec, n)
+    return (x / (np.std(x) or 1.0)).astype(np.float32)
+
+
+def make_case(rng, pool: dict, split_voices: list[str], idx: int) -> tuple[np.ndarray, dict]:
+    n_spk = int(rng.choice([1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 6]))
+    similar = n_spk >= 2 and rng.random() < 0.45
+    voices_ = []
+    if similar:
+        pairs = [b for b in PAIRED if f"{b} {UK}" in split_voices]
+        b = pairs[int(rng.integers(len(pairs)))]
+        voices_ = [f"{b} {UK}", f"{b} {US}"]
+    rest = [v for v in split_voices if v not in voices_]
+    rng.shuffle(rest)
+    voices_ += rest[:n_spk - len(voices_)]
+    labels = [chr(65 + i) for i in range(n_spk)]
+    tags = [f"n{n_spk}" if n_spk <= 2 else ("n3-4" if n_spk <= 4 else "n5-6")]
+    if similar:
+        tags.append("similar")
+    phone = {lab: rng.random() < 0.35 for lab in labels}
+    gain = {lab: 10 ** (rng.uniform(-14, 4) / 20) for lab in labels}
+    if any(phone.values()):
+        tags.append("phone")
+    if max(gain.values()) / min(gain.values()) > 10 ** (10 / 20):
+        tags.append("loudness")
+    weights = rng.dirichlet(np.ones(n_spk) * 1.2)
+    overlap_p = 0.2 if rng.random() < 0.5 else 0.0
+    if overlap_p:
+        tags.append("overlap")
+    target = rng.uniform(150, 260)
+    turns, clips, lines = [], [], []
+    t, prev, prev2 = 0.5, None, None
+    used = {v: 0 for v in voices_}
+    while t < target:
+        if n_spk == 1:
+            k = 0
+        elif prev2 is not None and rng.random() < 0.55:
+            k = prev2
+        else:
+            choices = [i for i in range(n_spk) if i != prev]
+            p = weights[choices] / weights[choices].sum()
+            k = int(rng.choice(choices, p=p))
+        v = voices_[k]
+        short = rng.random() < 0.28
+        if short:
+            parts = [pool[v]["short"][int(rng.integers(len(SHORT)))]]
+        else:
+            m = int(rng.choice([1, 1, 2, 3]))
+            parts = []
+            for _ in range(m):
+                parts.append(pool[v]["long"][used[v] % len(SENTENCES)])
+                used[v] += 1 + int(rng.integers(3))
+        gap = rng.normal(0.35, 0.3)
+        if overlap_p and rng.random() < overlap_p and turns:
+            gap = -rng.uniform(0.3, 1.5)
+        gap = max(gap, 0.05) if gap >= 0 or not overlap_p else gap
+        start = max(0.2, t + gap)
+        cur = start
+        sent_spans = []
+        for j, a in enumerate(parts):
+            if j:
+                cur += rng.uniform(0.15, 0.45)
+            clips.append((labels[k], cur, a))
+            sent_spans.append((cur, cur + len(a) / RATE))
+            cur += len(a) / RATE
+        turns.append({"speaker": labels[k], "start": round(start, 3), "end": round(cur, 3)})
+        # the transcriber's lines: sentences, sometimes joined
+        group = [sent_spans[0]]
+        for s in sent_spans[1:]:
+            if s[1] - group[0][0] < 9 and rng.random() < 0.6:
+                group.append(s)
+            else:
+                lines.append([group[0][0], group[-1][1]])
+                group = [s]
+        lines.append([group[0][0], group[-1][1]])
+        if short and len(lines) >= 2 and rng.random() < 0.3 and start - lines[-2][1] < 0.6:
+            lines[-2][1] = lines[-1][1]                 # a short reply run into the line before
+            lines.pop()
+        prev2, prev = prev, k
+        t = max(t, cur)
+    total = int((t + 1.0) * RATE)
+    mix = np.zeros(total, dtype=np.float32)
+    for lab, at, a in clips:
+        x = _phone(a) if phone[lab] else a
+        x = x * gain[lab]
+        i = int(at * RATE)
+        mix[i:i + len(x)] += x[:total - i]
+    speech_rms = float(np.sqrt(np.mean(mix[mix != 0] ** 2))) if np.any(mix) else 0.1
+    if rng.random() < 0.6:
+        snr = rng.uniform(8, 25)
+        tags.append("noisy" if snr < 15 else "noise")
+        mix += _pink(total, rng) * speech_rms / (10 ** (snr / 20))
+    else:
+        mix += _pink(total, rng) * speech_rms / (10 ** (45 / 20))
+    peak = float(np.abs(mix).max())
+    if peak > 0.99:
+        mix *= 0.99 / peak
+    jit = lambda: float(rng.uniform(-0.15, 0.15))  # noqa: E731
+    lines = [{"start": round(max(0.0, a + jit()), 3), "end": round(b + jit(), 3)} for a, b in lines]
+    lines = [ln for ln in lines if ln["end"] - ln["start"] > 0.2]
+    ref = {"turns": turns, "lines": lines, "chunk_s": float(rng.choice([15, 20, 25, 28])), "tags": tags,
+           "names": {lab: v for lab, v in zip(labels, voices_)}}
+    return mix, ref
+
+
+def cmd_make(args) -> None:
+    import soundfile as sf
+    out = Path(args.dir)
+    out.mkdir(parents=True, exist_ok=True)
+    split_voices = voice_names(args.split)
+    pool = render(Path(args.cache), split_voices)
+    rng = np.random.default_rng(args.seed)
+    for i in range(args.cases):
+        audio, ref = make_case(rng, pool, split_voices, i)
+        case = out / f"{args.split}_{i:03d}"
+        case.mkdir(exist_ok=True)
+        sf.write(str(case / "audio.wav"), audio, RATE, subtype="PCM_16")
+        (case / "ref.json").write_text(json.dumps(ref))
+    print(f"{args.cases} cases in {out}")
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    m = sub.add_parser("make")
+    m.add_argument("dir")
+    m.add_argument("--seed", type=int, default=7)
+    m.add_argument("--cases", type=int, default=40)
+    m.add_argument("--split", choices=["dev", "test"], default="dev")
+    m.add_argument("--cache", default=str(Path(tempfile.gettempdir()) / "waffler_say_cache"))
+    for name in ("run", "memory", "real"):
+        r = sub.add_parser(name)
+        r.add_argument("dir")
+        r.add_argument("--embedder", default="spectral", help="spectral, or onnx:/path/to/model.onnx")
+        r.add_argument("--json", action="store_true")
+        r.add_argument("--verbose", action="store_true")
+        r.add_argument("--source", default="mic")
+    a = p.parse_args(argv)
+    {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

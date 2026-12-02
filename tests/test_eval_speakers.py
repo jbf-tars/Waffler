@@ -1,0 +1,42 @@
+"""The "who said what" scorer (scripts/eval_speakers.py): error rate, two
+people merged, one person split, speaker count, unsure lines."""
+import importlib.util
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("_eval_speakers", ROOT / "scripts" / "eval_speakers.py")
+E = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(E)
+
+TURNS = [{"speaker": "A", "start": 0, "end": 10}, {"speaker": "B", "start": 10, "end": 20},
+         {"speaker": "A", "start": 20, "end": 30}]
+
+
+def lines(*who):
+    return [{"start": t["start"], "end": t["end"], "speaker": w} for t, w in zip(TURNS, who)]
+
+
+def test_a_perfect_answer_scores_nothing_wrong_whatever_the_names():
+    s = E.summarise([E.score(TURNS, lines("x", "y", "x"))])
+    assert s["DER"] == 0 and s["merged"] == 0 and s["split"] == 0 and s["count_right"] == 100
+
+
+def test_two_people_as_one_are_merged():
+    s = E.summarise([E.score(TURNS, lines("x", "x", "x"))])
+    assert s["merged"] == 100 and s["count_right"] == 0 and 30 < s["DER"] < 36
+
+
+def test_one_person_as_two_is_split():
+    s = E.summarise([E.score(TURNS, lines("x", "y", "z"))])
+    assert s["split"] == 50 and s["merged"] == 0 and s["count_off"] == 1
+
+
+def test_a_line_left_without_a_speaker_is_unassigned_not_confused():
+    s = E.summarise([E.score(TURNS, lines("x", "", "x"))])
+    assert s["confusion"] == 0 and s["unassigned"] > 30
+
+
+def test_lines_are_cut_at_chunk_edges_as_the_recorder_does():
+    got = E.chunked_lines([{"start": 18.0, "end": 23.0}], 40.0, 20.0)
+    assert [(a, b, [(x["start_s"], x["end_s"]) for x in ls]) for a, b, ls in got] == \
+        [(0.0, 20.0, [(18.0, 20.0)]), (20.0, 40.0, [(20.0, 23.0)])]
