@@ -4,11 +4,14 @@ Pure and clock-driven. Something else (src/mic_users.py) says which programs
 hold the microphone right now; ``CallWatch.tick`` is given that list about once
 a second, with whether a meeting is recording, and answers what to offer:
 
-  OFFER_RECORD  a call app or a browser has held the microphone for
-                ``DETECT_AFTER_S`` (2 s). Once per call, never while a meeting
-                records (nor for the call that was just recorded), at most one
-                offer every ``COOLDOWN_S`` (2 minutes), and not at all with the
-                setting off.
+  OFFER_RECORD  a call app has held the microphone for ``DETECT_AFTER_S``
+                (2 s), or a browser for ``BROWSER_DETECT_AFTER_S`` (10 s
+                without a break: any tab can use the microphone for a
+                moment). Once per call, never while a meeting records (nor
+                for the call that was just recorded), at most one offer every
+                ``COOLDOWN_S`` (2 minutes), and not at all with the setting
+                off. "Not now" on a browser's offer (``dismissed``) keeps that
+                browser quiet for ``BROWSER_SNOOZE_S`` (30 minutes).
   OFFER_FINISH  a meeting records and:
                   CALL_ENDED  every call app seen during it has let go of the
                               microphone for ``RELEASE_AFTER_S``;
@@ -37,6 +40,8 @@ except ImportError:  # imported as src.call_watch
     from src.app_categories import is_browser
 
 DETECT_AFTER_S = 2.0
+BROWSER_DETECT_AFTER_S = 10.0
+BROWSER_SNOOZE_S = 30 * 60.0
 COOLDOWN_S = 120.0
 RELEASE_AFTER_S = 3.0
 QUIET_AFTER_S = 15 * 60.0
@@ -180,6 +185,8 @@ class CallWatch:
         self._first_seen: dict = {}       # call key -> when it took the microphone
         self._offered: set = set()        # call keys already offered (or recorded) in this hold
         self._last_offer: Optional[float] = None
+        self._offered_key: Optional[tuple] = None  # (key, is a browser) of the last record offer
+        self._snoozed: dict = {}          # browser key -> no offer before this time
         self._last_tick: Optional[float] = None
         self._rec: Optional[_Recording] = None
 
@@ -218,11 +225,26 @@ class CallWatch:
         if self._last_offer is not None and now - self._last_offer < self.cooldown_s:
             return []
         for key, label in calls.items():
-            if key not in self._offered and now - self._first_seen[key] >= self.detect_after_s:
-                self._offered.add(key)
-                self._last_offer = now
-                return [Event(OFFER_RECORD, app=label)]
+            browser = not label
+            wait = max(self.detect_after_s, BROWSER_DETECT_AFTER_S) if browser else self.detect_after_s
+            if key in self._offered or now - self._first_seen[key] < wait:
+                continue
+            if browser and now < self._snoozed.get(key, 0.0):
+                continue
+            self._offered.add(key)
+            self._last_offer = now
+            self._offered_key = (key, browser)
+            return [Event(OFFER_RECORD, app=label)]
         return []
+
+    def dismissed(self) -> None:
+        """The person said "Not now" to the last offer to record. A browser's
+        is not offered again for BROWSER_SNOOZE_S; a call app's is as before."""
+        if self._offered_key is not None:
+            key, browser = self._offered_key
+            if browser:
+                self._snoozed[key] = self._clock() + BROWSER_SNOOZE_S
+        self._offered_key = None
 
     def _while_recording(self, calls, now, note_id, heard, slept) -> list:
         rec = self._rec

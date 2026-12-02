@@ -123,6 +123,37 @@ def test_not_now_only_hides(env):
     assert env.hidden and env.ctl.started == 0
 
 
+CHROME = MicUser(300, "com.google.Chrome.helper", "Google Chrome Helper")
+
+
+def test_not_now_on_a_browser_offer_keeps_that_browser_quiet_for_half_an_hour(env):
+    env.mic.append(CHROME)
+    env.ticks(12)
+    assert [s[1] for s in env.shown] == ["Record this call?"]
+    env.assist.on_action(ma.NOT_NOW_ACTION)
+    env.mic.clear()
+    env.ticks(1)
+    env.mic.append(CHROME)
+    env.ticks(20 * 60)
+    assert len(env.shown) == 1
+
+
+def test_not_now_on_a_finish_offer_does_not_quieten_a_browser(env):
+    env.mic.append(CHROME)
+    env.ticks(12)                                 # the browser offer
+    env.ctl.start()
+    env.ticks(2)
+    env.mic.clear()
+    env.ticks(5)
+    assert env.shown[-1][0] == ma.FINISH_KIND
+    env.assist.on_action(ma.NOT_NOW_ACTION)       # for the finish offer
+    env.ctl.stop()
+    env.ticks(130)
+    env.mic.append(CHROME)
+    env.ticks(12)
+    assert env.shown[-1][1] == "Record this call?"
+
+
 def test_switched_off_offers_nothing_and_does_not_look(env):
     env.settings[ma.DETECT_SETTING] = False
     looked = []

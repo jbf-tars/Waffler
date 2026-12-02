@@ -148,6 +148,7 @@ class MeetingAssist:
                                                                     name="MeetingAssist").start())
         self.watch = _cw.CallWatch(clock=clock, own_pids=own_pids if own_pids is not None else _mic.own_pids())
         self._note_id: Optional[str] = None
+        self._shown_kind: Optional[str] = None   # the last pill shown: what "Not now" answers
         self._next_calendar = 0.0
         self._reminded: set = set()
         self._asked_access = False
@@ -177,6 +178,7 @@ class MeetingAssist:
             self._reminded.add(event.key)
             heading, body, buttons = reminder(event, self._brief_line(event))
             self._show(REMINDER_KIND, heading, body, buttons, REMINDER_SECONDS)
+            self._shown_kind = REMINDER_KIND
             self._log("[calendar] reminder shown")
             break
 
@@ -240,10 +242,12 @@ class MeetingAssist:
             if event.kind == _cw.OFFER_RECORD:
                 heading, body, buttons = record_offer(event.app)
                 self._show(OFFER_KIND, heading, body, buttons, OFFER_SECONDS)
+                self._shown_kind = OFFER_KIND
                 self._log("[meetings] a call started: offered to record it")
             elif event.kind == _cw.OFFER_FINISH and detect:
                 heading, body, buttons = finish_offer(event.reason, event.note_id)
                 self._show(FINISH_KIND, heading, body, buttons, FINISH_SECONDS)
+                self._shown_kind = FINISH_KIND
                 self._log(f"[meetings] offered to finish ({event.reason})")
         if calendar_on(settings):
             self._calendar_tick(self._clock(), recording)
@@ -256,6 +260,9 @@ class MeetingAssist:
 
     def on_action(self, action: str) -> None:
         self._hide()
+        if action == NOT_NOW_ACTION and self._shown_kind == OFFER_KIND:
+            self.watch.dismissed()                 # a browser's offer: not again for a while
+        self._shown_kind = None
         if action == RECORD_ACTION:
             self._run_later(self._record)
         elif action.startswith(FINISH_PREFIX):

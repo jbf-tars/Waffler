@@ -118,7 +118,61 @@ def test_cooldown_between_offers():
 def test_browser_call_has_no_app_name():
     clock = Clock()
     w = watch(clock)
-    assert run(w, clock, [CHROME], 3, recording=False) == [cw.Event(cw.OFFER_RECORD, app="")]
+    assert run(w, clock, [CHROME], 11, recording=False) == [cw.Event(cw.OFFER_RECORD, app="")]
+
+
+def test_a_browser_waits_about_ten_seconds_before_offering():
+    """Any tab using the microphone (a voice search, a site checking it)
+    used to bring the offer after 2 s."""
+    clock = Clock()
+    w = watch(clock)
+    assert run(w, clock, [CHROME], 9, recording=False) == []
+    assert run(w, clock, [CHROME], 2, recording=False) == [cw.Event(cw.OFFER_RECORD, app="")]
+
+
+def test_a_browser_must_hold_the_microphone_all_that_time():
+    clock = Clock()
+    w = watch(clock)
+    for _ in range(4):
+        assert run(w, clock, [CHROME], 6, recording=False) == []
+        run(w, clock, [], 1, recording=False)
+
+
+def test_a_call_app_still_offers_after_two_seconds_beside_a_browser():
+    clock = Clock()
+    w = watch(clock)
+    assert run(w, clock, [CHROME, ZOOM], 3, recording=False) == [cw.Event(cw.OFFER_RECORD, app="Zoom")]
+
+
+def test_not_now_on_a_browser_keeps_it_quiet_for_half_an_hour():
+    clock = Clock()
+    w = watch(clock)
+    assert len(run(w, clock, [CHROME], 11, recording=False)) == 1
+    w.dismissed()
+    run(w, clock, [], 1, recording=False)
+    assert run(w, clock, [CHROME], 29 * 60, recording=False) == []
+    run(w, clock, [], 1, recording=False)
+    assert run(w, clock, [CHROME], 2 * 60, recording=False) == [cw.Event(cw.OFFER_RECORD, app="")]
+
+
+def test_not_now_on_a_browser_leaves_call_apps_alone():
+    clock = Clock()
+    w = watch(clock)
+    run(w, clock, [CHROME], 11, recording=False)
+    w.dismissed()
+    run(w, clock, [], 1, recording=False)
+    clock.t += cw.COOLDOWN_S
+    assert run(w, clock, [ZOOM], 3, recording=False) == [cw.Event(cw.OFFER_RECORD, app="Zoom")]
+
+
+def test_not_now_on_a_call_app_changes_nothing():
+    clock = Clock()
+    w = watch(clock)
+    run(w, clock, [ZOOM], 3, recording=False)
+    w.dismissed()
+    run(w, clock, [], 1, recording=False)
+    clock.t += cw.COOLDOWN_S
+    assert run(w, clock, [ZOOM], 3, recording=False) == [cw.Event(cw.OFFER_RECORD, app="Zoom")]
 
 
 # ── offering to finish ──────────────────────────────────────────────────────
