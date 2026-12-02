@@ -1,0 +1,221 @@
+"""Meetings use the same Vocabulary as dictation: the speech prompt, the
+"sounds like" corrections, and the words the notes writer is told of. An empty
+Vocabulary changes nothing. Read through transcribe_whisper.load_vocab, so a
+test can replace the list."""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT))
+
+import local_stt  # noqa: E402
+import transcribe_whisper as tw  # noqa: E402
+from meetings import llm, transcribe as mt, vocab as mv  # noqa: E402
+
+RATE = 16000
+
+
+def _speech(seconds=6.0):
+    t = np.arange(int(seconds * RATE)) / RATE
+    gate = (np.sin(2 * np.pi * 0.8 * t) > -0.3).astype(np.float32)
+    return (0.2 * np.sin(2 * np.pi * 220 * t) * gate).astype(np.float32)
+
+
+@pytest.fixture
+def words(monkeypatch):
+    """The Vocabulary, through the loader dictation uses."""
+    state = {"list": ["Copilot Studio", "agent", "Waffler"], "sounds": {}}
+    monkeypatch.setattr(tw, "load_vocab", lambda: list(state["list"]))
+    monkeypatch.setattr(tw, "load_sounds_like", lambda w=None: dict(state["sounds"]))
+    return state
+
+
+@pytest.fixture
+def local(monkeypatch, _isolated_data_dir):
+    monkeypatch.setenv("NATTER_NO_KEYRING", "1")
+    seen = []
+    reply = {"text": " We use co-filer studio."}
+
+    def segments(audio, language=None, prompt=None, background=False):
+        seen.append(prompt)
+        return [{"start": 0.2, "end": 2.0, "text": reply["text"], "avg_logprob": -0.1}]
+    monkeypatch.setattr(local_stt, "transcribe_segments", segments)
+    (_isolated_data_dir / "settings.json").write_text(json.dumps({"transcription_mode": "local"}),
+                                                      encoding="utf-8")
+    return {"seen": seen, "reply": reply}
+
+
+# ── transcription ────────────────────────────────────────────────────────────
+
+def test_local_model_gets_the_dictation_prompt(local, words):
+    mt.transcribe(_speech(), {"language": "en"})
+    assert local["seen"] == [tw.vocab_prompt_hint(words["list"])] == ["Copilot Studio, agent, Waffler"]
+
+
+def test_local_prompt_is_ranked_and_cut_like_dictation(local, words, monkeypatch):
+    words["list"] = [f"Name{i:03d}" for i in range(200)]
+    monkeypatch.setattr(tw, "_vocab_usage_source", lambda: {"Name150": 9})
+    mt.transcribe(_speech(), {"language": "en"})
+    prompt = local["seen"][0]
+    assert prompt == tw.vocab_prompt_hint(words["list"])
+    assert prompt.startswith("Name150") and len(prompt) <= 700
+
+
+def test_empty_vocabulary_sends_no_prompt_and_changes_nothing(local, words):
+    words["list"] = []
+    segs = mt.transcribe(_speech(), {"language": "en"})
+    assert local["seen"] == [None]  # the call is exactly as before
+    assert segs[0]["text"] == "We use co-filer studio."
+
+
+def test_empty_vocabulary_calls_providers_exactly_as_before(monkeypatch, words, _isolated_data_dir):
+    words["list"] = []
+    monkeypatch.setenv("NATTER_NO_KEYRING", "1")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_not_a_real_key")
+    calls = []
+
+    def cloud(audio, api_key, base_url, model, language):      # no prompt argument at all
+        calls.append(model)
+        return [{"start": 0.0, "end": 1.0, "text": "Plain."}]
+    monkeypatch.setattr(mt, "_call_openai_compatible", cloud)
+    assert mt.transcribe(_speech(), {"language": "en"})[0]["text"] == "Plain."
+    assert calls == ["whisper-large-v3"]
+
+
+def _cloud_prompts(monkeypatch, provider_key):
+    monkeypatch.setenv("NATTER_NO_KEYRING", "1")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv(provider_key, "test_not_a_real_key")
+    got = []
+
+    def cloud(audio, api_key, base_url, model, language, prompt=""):
+        got.append((model, prompt))
+        return [{"start": 0.0, "end": 1.0, "text": "Hello there."}]
+    monkeypatch.setattr(mt, "_call_openai_compatible", cloud)
+    return got
+
+
+def test_openai_gets_the_prompt(monkeypatch, words, _isolated_data_dir):
+    got = _cloud_prompts(monkeypatch, "OPENAI_API_KEY")
+    mt.transcribe(_speech(), {"language": "en"})
+    assert got == [("whisper-1", "Copilot Studio, agent, Waffler")]
+
+
+def test_groq_gets_none_as_in_dictation_unless_the_switch_is_set(monkeypatch, words, _isolated_data_dir):
+    got = _cloud_prompts(monkeypatch, "GROQ_API_KEY")
+    mt.transcribe(_speech(), {"language": "en"})
+    assert got == [("whisper-large-v3", "")]
+    monkeypatch.setenv("WAFFLER_WHISPER_PROMPT", "1")
+    got.clear()
+    mt.transcribe(_speech(), {"language": "en"})
+    assert got == [("whisper-large-v3", "Copilot Studio, agent, Waffler")]
+
+
+def test_the_cloud_call_sends_the_prompt_to_the_provider(monkeypatch):
+    sent = {}
+
+    class Fake:
+        def __init__(self, **k):
+            self.audio = type("A", (), {"transcriptions": type("T", (), {"create": staticmethod(
+                lambda **kw: sent.update(kw) or {"segments": []})})()})()
+    import openai
+    monkeypatch.setattr(openai, "OpenAI", Fake)
+    mt._call_openai_compatible(_speech(1), "k", None, "whisper-1", "en", "A, B")
+    assert sent["prompt"] == "A, B"
+    sent.clear()
+    mt._call_openai_compatible(_speech(1), "k", None, "whisper-1", "en")
+    assert "prompt" not in sent
+
+
+def test_plus_gets_the_words_and_none_when_empty(monkeypatch, words):
+    asked = []
+
+    class Acct:
+        FAILED = "x"
+
+        @staticmethod
+        def transcribe(flac, **kw):
+            asked.append(kw)
+            return {"ok": True, "segments": [{"start_s": 0.0, "end_s": 1.0, "text": "Hi there."}]}
+    monkeypatch.setattr(mt, "_account", lambda: Acct)
+    monkeypatch.setattr(mt, "uses_plus", lambda: True)
+    monkeypatch.setattr(mt, "fallback_way", lambda s=None: "")
+    mt.transcribe(_speech(), {"language": "en"})
+    words["list"] = []
+    mt.transcribe(_speech(), {"language": "en"})
+    assert asked[0]["words"] == ["Copilot Studio", "agent", "Waffler"]
+    assert "words" not in asked[1]
+
+
+# ── corrections ──────────────────────────────────────────────────────────────
+
+def test_sounds_like_corrections_apply_to_new_lines(local, words):
+    words["sounds"] = {"Copilot Studio": ["co-filer studio"], "agent": ["Asian"]}
+    local["reply"]["text"] = " We built an Asian in co-filer studio."
+    segs = mt.transcribe(_speech(), {"language": "en"})
+    assert segs[0]["text"] == tw.apply_vocab_corrections(
+        "We built an Asian in co-filer studio.", words["list"], words["sounds"])[0]
+    assert "Copilot Studio" in segs[0]["text"]
+
+
+def test_everyday_words_are_left_exactly_as_dictation_leaves_them(local, words):
+    words["list"] = ["Nour", "Morta"]
+    text = "I really appreciate your time and your help."
+    local["reply"]["text"] = " " + text
+    segs = mt.transcribe(_speech(), {"language": "en"})
+    assert segs[0]["text"] == tw.apply_vocab_corrections(text, words["list"], {})[0] == text
+
+
+def test_empty_vocabulary_leaves_lines_untouched(local, words):
+    words["list"] = []
+    words["sounds"] = {"Copilot Studio": ["co-filer studio"]}
+    assert mt.transcribe(_speech(), {"language": "en"})[0]["text"] == "We use co-filer studio."
+
+
+def test_a_line_the_person_corrected_always_wins():
+    segs = [{"text": "co-filer studio", "edited_at": "2026-12-01T10:00:00Z"},
+            {"text": "co-filer studio", "edited_at": ""}]
+    import transcribe_whisper
+    orig = transcribe_whisper.load_sounds_like
+    transcribe_whisper.load_sounds_like = lambda w=None: {"Copilot Studio": ["co-filer studio"]}
+    try:
+        out = mv.correct(segs, ["Copilot Studio"])
+    finally:
+        transcribe_whisper.load_sounds_like = orig
+    assert out[0]["text"] == "co-filer studio" and out[1]["text"] == "Copilot Studio"
+
+
+# ── the writers ──────────────────────────────────────────────────────────────
+
+def test_writer_note_is_short_ranked_and_never_invents(words, monkeypatch):
+    note = mv.writer_note()
+    assert "Copilot Studio, agent, Waffler" in note
+    assert "sounds like" in note and "never add" in note
+    words["list"] = [f"Name{i:03d}" for i in range(300)]
+    note = mv.writer_note()
+    assert note.count("Name0") <= mv.NOTES_MAX_ENTRIES and len(note) < 1000
+
+
+def test_empty_vocabulary_writer_prompts_are_byte_identical(words):
+    words["list"] = []
+    assert mv.writer_note() == ""
+    seen = []
+    llm_backend = lambda system, messages, **k: seen.append(system) or "Title\n\nNotes"  # noqa: E731
+    llm.write_notes("Me: hi", "", "tpl", {}, backend=llm_backend)
+    llm.ask("q?", "ctx", [], {}, backend=llm_backend)
+    assert seen[0] == llm.notes_system("custom") and seen[1] == llm.ASK_SYSTEM
+
+
+def test_notes_and_ask_are_told_the_vocabulary(words):
+    seen = []
+    backend = lambda system, messages, **k: seen.append(system) or "Title\n\nNotes"  # noqa: E731
+    llm.write_notes("Me: hi", "", "tpl", {}, backend=backend)
+    llm.ask("q?", "ctx", [], {}, backend=backend)
+    assert seen[0] == llm.notes_system("custom") + mv.writer_note() and "Copilot Studio" in seen[0]
+    assert seen[1] == llm.ASK_SYSTEM + mv.writer_note()
