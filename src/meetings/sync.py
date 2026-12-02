@@ -124,6 +124,17 @@ def _note_ok(n, latest: datetime) -> bool:
     return True
 
 
+def _rev_checked(n: dict, latest: datetime) -> dict:
+    """A note's transcript_rev (when its transcript was last made again) as
+    it may be used: one that cannot be read, or is more than a day ahead (a
+    clock far ahead would keep every other device's lines out of the note),
+    is not taken. The note itself still is."""
+    rev = n.get("transcript_rev")
+    if rev is None or rev == "" or _when_ok(rev, latest, needed=False):
+        return n
+    return {**n, "transcript_rev": ""}
+
+
 def _named_ok(row, latest: datetime, *long_text) -> bool:
     """A folder or a template."""
     return isinstance(row, dict) and _id_ok(row.get("id")) and _when_ok(row.get("updated_at"), latest) \
@@ -142,7 +153,7 @@ def valid_rows(remote, size: int = 0, now: datetime | None = None) -> tuple[dict
     if size > MAX_PAGE_BYTES or sum(len(v) for v in rows.values()) > MAX_PAGE_ROWS:
         raise SyncError("The other side sent more than fits in one answer.", code=PAGE_TOO_LARGE)
     latest = (now or datetime.now(timezone.utc)) + MAX_AHEAD
-    clean = {"notes": [n for n in rows["notes"] if _note_ok(n, latest)],
+    clean = {"notes": [_rev_checked(n, latest) for n in rows["notes"] if _note_ok(n, latest)],
              "folders": [f for f in rows["folders"] if _named_ok(f, latest)],
              "templates": [t for t in rows["templates"] if _named_ok(t, latest, "prompt")]}
     return clean, sum(len(rows[k]) - len(clean[k]) for k in KINDS)

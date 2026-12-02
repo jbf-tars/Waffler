@@ -208,6 +208,20 @@ def _since(segments, rev: str) -> list:
     return out
 
 
+# A transcript_rev more than this far ahead of now is not used: a device
+# whose clock is far ahead would otherwise keep every other device's lines
+# out of the note (_since) until that day came. The same day sync allows.
+REV_AHEAD_S = 86_400
+
+
+def sane_rev(rev) -> str:
+    """A transcript_rev as it may be used, or "" for none."""
+    when = _instant(rev)
+    if when is None or (when - datetime.now(timezone.utc)).total_seconds() > REV_AHEAD_S:
+        return ""
+    return rev
+
+
 def new_id() -> str:
     return uuid.uuid4().hex
 
@@ -925,9 +939,12 @@ class Store:
                                                 s["started_at"], s.get("ended_at")))
                 # The transcript was made again over there, after any remake
                 # here: its lines replace these instead of joining them.
-                rev = n.get("transcript_rev") if isinstance(n.get("transcript_rev"), str) else ""
-                if rev and (mine is None or (rev > (mine["transcript_rev"] or "")
-                                             and mine["status"] != "recording")):
+                rev = sane_rev(n.get("transcript_rev"))
+                mine_rev = sane_rev(mine["transcript_rev"]) if mine is not None else ""
+                if mine is not None and mine["transcript_rev"] and not mine_rev:
+                    # One taken before it was checked: it hides no lines from now on.
+                    self.db.execute("UPDATE notes SET transcript_rev='' WHERE id=?", (n["id"],))
+                if rev and (mine is None or (rev > mine_rev and mine["status"] != "recording")):
                     if mine is not None:
                         self._drop_lines(n["id"])
                     self.db.execute("UPDATE notes SET transcript_rev=? WHERE id=?", (rev, n["id"]))
@@ -937,7 +954,7 @@ class Store:
                 # old transcript's (the account keeps every line it was sent):
                 # a computer that never held them must not take them now.
                 held = self.db.execute("SELECT transcript_rev FROM notes WHERE id=?", (n["id"],)).fetchone()
-                segs = _since(n.get("segments", []), held["transcript_rev"] if held else "")
+                segs = _since(n.get("segments", []), sane_rev(held["transcript_rev"]) if held else "")
                 self.add_segments(n["id"], segs, touch=False, new_text=taken)
                 speakers.take_rows(self, n["id"], n.get("speakers"))
                 self._reindex(n["id"])
