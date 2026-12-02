@@ -145,11 +145,11 @@ class TestTrayIconRendering:
             assert r > 150, f"Expected golden cell bg at ({sample_x},{sample_y}), got RGBA=({r},{g},{b},{a})"
 
     def test_visual_output(self, tmp_path):
-        """Save the rendered icon for visual inspection."""
+        """Save the rendered icon for visual inspection (in the test's tmp_path)."""
         img = render_tray_icon(64)
-        img.save("tests/tray_icon_actual_64.png")
+        img.save(tmp_path / "tray_icon_actual_64.png")
         img_big = render_tray_icon(256)
-        img_big.save("tests/tray_icon_actual_256.png")
+        img_big.save(tmp_path / "tray_icon_actual_256.png")
 
 
 class TestTrayIconAtSystemSize:
@@ -174,7 +174,7 @@ class TestTrayIconAtSystemSize:
             f"Only {len(brightnesses)} brightness levels at 16x16 — icon looks flat/uniform"
         )
 
-    def test_render_at_256_downscales_better(self):
+    def test_render_at_256_downscales_better(self, tmp_path):
         """Rendering at 256px then downscaling to 16px preserves more detail than 64px."""
         img_64 = render_tray_icon(64).resize((16, 16), Image.LANCZOS)
         img_256 = render_tray_icon(256).resize((16, 16), Image.LANCZOS)
@@ -199,10 +199,10 @@ class TestTrayIconAtSystemSize:
         )
 
         # Save both for visual comparison
-        img_64.resize((128, 128), Image.NEAREST).save("tests/tray_from_64_upscaled.png")
-        img_256.resize((128, 128), Image.NEAREST).save("tests/tray_from_256_upscaled.png")
+        img_64.resize((128, 128), Image.NEAREST).save(tmp_path / "tray_from_64_upscaled.png")
+        img_256.resize((128, 128), Image.NEAREST).save(tmp_path / "tray_from_256_upscaled.png")
 
-    def test_ico_file_default_opens_smallest_size(self):
+    def test_ico_file_default_opens_smallest_size(self, tmp_path):
         """PIL Image.open on .ico defaults to smallest size — this is the bug."""
         import os
         ico_path = os.path.join(os.path.dirname(__file__), '..', 'icon.ico')
@@ -231,16 +231,16 @@ class TestTrayIconAtSystemSize:
 
             # Save comparison
             img_default = img.copy().convert('RGBA').resize((128, 128), Image.NEAREST)
-            img_default.save("tests/ico_default_size_upscaled.png")
+            img_default.save(tmp_path / "ico_default_size_upscaled.png")
             img_large_preview = img_large.resize((128, 128), Image.LANCZOS)
-            img_large_preview.save("tests/ico_largest_size_preview.png")
+            img_large_preview.save(tmp_path / "ico_largest_size_preview.png")
 
             # PIL opens ICO at 256x256 by default — that's fine
             assert default_size[0] >= 64, (
                 f"ICO default size {default_size} should be at least 64px"
             )
 
-    def test_ico_loaded_for_pystray_has_detail(self):
+    def test_ico_loaded_for_pystray_has_detail(self, tmp_path):
         """Loading icon.ico at native 256x256 produces a better tray icon than rendering at 64."""
         import os
         ico_path = os.path.join(os.path.dirname(__file__), '..', 'icon.ico')
@@ -275,8 +275,8 @@ class TestTrayIconAtSystemSize:
         print(f"\nColor variety at {tray_size}px — rendered@64: {va}, ico@256: {vb}")
 
         # Save for visual comparison
-        a_small.resize((192, 192), Image.NEAREST).save("tests/tray_method_a_rendered.png")
-        b_small.resize((192, 192), Image.NEAREST).save("tests/tray_method_b_ico.png")
+        a_small.resize((192, 192), Image.NEAREST).save(tmp_path / "tray_method_a_rendered.png")
+        b_small.resize((192, 192), Image.NEAREST).save(tmp_path / "tray_method_b_ico.png")
 
         # Method B should be at least as detailed
         assert vb >= va, f"ICO source ({vb}) should have >= detail than 64px render ({va})"
