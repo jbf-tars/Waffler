@@ -35,9 +35,9 @@ class OpensButSilent(FastSource):
         return speech(self.per_pull)
 
 
-def _service(sources, monkeypatch):
+def _service(sources, monkeypatch, stall_s=1.0):
     isolate(monkeypatch)
-    monkeypatch.setattr(rec, "STALL_S", 1.0)
+    monkeypatch.setattr(rec, "STALL_S", stall_s)
     monkeypatch.setattr(rec, "RESTART_AFTER_S", (0.2, 0.5, 1.0))
     monkeypatch.setattr(rec, "LOST_NOTICE_S", 3.0)
     store = Store()
@@ -50,11 +50,13 @@ def _service(sources, monkeypatch):
 def test_a_microphone_that_opens_but_stays_silent_is_shown_as_lost(monkeypatch):
     mic = OpensButSilent("mic", stop_after=4)
     system = FastSource("system", per_pull=1.0)
-    svc, hold = _service([mic, system], monkeypatch)
+    svc, hold = _service([mic, system], monkeypatch, stall_s=2.0)
     try:
         svc.start_recording()
-        assert wait_for(lambda: mic.starts >= 2, timeout=6), "it is opened again"
-        assert wait_for(lambda: "mic" in svc.state()["sources_down"], timeout=10), \
+        assert wait_for(lambda: mic.starts >= 2, timeout=8), "it is opened again"
+        # Told once it has been gone LOST_NOTICE_S (3 s here), counting the
+        # time it was open but silent, not only the moments between tries.
+        assert wait_for(lambda: "mic" in svc.state()["sources_down"], timeout=3.3), \
             f"never shown as lost: {svc.state()['warnings']}"
         assert any(w.startswith("Microphone lost") for w in svc.state()["warnings"])
         mic.heal.set()

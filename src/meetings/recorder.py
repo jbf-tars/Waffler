@@ -817,7 +817,8 @@ class Recorder:
                     continue
                 down = self._down[name] = {"tries": 0, "next_at": now, "busy": False, "back": None,
                                            "since": now, "told": False}
-            if not down["told"] and down["back"] is None and now - down["since"] >= LOST_NOTICE_S:
+            # Open again but with no sound yet still counts as gone.
+            if not down["told"] and not down.get("held") and now - down["since"] >= LOST_NOTICE_S:
                 down["told"] = True
                 self._warn(lost)
             if down["back"] is not None and not down.get("held"):
