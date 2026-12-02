@@ -623,9 +623,14 @@ def _bigram_join_matches(a: str, b: str, vword: str, similarity: float,
     ``similarity`` is that of the join ``a + b`` to ``vword``. See the rule
     above."""
     glued = a + b
-    if glued == vword:
-        return True
     short_word = min(a, b, key=len)
+    if glued == vword:
+        # Two everyday words, one of them glue ("rob in", "i one"), are what
+        # the speaker said even when they spell a name: "they rob in daylight"
+        # was written "they Robin daylight". A split name ("club card") is
+        # still joined.
+        return not (len(short_word) < _BIGRAM_MIN_WORD_LEN
+                    and a in _BIGRAM_COMMON and b in _BIGRAM_COMMON)
     if len(short_word) < _BIGRAM_MIN_WORD_LEN and (
             len(short_word) < 2 or short_word in _BIGRAM_COMMON
             or max(len(a), len(b)) < _BIGRAM_MIN_WORD_LEN):
@@ -745,6 +750,56 @@ def is_everyday_entry(entry) -> bool:
     if not entry or not _ENTRY_RE.fullmatch(entry):
         return False
     return all(_is_everyday(t.lower()) for t in re.split(r"[\s'’\-]+", entry))
+
+
+# ── A Vocabulary word that is, or sounds very like, an everyday word ─────────
+# "Nour" is "our" with one letter added, and one letter from "your", "hour",
+# "four" and "tour"; "Will", "Mark", "Rob" and "May" are everyday words. The
+# matcher above never changes an everyday word, but a writing model told the
+# list does not have that rule: Waffler Plus's clean-up is told to use the
+# Vocabulary's spelling for anything heard "close to" a word on it, and the
+# meeting notes writer to prefer it for anything that "sounds like" one. Real
+# use (Dec 2026): "our" pasted as "Nour". Such words are therefore never put in
+# front of a writing model (llm_safe_vocab). The speech-to-text hint keeps
+# them (vocab_prompt_hint): there the word helps the name be heard, and with
+# the local model it was never seen to turn "our" into the name.
+
+def everyday_lookalike(entry) -> str:
+    """The everyday word a Vocabulary entry is, or sounds very like, in lower
+    case; "" when there is none. An entry made only of everyday words is
+    itself ("Will" -> "will"). A one-word entry is also caught when, without
+    its first or last letter, it is an everyday word of three letters or more
+    ("Nour" -> "our"), or when it is one of the most common words with its
+    first letter changed ("Hour", "Yhis"). Never raises."""
+    try:
+        if not isinstance(entry, str):
+            return ""
+        e = " ".join(entry.split())
+        if not e or not _ENTRY_RE.fullmatch(e):
+            return ""
+        if is_everyday_entry(e):
+            return e.lower()
+        if re.search(r"[\s'’\-]", e):
+            return ""
+        w = _fold_accents(e)
+        for cand in (w[1:], w[:-1]):
+            if len(cand) >= 3 and _is_everyday(cand):
+                return cand
+        if len(w) >= 4:
+            for common in sorted(_VOCAB_PROTECTED_WORDS):
+                if len(common) == len(w) and common[1:] == w[1:]:
+                    return common
+        return ""
+    except Exception:
+        return ""
+
+
+def llm_safe_vocab(words) -> list:
+    """The Vocabulary as a writing model may be told it: the list without the
+    entries everyday_lookalike knows, in the list's order."""
+    if not isinstance(words, list):
+        return []
+    return [w for w in words if isinstance(w, str) and w.strip() and not everyday_lookalike(w)]
 
 
 def _levenshtein_within(a: str, b: str, limit: int) -> int:
@@ -2957,7 +3012,10 @@ class WhisperTranscriber:
         name, data, mime = _upload_file(audio_bytes)
         answer = acct.dictate(data, filename=name, content_type=mime,
                               clean=bool(getattr(self, "plus_tidy", True)) and not _cleanup_is_off(settings),
-                              language=_resolve_language(settings.get("language")), words=load_vocab(),
+                              language=_resolve_language(settings.get("language")),
+                              # The service's clean-up model is told to use these spellings
+                              # for anything close to them: never "Nour" for "our".
+                              words=llm_safe_vocab(load_vocab()),
                               timeout=_upload_timeout_s(len(data)))
         if not answer.get("ok"):
             sentence = str(answer.get("error") or acct.FAILED)

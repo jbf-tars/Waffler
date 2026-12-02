@@ -339,3 +339,12 @@ def test_the_branch_sits_where_on_this_computer_sits():
         "_style_layer.cleanup_is_off(_settings) or self._no_cleanup_key(_settings)")
     words = app[app.index("    def _plus_words("):app.index("    def _plus_gone(")]
     assert "_style_layer.cleanup_is_off(settings)" in words, "clean-up Off stays Off through Plus"
+
+
+def test_words_that_are_or_sound_like_everyday_words_are_not_sent_for_the_clean_up(plus, monkeypatch):
+    # The service's clean-up is told to use the Vocabulary's spelling for anything
+    # close to it: "our" is one letter from "Nour", "will" is "Will".
+    plus.vocab = ["Zebra", "Nour", "Will", "quartz"]
+    t, _ = transcriber(monkeypatch)
+    t.transcribe_sync(wav())
+    assert plus.dictations[0]["words"] == "Zebra\nquartz"

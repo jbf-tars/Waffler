@@ -195,7 +195,8 @@ def test_a_line_the_person_corrected_always_wins():
 
 def test_writer_note_is_short_ranked_and_never_invents(words, monkeypatch):
     note = mv.writer_note()
-    assert "Copilot Studio, agent, Waffler" in note
+    # "agent" is an everyday word: a writer is never told it (test_vocab_everyday_lookalike.py).
+    assert "Copilot Studio, Waffler" in note and "agent" not in note.split(".")[0]
     assert "sounds like" in note and "never add" in note
     words["list"] = [f"Name{i:03d}" for i in range(300)]
     note = mv.writer_note()

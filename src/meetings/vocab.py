@@ -70,7 +70,9 @@ def writer_note() -> str:
     Vocabulary is empty): the ranked words, and that they are only spellings
     to prefer, never content."""
     try:
-        listed = vocab_rank.prompt_words(words_ := words(), vocab_rank.load_stars(words_),
+        # Never a word that is or sounds like an everyday word: told to prefer
+        # "Nour" for what sounds like it, a writer may change "our".
+        listed = vocab_rank.prompt_words(words_ := _tw.llm_safe_vocab(words()), vocab_rank.load_stars(words_),
                                          _tw._vocab_usage_source,
                                          max_entries=NOTES_MAX_ENTRIES, max_chars=NOTES_MAX_CHARS)
     except Exception:  # noqa: BLE001
