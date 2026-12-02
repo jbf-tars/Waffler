@@ -1131,6 +1131,16 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
     still waiting is written down that way, a chunk at a time, as it would
     have been without Plus. With no other way the error is raised and the
     audio keeps waiting, to try again."""
+    with _FINISHING:          # one at a time: a retry, a rewrite and a recording's end never share a part
+        return _finish_waiting(store, note_id, backend, progress)
+
+
+# finish_waiting runs one at a time, whoever calls it (the recorder's worker,
+# the retry loop, a rewrite), so two never take overlapping parts of a meeting.
+_FINISHING = threading.RLock()
+
+
+def _finish_waiting(store, note_id: str, backend, progress) -> int:
     settings = store.settings()
     keep = settings.get("keep_audio", True)
     total, done = 0, 0

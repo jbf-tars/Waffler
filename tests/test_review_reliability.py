@@ -173,3 +173,52 @@ def test_a_source_restarted_after_its_meeting_ended_is_closed_even_if_another_me
         release.set()
         svc.stop_recording()
         hold.set()
+
+
+def test_two_finishes_of_one_meeting_at_once_never_store_a_chunk_twice(monkeypatch):
+    """The retry loop, a rewrite and the end of a recording can each finish a
+    meeting's waiting audio. Run at the same moment (a rewrite is not under
+    the recorder's lock), the second could take a part that overlaps the
+    first's: the first then failed on files taken from under it (the
+    meeting marked failed), and a chunk in both parts could be stored twice."""
+    import threading
+    import meetings.recorder as rec
+    from meetings import audioproc
+    from meetings.paths import audio_dir
+    from meetings.recorder import chunk_name, finish_waiting
+
+    isolate(monkeypatch)
+    monkeypatch.setattr(rec, "part_seconds", lambda settings=None: 60.0)
+    store = Store()
+    note = store.create_note(template_id="general")
+    for i in range(6):
+        (audio_dir(note["id"]) / (chunk_name(1, 20.0 * i, "mic") + ".wait.flac")).write_bytes(
+            audioproc.to_flac(_audio(20)))
+    calls = {"n": 0}
+
+    def backend(audio, provider, model, language):
+        calls["n"] += 1
+        return [{"start": 0.5, "end": 2.0, "text": f"Part {calls['n']}."}]
+    real = rec._written
+    second: list = []
+
+    def written(path, keep):
+        real(path, keep)
+        if not second:                      # half way through marking the first part
+            t = threading.Thread(target=lambda: _quiet(finish_waiting, store, note["id"], backend))
+            second.append(t)
+            t.start()
+            t.join(1.0)
+    monkeypatch.setattr(rec, "_written", written)
+    finish_waiting(store, note["id"], backend=backend)       # used to fail: its files taken from under it
+    second[0].join(10)
+    assert not waiting_files(note["id"])
+    starts = sorted(s["start_s"] for s in store.segments(note["id"]))
+    assert len(starts) == len(set(starts)), f"a chunk stored twice: {starts}"
+
+
+def _quiet(fn, *a):
+    try:
+        fn(*a[:2], backend=a[2])
+    except Exception:  # noqa: BLE001
+        pass
