@@ -50,6 +50,11 @@ def test_audio_reaches_disk_while_the_transcriber_is_stuck(monkeypatch):
         assert _seconds_on_disk(note["id"]) >= 85, "the rest is saved on stop"
     finally:
         stuck.set()
+        # The chunks that waited are written down before this test ends: left
+        # to its worker, they went on after it, under whatever the later tests
+        # had set up, and one went to a later test's stand-in for Waffler Plus
+        # (seen on Windows, 2 Dec 2026: test_plus_meetings counted two uploads).
+        wait_for(lambda: not svc.recorder.busy_any(), timeout=30)
 
 
 def test_audio_on_disk_does_not_depend_on_keep_audio(monkeypatch):
