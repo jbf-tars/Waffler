@@ -665,12 +665,29 @@ class Recorder:
             raise RuntimeError("Already recording.")
         settings = self.store.settings()
         sources = self._source_factory(settings)
-        started, self.warnings = [], []
-        for src in sources:
+        self.warnings = []
+        # All opened at once: pressing record waits for the slowest, not the
+        # sum (each may take seconds). When each opened is kept, so one that
+        # opened later starts later on the meeting's clock (below).
+        opened: dict[int, float] = {}
+        failed: dict[int, Exception] = {}
+
+        def open_one(i: int, src: Source) -> None:
             try:
                 src.start()
-                started.append(src)
+                opened[i] = time.monotonic()
             except Exception as e:  # noqa: BLE001
+                failed[i] = e
+        threads = [threading.Thread(target=open_one, args=(i, s), daemon=True, name=f"natter-open-{s.name}")
+                   for i, s in enumerate(sources)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        started = [s for i, s in enumerate(sources) if i in opened]
+        for i, src in enumerate(sources):
+            if i in failed:
+                e = failed[i]
                 label = "microphone" if src.name == "mic" else "system audio"
                 detail = str(e).strip()           # the Mac helper says what to allow, in plain words
                 self.warnings.append(f"Couldn't open the {label}: {detail}" if detail
@@ -679,7 +696,12 @@ class Recorder:
             raise RuntimeError("No audio input could be opened. Check your microphone.")
         session = self.store.start_session(note_id)
         self._sources = started
-        self._buffers = {s.name: np.zeros(0, dtype=np.float32) for s in started}
+        first = min(opened.values())
+        # A source's first sample is the moment it opened: one that opened
+        # later begins with silence for the time it was not yet listening,
+        # so "Them" is never placed before the words "Me" heard at that moment.
+        self._buffers = {s.name: np.zeros(int(round((opened[i] - first) * RATE)), dtype=np.float32)
+                         for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
         self._last_heard = {s.name: time.monotonic() for s in started}
         self._down = {}
