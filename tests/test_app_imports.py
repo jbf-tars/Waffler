@@ -17,6 +17,7 @@ Two checks:
 """
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +78,52 @@ def test_no_undefined_names_in_app_or_src():
     assert not undefined, "undefined names (a NameError when that line runs):\n" + "\n".join(undefined)
 
 
+def _missing_module(out):
+    """The module a ModuleNotFoundError in `out` names, or None."""
+    found = re.findall(r"ModuleNotFoundError: No module named '([^']+)'", out)
+    return found[-1] if found else None
+
+
+def _is_our_module(name):
+    """True when `name` is a file or package of this repository."""
+    top = name.split(".")[0]
+    return any((base / (top + ".py")).is_file() or (base / top).is_dir()
+               for base in (ROOT, ROOT / "src"))
+
+
+def _may_skip(out, environ):
+    """A failed import may be skipped only for a library that is not installed.
+
+    Never on CI, where every library is installed, and never when the module
+    that is missing is one of the repository's own: a src file that was
+    renamed or removed while app.py still imports it is a startup failure.
+    """
+    missing = _missing_module(out)
+    if missing is None or environ.get("CI"):
+        return False
+    return not _is_our_module(missing)
+
+
+def test_missing_library_may_be_skipped_off_ci():
+    out = "Traceback ...\nModuleNotFoundError: No module named 'webview'\n"
+    assert _may_skip(out, {}) is True
+
+
+def test_missing_library_is_a_failure_on_ci():
+    out = "Traceback ...\nModuleNotFoundError: No module named 'webview'\n"
+    assert _may_skip(out, {"CI": "true"}) is False
+
+
+def test_missing_repo_module_is_never_skipped():
+    for name in ("config", "meetings.paths", "meetings", "app"):
+        out = f"Traceback ...\nModuleNotFoundError: No module named '{name}'\n"
+        assert _may_skip(out, {}) is False, name
+
+
+def test_other_errors_are_never_skipped():
+    assert _may_skip("NameError: name '_log_to_file' is not defined", {}) is False
+
+
 def test_app_module_imports(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in _KEY_VARS}
     env["WAFFLER_DATA_DIR"] = str(tmp_path / "data")
@@ -90,7 +137,7 @@ def test_app_module_imports(tmp_path):
     )
     out = (done.stdout or "") + (done.stderr or "")
 
-    if done.returncode != 0 and "ModuleNotFoundError" in out:
+    if done.returncode != 0 and _may_skip(out, os.environ):
         # A library the app needs is not installed here (a machine with only
         # the test tools). That is not what this test is about.
         pytest.skip("app.py's libraries are not all installed: " + out.strip().splitlines()[-1])
