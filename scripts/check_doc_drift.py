@@ -154,6 +154,14 @@ def scan_file(path: Path, checks: List[Check]) -> List[Tuple[Check, int, str]]:
 
 
 def main() -> int:
+    # The report uses a tick, a cross and an ellipsis. A Windows console
+    # (cp1252) cannot print them, and the guard used to end in
+    # UnicodeEncodeError there; now such a character comes out as "?".
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     debug = "--debug" in sys.argv
     files = [
         p for p in REPO_ROOT.rglob("*")
