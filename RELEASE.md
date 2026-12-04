@@ -4,11 +4,19 @@ Exact procedure for shipping a new Waffler version. Both platforms build from
 a single `v*` tag push; the website's download links are bumped from a
 separate repo.
 
+> **This copy (`one-app`, Waffler 4.0.0, not yet tagged or released).** The
+> working branch here is `one-app`; this repo has no `main`. The commands
+> below say `main`, as in the public `jbf-tars/Waffler` repo that releases are
+> published from. How 4.0.0 gets from `one-app` to a tag there is the owner's
+> call and is not written down here yet. What must hold first is in
+> `docs/RELEASE-READINESS-4.0.0.md`. Do not push a `v*` tag from this copy to
+> try it out: a tag starts the signed release builds.
+
 ---
 
 ## 0) Preconditions
 
-Clean working tree on `main`:
+Clean working tree on `main` (in this copy: `one-app`):
 
 ```bash
 git checkout main
@@ -16,11 +24,27 @@ git pull origin main
 git status
 ```
 
-CI workflows exist and pass on `main`:
+CI workflows exist and pass on `main` (`ci.yml` also runs on `one-app`):
 
-- `.github/workflows/ci.yml` — per-push CHANGELOG-version match + 4 test guards + doc-drift
+- `.github/workflows/ci.yml` — on every push and pull request, a macOS job and
+  a Windows job. Both: the pyflakes undefined-name gate over `app.py`, `src/`
+  and `src/meetings/`, and the whole offline suite (`python -m pytest tests/ -q`).
+  macOS also: an import of every `src` module, four test files run directly,
+  the CHANGELOG-version match and the doc-drift guard.
 - `.github/workflows/macos-release.yml` — fires on `v*` tag, produces signed DMG
 - `.github/workflows/windows-release.yml` — fires on `v*` tag, produces Inno Setup EXE
+- `.github/workflows/install-smoke.yml` — started by hand, against a finished
+  Windows build
+
+The same offline checks, locally (no keys needed; `tests/conftest.py` gives
+every test a temporary data folder):
+
+```bash
+pip install pytest pyflakes
+PYTHONPATH=src python -m pytest tests/ -q
+python -m pyflakes src/*.py src/meetings/*.py app.py | grep 'undefined name'   # expect nothing
+python scripts/check_doc_drift.py
+```
 
 `gh` CLI authenticated:
 
@@ -78,7 +102,10 @@ What happens:
 - **Windows workflow** builds the Inno Setup installer and uploads
   `Waffler-Setup-X.Y.Z.exe` to the GitHub release.
 
-Both run for ~3 minutes. Watch them:
+Releases up to 3.17 took about 3 minutes each. Expect longer for 4.0.0 (not
+timed yet): the macOS job now compiles `llama-cpp-python` from source, and both
+jobs start the built app with `--self-check --complete` and fail if a part is
+missing. Watch them:
 
 ```bash
 gh run list --workflow=macos-release.yml --limit 1
@@ -101,12 +128,17 @@ gh release view vX.Y.Z --json assets \
   | python3 -c "import json,sys; [print(f\"  {a['name']} ({a['size']:,} bytes)\") for a in json.load(sys.stdin)['assets']]"
 ```
 
-Expected output:
+Expected output: exactly one of each.
 
 ```
-  Waffler-X.Y.Z-mac.dmg          (~75 MB)
-  Waffler-Setup-X.Y.Z.exe        (~105 MB)
+  Waffler-X.Y.Z-mac.dmg
+  Waffler-Setup-X.Y.Z.exe
 ```
+
+Sizes for 4.0.0 are not final. The last measured ones are in
+`docs/RELEASE-READINESS-4.0.0.md` and `docs/WINDOWS-TEST-REPORT.md` (a 75 MB
+disk image; a Windows installer of 59.5 MB after FFmpeg was taken out). A file
+far from those is worth a look before announcing.
 
 Sanity-check the macOS DMG opens cleanly (no Gatekeeper warning — current
 DMGs have been signed + notarized since v3.8.5):
@@ -160,7 +192,8 @@ curl -s https://wafflerai.com | grep -oE 'Waffler-[0-9.]+-mac\.dmg' | head -1
 
 ## 5) Post-release verification checklist
 
-- [ ] CI workflow on the release commit passes (CHANGELOG match, tests, doc-drift)
+- [ ] CI workflow on the release commit passes on both runners (undefined
+      names, the offline suite, CHANGELOG match, doc-drift)
 - [ ] Tag `vX.Y.Z` exists on GitHub
 - [ ] macOS release workflow succeeded
 - [ ] Windows release workflow succeeded
