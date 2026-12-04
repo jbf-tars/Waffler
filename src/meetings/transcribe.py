@@ -29,7 +29,9 @@ import zlib
 import numpy as np
 
 from . import keys, vocab as _vocab
-from .audioproc import RATE, to_flac, voiced_between, voiced_mask
+# window_rms is not used in this file: dictation reaches it through this
+# module (src/transcribe_whisper.py, m.window_rms). Do not remove it.
+from .audioproc import RATE, to_flac, voiced_between, voiced_mask, window_rms  # noqa: F401
 
 try:
     import languages            # the app's own copy: src/ is on its path
