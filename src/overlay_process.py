@@ -78,6 +78,7 @@ from AppKit import (
     NSEvent,
     NSScreen,
     NSWorkspace,
+    NSFloatingWindowLevel,
     NSStatusWindowLevel,
     NSBackingStoreBuffered,
     NSWindowCollectionBehaviorCanJoinAllSpaces,
@@ -94,7 +95,7 @@ from AppKit import (
     NSParagraphStyleAttributeName,
 )
 from Foundation import (
-    NSObject, NSTimer, NSRunLoop, NSRunLoopCommonModes,
+    NSObject, NSTimer, NSRunLoop, NSDefaultRunLoopMode, NSRunLoopCommonModes,
     NSMakePoint, NSMakeRect, NSDate,
 )
 
@@ -1104,6 +1105,8 @@ class WaffleView(NSView):
 
     @_slow_when_idle
     def animTick_(self, timer):
+        global _visible
+
         # Drain command queue
         try:
             while True:
@@ -1207,7 +1210,7 @@ def _pill_text_top(height, points, weight):
     depending on the font's own leading. To the nearest half point."""
     font = _pill_font(points, weight)
     try:
-        cap = float(font.capHeight())
+        ascender, cap = float(font.ascender()), float(font.capHeight())
         line = float(_pill_text("Ag", points, weight, _pl.INK).size().height)
         descender = abs(float(font.descender()))
         # In a flipped view the baseline is (line - descender) below the top.
@@ -1468,7 +1471,7 @@ def _end_working(result: str):
 
 
 def _dispatch_cmd(cmd):
-    global _visible, _mode, _done_gen
+    global _g_window, _g_view, _visible, _mode, _done_gen
     ctype = cmd.get("type")
 
     if ctype == "show":
