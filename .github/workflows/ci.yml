@@ -10,6 +10,9 @@ on:
     branches: [main, one-app]
   pull_request:
     branches: [main, one-app]
+  # By hand, from the Actions tab: the only way the macOS job runs for a
+  # branch other than main (see the `if` on that job).
+  workflow_dispatch:
 
 # Run JS actions on Node 24 ahead of GitHub's 2026-06-02 forced cutover —
 # checkout@v4 / setup-python@v5 still ship on the now-deprecated Node 20.
@@ -20,8 +23,20 @@ env:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request cancels the run before it,
+# so only the latest commit is paid for.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    # macOS minutes are billed at ten times the Linux rate on a private
+    # repository, so this job keeps to main, where it ran before one-app was
+    # added to the triggers above, and to runs started by hand. Pushes and
+    # pull requests on one-app get the Windows job below, which runs the same
+    # offline suite.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.base_ref == 'main'
     runs-on: macos-15
 
     steps:

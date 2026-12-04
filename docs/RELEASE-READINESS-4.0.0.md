@@ -200,8 +200,11 @@ Found and fixed on the way to that run:
   and checks `app.py`, `src/` and `src/meetings/` for undefined names.
 - Three speaker tests needed scipy, which no requirements file installs.
 - `ci.yml` only ran for `main`, a branch this repo does not have, so it had
-  never run. It now runs for `one-app` too. Its first run on GitHub (macOS and
-  Windows, Python 3.11) has not happened yet: watch it.
+  never run. It now runs for `one-app` too: the Windows job on every push and
+  pull request, the macOS job only when started by hand from the Actions tab
+  (macOS minutes cost ten times as much on a private repository). Neither job
+  has run on GitHub before (Python 3.11): watch the first run of each, and run
+  the macOS one by hand before a release.
 
 Not re-checked in that run, still as rows 2, 6 and 8 say: the tagged DMG, the
 double-tap decision, the real 3.17.2 to 4.0.0 update on both platforms and the
