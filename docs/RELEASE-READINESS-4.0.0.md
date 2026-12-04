@@ -185,3 +185,24 @@ form or `tests/test_csp.py` fails. A new public `Api` method must be added to
 ## Full suite
 
 `9561 passed, 22 skipped, 1 warning in 369.11s` at 1ea60a2 (this file added after, docs only).
+
+Run again on 4 Dec 2026, on Windows (Python 3.13.5, a virtualenv from
+`requirements_windows.txt` plus pytest and pyflakes, no provider keys, a
+temporary data folder): `10017 passed, 115 skipped in 730.35s` at 357bb9a. The
+skipped tests are the Mac-only ones. The same run at 30d5443, before the fixes
+below, gave `3 failed, 10011 passed, 115 skipped`.
+
+Found and fixed on the way to that run:
+
+- `python app.py` could not start at 30d5443: a module-level line used
+  `_log_to_file` before it was defined (NameError). No test imported `app.py`,
+  so the suite was green with it. `tests/test_app_imports.py` now imports it
+  and checks `app.py`, `src/` and `src/meetings/` for undefined names.
+- Three speaker tests needed scipy, which no requirements file installs.
+- `ci.yml` only ran for `main`, a branch this repo does not have, so it had
+  never run. It now runs for `one-app` too. Its first run on GitHub (macOS and
+  Windows, Python 3.11) has not happened yet: watch it.
+
+Not re-checked in that run, still as rows 2, 6 and 8 say: the tagged DMG, the
+double-tap decision, the real 3.17.2 to 4.0.0 update on both platforms and the
+CSP check on WebView2.
