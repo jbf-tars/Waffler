@@ -3670,7 +3670,7 @@ class WhisperTranscriber:
     def _transcribe_api(self, audio_bytes: bytes) -> str:
         """OpenAI Whisper API — always works, needs internet."""
         t0 = time.time()
-        print(f"📡 OpenAI Whisper API...")
+        print("📡 OpenAI Whisper API...")
         upload = _upload_file(audio_bytes)
         try:
             vocab    = load_vocab()

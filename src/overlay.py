@@ -425,7 +425,7 @@ class RecordingOverlay:
             self._start_process_locked()
 
     def _start_process_locked(self):
-        self._log(f"[overlay] _start_process called")
+        self._log("[overlay] _start_process called")
 
         # Use CREATE_NO_WINDOW on Windows to avoid a console flash
         kwargs = {}
@@ -487,7 +487,7 @@ class RecordingOverlay:
                 name="OverlayReader",
             )
             self._reader_thread.start()
-            self._log(f"[overlay] Reader threads started")
+            self._log("[overlay] Reader threads started")
             self._send_pill_config_to_new_child()
 
         except Exception as e:
@@ -537,7 +537,7 @@ class RecordingOverlay:
                 self._log(f"[overlay] Restarting subprocess in {delay}s (attempt {self._restart_count}/3)")
             else:
                 delay = 0.0
-                self._log(f"[overlay] Starting subprocess (attempt 1/3)")
+                self._log("[overlay] Starting subprocess (attempt 1/3)")
 
         # Backoff sleep OUTSIDE the lock so other threads aren't blocked.
         if delay > 0:
@@ -549,7 +549,7 @@ class RecordingOverlay:
         if success:
             self._log(f"[overlay] ✓ Subprocess restarted successfully, PID={self._process.pid}")
         else:
-            self._log(f"[overlay] ✗ Subprocess restart failed")
+            self._log("[overlay] ✗ Subprocess restart failed")
 
         return success
 

@@ -1390,7 +1390,7 @@ Transcript: {transcript}"""
                 # via OpenAI immediately; on next launch (or after the hour),
                 # we try Groq again in case the network state changed.
                 self._groq_skip_until = time.monotonic() + 3600.0
-                print(f"[styling] Groq returned auth/network error — skipping Groq for 1 hour")
+                print("[styling] Groq returned auth/network error — skipping Groq for 1 hour")
                 raise RuntimeError(f"AUTH: Groq auth/network blocked — {error_msg[:120]}")
             elif _model_is_gone(error_msg):
                 return self._groq_model_gone(
@@ -1469,7 +1469,7 @@ Transcript: {transcript}"""
                 # hammer the endpoint; fall through to Groq / OpenAI for
                 # the session.
                 self._cerebras_skip_until = time.monotonic() + 3600.0
-                print(f"[styling] Cerebras returned auth error — skipping for 1 hour")
+                print("[styling] Cerebras returned auth error — skipping for 1 hour")
                 raise RuntimeError(f"AUTH: Cerebras auth failed — {error_msg[:120]}")
             elif _model_is_gone(error_msg):
                 # An unavailable model (a 404, "model_not_found", "does not

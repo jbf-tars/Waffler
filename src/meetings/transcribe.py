@@ -29,7 +29,7 @@ import zlib
 import numpy as np
 
 from . import keys, vocab as _vocab
-from .audioproc import RATE, to_flac, voiced_between, voiced_mask, window_rms
+from .audioproc import RATE, to_flac, voiced_between, voiced_mask
 
 try:
     import languages            # the app's own copy: src/ is on its path

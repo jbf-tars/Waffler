@@ -5,8 +5,6 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import APP_NAME
-
 
 def data_dir() -> Path:
     """Meetings live in a `meetings` folder inside Waffler's data folder
