@@ -856,7 +856,7 @@ def _tell_meeting_saving():
 # Every way Waffler ends (quit, update, restart, a signal) runs this first: a
 # meeting still recording is stopped and saved (src/safe_exit.py). Meetings
 # never opened are left unopened.
-_safe_stop = _safe_exit.SafeStop(lambda: _meetings, log=_log_to_file,
+_safe_stop = _safe_exit.SafeStop(lambda: _meetings, log=lambda msg: _log_to_file(msg),
                                  tell_user=_tell_meeting_saving)
 
 
