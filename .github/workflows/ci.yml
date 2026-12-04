@@ -7,9 +7,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, one-app]
   pull_request:
-    branches: [main]
+    branches: [main, one-app]
 
 # Run JS actions on Node 24 ahead of GitHub's 2026-06-02 forced cutover —
 # checkout@v4 / setup-python@v5 still ship on the now-deprecated Node 20.
@@ -52,7 +52,7 @@ jobs:
         # platform-gated branches) are printed but do not fail, because the
         # macOS runner legitimately sees Windows-only code as unused.
         run: |
-          RAW=$(python -m pyflakes src/*.py app.py || true)
+          RAW=$(python -m pyflakes src/*.py src/meetings/*.py app.py || true)
           FATAL=$(echo "$RAW" | grep -E 'undefined name' | grep -vE 'overlay_process_windows|windows_hotkey|wintypes' || true)
           COSMETIC=$(echo "$RAW" | grep -vE 'undefined name' || true)
           if [ -n "$COSMETIC" ]; then echo "--- non-fatal findings ---"; echo "$COSMETIC"; fi
@@ -195,7 +195,7 @@ jobs:
         # the script decided. This reuses the same logic as the macOS job.
         shell: bash
         run: |
-          RAW=$(python -m pyflakes src/*.py app.py || true)
+          RAW=$(python -m pyflakes src/*.py src/meetings/*.py app.py || true)
           FATAL=$(echo "$RAW" | grep -E 'undefined name' || true)
           if [ -n "$FATAL" ]; then
             echo "$FATAL"; echo "::error::pyflakes found undefined name(s)"; exit 1
