@@ -5917,8 +5917,14 @@ def _build_pipeline():
         # The same poll carries the list of inputs to the pipeline (S12): a new
         # microphone is asked about once, and a change of who is plugged in
         # re-evaluates the ranking (src/mic_supervisor.py).
-        _device_monitor.on_devices = (
-            lambda devices: _pipeline.on_mic_devices(devices) if _pipeline is not None else None)
+        def _on_devices(devices) -> None:
+            if _pipeline is not None:
+                _pipeline.on_mic_devices(devices)
+            # A meeting's lost microphone is tried again at once when one is
+            # plugged in (src/meetings_ctl.py on_input_devices; never raises).
+            if _meetings is not None:
+                _meetings.on_input_devices(devices)
+        _device_monitor.on_devices = _on_devices
 
         def _on_wake() -> None:
             """The computer was asleep: the stream may have died with it, and a

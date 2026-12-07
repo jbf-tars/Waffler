@@ -309,6 +309,21 @@ class MeetingsController:
             self._watch(note_id)
         return {"ok": True, **self.state(), "note_id": note_id}
 
+    def on_input_devices(self, devices) -> None:
+        """The computer's microphones, from the device monitor's poll
+        (src/audio_device_monitor.py on_devices, every 2 s): when the list
+        changes, a meeting's lost microphone is tried again at once
+        (Recorder.devices_changed). Never raises."""
+        try:
+            names = sorted(str(d.get("name") if isinstance(d, dict) else getattr(d, "name", "")) for d in devices or [])
+            if names == getattr(self, "_input_names", None):
+                return
+            self._input_names = names
+            if self._service is not None:
+                self._service.recorder.devices_changed()       # nothing down: nothing happens
+        except Exception:  # noqa: BLE001
+            pass
+
     def toggle(self) -> dict:
         """Start a meeting, or finish the one running. `started` says which.
 

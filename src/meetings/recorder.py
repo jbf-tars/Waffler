@@ -33,9 +33,11 @@ _TICK_S = 0.2
 TAIL_EVERY_S = 5.0
 # A source that has handed over nothing for this long (a microphone gives
 # sound even in a quiet room) has died: it is started again, waiting longer
-# after each failed try.
+# after each failed try, ten seconds at most: a microphone plugged back in
+# waited up to half a minute more, and that much of "Me" was lost. A change in
+# the computer's list of microphones tries at once (devices_changed).
 STALL_S = 3.0
-RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0, 30.0)
+RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0)
 # A source started again within this long is not mentioned at all: Zoom or
 # Teams switching AirPods to call mode drops the microphone for a moment.
 # Only one still gone after this is shown as lost.
@@ -1231,6 +1233,18 @@ class Recorder:
             down["busy"] = True
             threading.Thread(target=self._restart, args=(src, down, self._session_id), daemon=True,
                              name=f"natter-restart-{name}").start()
+
+    def devices_changed(self) -> None:
+        """The computer's list of microphones changed (one plugged in, one
+        taken away): a source that is down is tried again at once, not when
+        its wait is over. Never raises."""
+        now = time.monotonic()
+        for down in list(self._down.values()):
+            try:
+                if not down.get("busy") and down.get("back") is None:
+                    down["next_at"] = min(down.get("next_at", now), now)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _restart(self, src: Source, down: dict, session_id: str = "") -> None:
         try:
