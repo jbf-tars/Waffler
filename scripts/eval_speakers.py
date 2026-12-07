@@ -33,6 +33,11 @@ Use
       Cross-meeting voice memory: every speaker of every case is named with
       their real name after the case; the names offered in later cases are
       counted right or wrong.
+  python scripts/eval_speakers.py room DIR
+      Every case as heard by the microphone with the room split into
+      voices (split_room_voices): how much of the owner's speech (the voice
+      heard most) would be put under another name, how much of everyone
+      else's still reads "Me", and one-person recordings split at all.
   python scripts/eval_speakers.py real DIR
       Audio with no answer (for example copies of microphone chunks): how
       many voices are found, how much speech the main voice has, and how
@@ -265,6 +270,52 @@ def cmd_run(args) -> dict:
         for k, v in table.items():
             print(f"{k:12s}" + "".join(f"{v[c]:>12}" for c in cols))
     return table
+
+
+# ── the microphone split into voices (split_room_voices) ───────────────────
+
+def cmd_room(args) -> dict:
+    """Each case as if it were heard by this computer's microphone, with
+    the room split into voices: the voice heard most is "Me" (the owner).
+    owner_misnamed: share of the owner's speech put under another voice's
+    name (the harm the setting risks; 0 with the setting off). others_as_me:
+    share of everyone else's speech still read as "Me" (100 with the
+    setting off). one_voice_split: one-person recordings where anything at
+    all was not "Me"."""
+    emb = get_embedder(args.embedder)
+    owner_s = owner_bad = other_s = other_me = 0.0
+    alone = alone_split = 0
+    for case in cases_in(Path(args.dir)):
+        audio, ref = read_case(case)
+        hyp, store, _ = run_case(audio, ref, emb, source="mic")
+        store.db.close()
+        talk: dict[str, float] = {}
+        for t in ref["turns"]:
+            talk[t["speaker"]] = talk.get(t["speaker"], 0.0) + t["end"] - t["start"]
+        owner = max(talk, key=talk.get)
+        bad = 0.0
+        for ln in hyp:
+            for t in ref["turns"]:
+                o = min(ln["end"], t["end"]) - max(ln["start"], t["start"])
+                if o <= 0:
+                    continue
+                me = ln["speaker"] in ("", "Me")           # a line with no speaker reads "Me" on the microphone
+                if t["speaker"] == owner:
+                    owner_s += o
+                    if not me:
+                        owner_bad += o
+                        bad += o
+                else:
+                    other_s += o
+                    other_me += o if me else 0.0
+        if len(talk) == 1:
+            alone += 1
+            alone_split += bad > 0
+    out = {"owner_misnamed": round(100 * owner_bad / max(owner_s, 1e-9), 2),
+           "others_as_me": round(100 * other_me / max(other_s, 1e-9), 1),
+           "one_voice_cases": alone, "one_voice_split": alone_split}
+    print(json.dumps(out))
+    return out
 
 
 # ── voice memory across meetings ───────────────────────────────────────────
@@ -786,7 +837,7 @@ def main(argv=None) -> None:
     m.add_argument("--split", choices=["dev", "test"], default="dev")
     m.add_argument("--hard", action="store_true", help="many people on the call (make_hard_case)")
     m.add_argument("--cache", default=str(Path(tempfile.gettempdir()) / "waffler_say_cache"))
-    for name in ("run", "memory", "real"):
+    for name in ("run", "memory", "real", "room"):
         r = sub.add_parser(name)
         r.add_argument("dir")
         r.add_argument("--embedder", default="spectral", help="spectral, or onnx:/path/to/model.onnx")
@@ -794,7 +845,7 @@ def main(argv=None) -> None:
         r.add_argument("--verbose", action="store_true")
         r.add_argument("--source", default="mic")
     a = p.parse_args(argv)
-    {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real}[a.cmd](a)
+    {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real, "room": cmd_room}[a.cmd](a)
 
 
 if __name__ == "__main__":

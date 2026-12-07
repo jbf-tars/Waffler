@@ -18,6 +18,10 @@ ticked), so the next meetings can recognise them. Counted:
   python scripts/eval_people.py run DIR [--embedder spectral|onnx:PATH|model] [--lazy]
       --lazy: the person never ticks or corrects Waffler's own names,
       only names speakers that have none.
+  python scripts/eval_people.py simulate [--seed 1] [--session 0.65] [--lazy]
+      The decision rules alone, on made-up voiceprints scored like a
+      trained model's (people coming back, strangers, look-alikes, partly
+      wrong calendars). Says how the rules behave; measures no real model.
   python scripts/eval_people.py calibrate DIR [--embedder ...]
       Every meeting speaker's score against every known person's print
       (same person or not), and the straight line from score to log-odds
@@ -194,9 +198,116 @@ def cmd_calibrate(args) -> dict:
     return out
 
 
+def cmd_simulate(args) -> dict:
+    """The recognition logic alone, on made-up voiceprints whose scores
+    look like a trained model's (same person across meetings about 0.55 to
+    0.85, different people about -0.2 to 0.3, look-alike pairs about 0.5 to
+    0.7): many meetings, people coming back, strangers, look-alikes and
+    calendars that are partly wrong. It says how the decision rules behave
+    with such scores; it is NOT a measurement of any real model."""
+    from src.meetings import people as P, people_memory as PM, speakers as S
+    from src.meetings.store import Store
+    rng = np.random.default_rng(args.seed)
+    d = 256
+    store = Store(Path(tempfile.mkdtemp(prefix="evalsim_")) / "m.db")
+    ident = {}
+    for i in range(args.people):
+        v = rng.normal(0, 1, d)
+        ident[f"P{i:02d}"] = v / np.linalg.norm(v)
+    names = list(ident)
+    for i in range(0, min(12, len(names)), 2):              # six look-alike pairs
+        a, b = names[i], names[i + 1]
+        o = ident[b] - (ident[b] @ ident[a]) * ident[a]
+        o /= np.linalg.norm(o)
+        share = rng.uniform(0.55, 0.75)
+        ident[b] = share * ident[a] + np.sqrt(1 - share ** 2) * o
+    c = {"meetings": 0, "speakers": 0, "known": 0, "named": 0, "right": 0, "wrong": 0, "wrong_unknown": 0,
+         "offered": 0, "offered_wrong": 0}
+    known = set()
+    kind = "model-sim"
+    for m in range(args.meetings):
+        n_spk = int(rng.integers(2, 7))
+        who = list(rng.choice(names, size=min(n_spk, len(names)), replace=False))
+        strangers = [f"X{m:03d}_{k}" for k in range(n_spk) if rng.random() < 0.2]
+        who = who[:n_spk - len(strangers)] + strangers
+        note = store.create_note(f"M{m}")
+        nid = note["id"]
+        if rng.random() < 0.6:                              # a calendar, partly wrong
+            inv = [{"name": w, "email": f"{w.lower()}@x.com"} for w in who if w in ident and rng.random() < 0.85]
+            inv += [{"name": x, "email": f"{x.lower()}@x.com"} for x in rng.choice(names, 2, replace=False)]
+            P.set_people(store, nid, inv, "calendar")
+        S.ensure(store)
+        t = 0.0
+        truth = {}
+        with store._write:
+            for k, w in enumerate(who, 1):
+                base = ident.get(w)
+                if base is None:
+                    base = rng.normal(0, 1, d)
+                    base /= np.linalg.norm(base)
+                session = rng.normal(0, args.session / np.sqrt(d), d)       # this meeting's line and microphone
+                secs = float(rng.uniform(6, 120))
+                lines = max(1, int(secs / 6))
+                sid = f"s{k}"
+                truth[sid] = w
+                store.db.execute("INSERT INTO note_speakers(note_id,id,side,n,updated_at) VALUES(?,?,?,?,?)",
+                                 (nid, sid, "system", k, "x"))
+                for j in range(lines):
+                    v = base + session + rng.normal(0, args.line / np.sqrt(d), d)
+                    store.db.execute("INSERT INTO speaker_lines(note_id, side, start_s, end_s, kind, feats, speaker) "
+                                     "VALUES(?,?,?,?,?,?,?)", (nid, "system", t, t + secs / lines, kind,
+                                                               json.dumps([round(float(x), 4) for x in v]), sid))
+                    store.db.execute("INSERT INTO segments(id,note_id,session_n,source,start_s,end_s,text,created_at,"
+                                     "speaker) VALUES(?,?,?,?,?,?,?,?,?)",
+                                     (f"{nid}{sid}{j}", nid, 1, "system", t, t + secs / lines, "w", "x", sid))
+                    t += secs / lines
+        PM.recognise(store, nid)
+        c["meetings"] += 1
+        page = S.for_page(store, nid)
+        for spk in page["speakers"]:
+            real = truth[spk["id"]]
+            c["speakers"] += 1
+            k_ = real in known
+            c["known"] += k_
+            if spk["recognised"]:
+                c["named"] += 1
+                if spk["name"] == real:
+                    c["right"] += 1
+                else:
+                    c["wrong"] += 1
+                    c["wrong_unknown"] += not k_
+            vh = [h for h in spk["hints"] if h["why"] == "voice"]
+            if vh:
+                c["offered"] += 1
+                c["offered_wrong"] += vh[0]["name"] != real
+        for spk in page["speakers"]:                         # the person names everyone in the meeting
+            real = truth[spk["id"]]
+            if spk["recognised"] and args.lazy:
+                continue
+            if spk["recognised"] and spk["name"] == real:
+                S.confirm(store, nid, spk["id"])
+            elif not spk["name"] or spk["recognised"]:
+                S.rename(store, nid, spk["id"], real)
+            known.add(real)
+    out = dict(c)
+    out["false_name_rate"] = round(100 * c["wrong"] / c["named"], 2) if c["named"] else 0.0
+    out["per_speaker_false"] = round(100 * c["wrong"] / c["speakers"], 2) if c["speakers"] else 0.0
+    out["recall"] = round(100 * c["right"] / c["known"], 1) if c["known"] else 0.0
+    out["offered_wrong_share"] = round(100 * c["offered_wrong"] / c["offered"], 1) if c["offered"] else 0.0
+    print(json.dumps(out))
+    return out
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("simulate")
+    s.add_argument("--seed", type=int, default=1)
+    s.add_argument("--people", type=int, default=40)
+    s.add_argument("--meetings", type=int, default=80)
+    s.add_argument("--session", type=float, default=0.65, help="how much one meeting moves a voice")
+    s.add_argument("--line", type=float, default=1.0, help="how much one line moves it")
+    s.add_argument("--lazy", action="store_true")
     for name in ("run", "calibrate"):
         r = sub.add_parser(name)
         r.add_argument("dir")
@@ -205,7 +316,7 @@ def main(argv=None) -> None:
         r.add_argument("--min-s", type=float, default=8.0)
         r.add_argument("--write", default="")
     a = p.parse_args(argv)
-    {"run": cmd_run, "calibrate": cmd_calibrate}[a.cmd](a)
+    {"run": cmd_run, "calibrate": cmd_calibrate, "simulate": cmd_simulate}[a.cmd](a)
 
 
 if __name__ == "__main__":
