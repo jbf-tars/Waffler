@@ -601,6 +601,20 @@ def cleanup_rewrite_reason(styled, raw) -> str:
         return ""
 
 
+# The words a stutter catches on, which _basic_clean says once ("I I think",
+# "the the report"). Not "had" or "that", which English doubles on purpose
+# ("I had had enough", "I think that that is right"), and no word with a
+# meaning of its own: a word like that said twice was meant ("bye bye",
+# "very very", "dash dash save dev", "testing testing").
+_STUTTER_WORDS = frozenset("""
+i me we you he she it they them us my our your his her its their
+the a an this these those
+to of in on at for with from by as into
+and but or if
+is are was were be am do does did can could will would should have has
+""".split())
+
+
 class OpenAIStyler:
     """Styles transcripts via a configurable provider fallback chain.
 
@@ -2549,7 +2563,14 @@ Transcript: {transcript}"""
         # collapses to a single occurrence. Case-insensitive so "I i" or
         # "The the" also collapse. Punctuation between repeats blocks the
         # collapse on purpose ("I, I think" might be a deliberate restart).
-        cleaned = re.sub(r"\b([A-Za-z]+)(?:\s+\1\b)+", r"\1", cleaned, flags=re.IGNORECASE)
+        # Only the short function words a stutter catches on: any word used to
+        # collapse, and "dash dash save dev", "bye bye", "I had had enough"
+        # and "very very good" each lost a word (the dictation audit,
+        # December 2026).
+        def _stutter(m):
+            return m.group(1) if m.group(1).lower() in _STUTTER_WORDS else m.group(0)
+
+        cleaned = re.sub(r"\b([A-Za-z]+)(?:\s+\1\b)+", _stutter, cleaned, flags=re.IGNORECASE)
 
         return re.sub(r'\s+', ' ', cleaned).strip()
 
