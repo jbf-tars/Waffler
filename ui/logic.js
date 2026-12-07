@@ -109,8 +109,9 @@
       cancelled: `You pressed ${typeof cancelKey === 'string' && cancelKey.trim() ? cancelKey.trim() : 'Esc'} while this was being turned into text, so nothing was pasted. ${kept}`,
       // The same sentence as src/user_messages.py INTERRUPTED_MESSAGE (a test keeps them equal).
       interrupted: `Waffler was closed before this one was turned into text. ${kept}`,
-      // A clear voice, and no words came back (app.py _process).
-      no_words: `Waffler heard you speak, but ${p} sent back no words. ${kept}`,
+      // A clear voice, and no words came back (app.py _process): the service
+      // sent none, or Waffler's filters took them for invented ones.
+      no_words: `Waffler heard you speak but couldn't make out any words. ${kept}`,
       empty: "This recording was sent again, but no words could be heard in it.",
       error: `This wasn't turned into text. ${kept}`,
     }[reason] || `This wasn't turned into text. ${kept}`;

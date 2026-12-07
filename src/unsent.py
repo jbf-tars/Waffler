@@ -129,8 +129,10 @@ def toast_text(reason: str, provider: str = "", saved: bool = True):
     if reason == REASON_INTERRUPTED:
         return ("Recovered", f"{INTERRUPTED_MESSAGE} It's in the Journal.")
     if reason == REASON_NO_WORDS:
-        return ("No words came back", f"Waffler heard you, but {p} sent back no words. "
-                                      f"{kept}: try again from there.")
+        # Said whether the service sent nothing or Waffler's filters took its
+        # words for invented ones: either way no words could be made out.
+        return ("No words came back", "Waffler heard you speak but couldn't make out any "
+                                      f"words. {kept}: try again from there.")
     if reason == REASON_LATER:
         return ("Saved for later", f"Waffler will send it when {p} answers. "
                                    f"It's in the Journal.")

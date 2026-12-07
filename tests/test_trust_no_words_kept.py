@@ -98,5 +98,13 @@ def test_the_card_says_what_happened_and_offers_try_again():
             "not_sent_reason": "no_words", "provider_name": "Groq"}
     view = js(f"L.notSentView({json.dumps(card)})")
     assert view["canRetry"] is True
-    assert "no words" in view["text"].lower()
+    # The microphone heard someone: the card says so, not "couldn't hear you".
+    assert view["text"].startswith("Waffler heard you speak but couldn't make out any words.")
     assert view["next"] == "Click Try again to send it now."
+
+
+def test_the_message_matches_the_card():
+    heading, body = unsent.toast_text(unsent.REASON_NO_WORDS, "Groq")
+    assert heading == "No words came back"
+    assert body.startswith("Waffler heard you speak but couldn't make out any words.")
+    assert "Journal" in body
