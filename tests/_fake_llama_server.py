@@ -10,6 +10,8 @@ What it says is decided by the last user message:
   "SLOW <n>"   -> n words, one every 50 ms (to be stopped part-way)
   anything else -> "Thanks — £8,400 is fine."
 FAKE_LAYERS in the environment sets the log's layer count (default 43).
+With ``--api-key K`` every route but /health wants ``Authorization: Bearer K``
+and answers anything else 401, as the real server does.
 """
 import json
 import os
@@ -24,6 +26,7 @@ def arg(name, default=None):
 
 
 PORT = int(arg("--port", "8080"))
+API_KEY = arg("--api-key")
 LOG = arg("--log-file")
 DEVICE = os.environ.get("FAKE_DEVICE", "cuda")
 if LOG:
@@ -50,6 +53,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self._refused():
+            return
+        elif self.path == "/slots":                      # the real one lists what each slot holds
+            self._json(200, [{"id": 0, "is_processing": False}])
         else:
             self.send_error(404)
 
@@ -61,8 +68,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _refused(self) -> bool:
+        """llama-server's own check, when it was given --api-key."""
+        if API_KEY is None or self.headers.get("Authorization", "") == f"Bearer {API_KEY}":
+            return False
+        self._json(401, {"error": {"code": 401, "message": "Invalid API Key", "type": "authentication_error"}})
+        return True
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self._refused():
+            return
         if self.path.startswith("/slots/0?action="):       # llama-server's slot save and restore
             folder, name = arg("--slot-save-path"), req.get("filename", "")
             if not folder or "/" in name or "\\" in name:

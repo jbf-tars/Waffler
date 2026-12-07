@@ -16,12 +16,18 @@ clean-up's long rules are read once and not again for every dictation, as
 with llama-cpp-python on the Mac.
 
 Nothing listens beyond this computer: the server is bound to 127.0.0.1 only.
+And nothing on this computer but Waffler may use it: each start has a random
+key (``--api-key``) that every request carries, because llama.cpp's server
+otherwise answers any program here, and any web page that finds the port (it
+answers cross-origin requests), with the model, the slot's saved state and its
+settings.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -104,6 +110,10 @@ class LlamaServerEngine:
             raise ServerFailed("llama-server is not on this computer")
         self._port = _free_port()
         self._base = f"http://127.0.0.1:{self._port}"
+        # The key every request carries (see the module note). New for every start,
+        # kept in memory only.
+        self._key = secrets.token_urlsafe(32)
+        self._auth = {"Authorization": f"Bearer {self._key}"}
         self._log = log_file or (data_dir() / "llama-server.log")
         env = dict(os.environ)
         # NVIDIA's libraries, when Waffler fetched them (src/gpu_pack.py), and
@@ -122,7 +132,7 @@ class LlamaServerEngine:
         cmd = [str(self._server), "-m", str(model_file), "--host", "127.0.0.1", "--port", str(self._port),
                "-c", str(N_CTX), "-np", "1", "--fit", "on", "--fit-target", str(FIT_SPARE_MB),
                "-fa", "auto", "--seed", "7", "-lv", "4", "--log-file", str(self._log),
-               "--slot-save-path", str(self._cache)]
+               "--slot-save-path", str(self._cache), "--api-key", self._key]
         if os.environ.get(CPU_ENV, "").strip().lower() == "cpu":
             cmd += ["-ngl", "0"]            # the processor only, as on a PC with no card
         if _runs_on_processor():
@@ -157,7 +167,7 @@ class LlamaServerEngine:
             if self._proc.poll() is not None:
                 raise ServerFailed(f"llama-server stopped while loading (exit {self._proc.returncode})")
             try:
-                r = http.get(self._base + "/health", timeout=2)
+                r = http.get(self._base + "/health", headers=self._auth, timeout=2)
                 if r.status_code == 200:
                     return
             except Exception:       # noqa: BLE001 - not listening yet
@@ -194,7 +204,7 @@ class LlamaServerEngine:
         text, pieces, finish, usage = "", 0, "stop", {}
         http = _http()
         with http.post(self._base + "/v1/chat/completions", json=body, stream=True,
-                       timeout=(5, 600)) as r:
+                       headers=self._auth, timeout=(5, 600)) as r:
             # The stream is UTF-8, but says no charset, and requests then
             # reads text/* as Latin-1: "£8,400" came back as "Â£8,400".
             r.encoding = "utf-8"
@@ -237,7 +247,8 @@ class LlamaServerEngine:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key or ""):
             return False
         try:
-            r = _http().post(f"{self._base}/slots/0?action=save", json={"filename": key + ".bin"}, timeout=120)
+            r = _http().post(f"{self._base}/slots/0?action=save", json={"filename": key + ".bin"},
+                             headers=self._auth, timeout=120)
         except Exception:           # noqa: BLE001
             return False
         if r.status_code != 200:
@@ -257,7 +268,7 @@ class LlamaServerEngine:
             return False
         try:
             r = _http().post(f"{self._base}/slots/0?action=restore", json={"filename": key + ".bin"},
-                             timeout=120)
+                             headers=self._auth, timeout=120)
         except Exception:           # noqa: BLE001
             return False
         return r.status_code == 200

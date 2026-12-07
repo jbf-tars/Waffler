@@ -97,6 +97,29 @@ def test_the_server_listens_on_this_computer_only_and_fits_itself_to_the_card(en
     assert cmd[cmd.index("-c") + 1] == str(srv.N_CTX) and cmd[cmd.index("-np") + 1] == "1"
 
 
+def test_nothing_but_waffler_can_use_the_server(engine):
+    """Security review 7 Dec 2026 (D1): llama-server was started with no --api-key, so while
+    the writing model was loaded any program on the computer, and any web page that found the
+    port (llama.cpp's server answers cross-origin requests by default), could run the model,
+    read /props and /slots, and save, restore or erase what the slot holds (--slot-save-path is
+    set). Now each start has a random key and every request but /health must carry it."""
+    import requests
+    e = engine()
+    cmd = engine.seen["cmd"]
+    key = cmd[cmd.index("--api-key") + 1]
+    assert len(key) >= 32
+    base = e._base
+    assert requests.get(base + "/health", timeout=5).status_code == 200      # readiness needs no key
+    assert requests.get(base + "/slots", timeout=5).status_code == 401
+    assert requests.post(base + "/v1/chat/completions", timeout=5,
+                         json={"messages": [{"role": "user", "content": "hi"}]}).status_code == 401
+    assert requests.post(base + "/slots/0?action=erase", json={}, timeout=5).status_code == 401
+    # Waffler itself still gets its answers and keeps its slot.
+    assert e.chat("s", [{"role": "user", "content": "hi"}], 8, 0.0)["text"]
+    assert e.save_prompt("rules") and e.restore_prompt("rules")
+    assert engine()._key != e._key                                         # a new key for every start
+
+
 def test_the_processor_only_when_asked(engine):
     engine(WAFFLER_LLM_DEVICE="cpu")
     cmd = engine.seen["cmd"]

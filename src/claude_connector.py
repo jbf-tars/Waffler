@@ -638,14 +638,25 @@ def _read_config(path: Path):
     return data, ""
 
 
+def _private_write(path: Path, data: bytes, exclusive: bool = False) -> None:
+    """Write `data` to `path` readable by its owner only (mode 600). Claude's
+    settings hold other connectors' secrets (an "env" with an API key or a
+    token), so neither the file nor its backup may take the default mode."""
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else os.O_TRUNC)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+    os.chmod(path, 0o600)                               # a file that was there kept its old mode
+
+
 def _write_config(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():                                   # keep what was there, once
         backup = path.with_name(path.name + ".before-waffler")
         if not backup.exists():
-            backup.write_bytes(path.read_bytes())
+            _private_write(backup, path.read_bytes(), exclusive=True)
     tmp = path.with_name(path.name + ".waffler-tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _private_write(tmp, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     os.replace(tmp, path)
 
 
