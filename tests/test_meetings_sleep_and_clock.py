@@ -163,3 +163,29 @@ def test_an_edit_made_after_the_clock_went_back_is_not_undone_by_sync(monkeypatc
     store.update_note(note["id"], summary="Notes changed after the clock was put right.")
     store.import_changes(synced)                          # the next sync's pull
     assert store.get_note(note["id"])["summary"] == "Notes changed after the clock was put right."
+
+
+def test_the_last_seconds_of_a_source_ahead_of_the_other_are_kept_at_stop(monkeypatch):
+    """At Stop the last chunk was cut at the length every source had, so
+    whatever one source had beyond a slower one (computer sound arrives a
+    little later than the microphone) was dropped: the last words of the
+    meeting. Now the last chunk takes all of it."""
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=2.0)                  # blocks of 2 s: speech with pauses in it
+    system = FastSource("system", per_pull=2.0)
+    svc = Service(store=store, source_factory=lambda s: [mic, system],
+                  transcribe_backend=lambda a, p, m, l: [{"start": 0.2, "end": len(a) / RATE - 0.2, "text": "Said."}])
+    note = svc.start_recording()
+    assert wait_for(lambda: mic.given >= 10, timeout=10)
+    r = svc.recorder
+    with r._life:
+        r._stop.set()
+        r._thread.join(5)
+        r._buffers["mic"] = np.concatenate([r._buffers["mic"], speech(3.0)])      # 3 s ahead of the system's
+        want = len(r._buffers["mic"]) / RATE
+    real_cut, cuts = r._cut, []
+    r._cut = lambda n: (cuts.append(n / RATE), real_cut(n))
+    svc.stop_recording()
+    assert cuts and cuts[-1] >= want - 0.1, f"the last chunk is {cuts[-1]:.1f} s of the microphone's {want:.1f} s"

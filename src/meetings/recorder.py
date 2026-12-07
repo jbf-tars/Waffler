@@ -967,7 +967,10 @@ class Recorder:
         try:
             self._collect()
             self._take_back_held()
-            length = self._available()
+            # The last chunk takes all of every source: one ahead of another
+            # (computer sound arrives a little later) keeps its last words,
+            # and the one behind is filled with silence (_cut).
+            length = max((len(b) for b in self._buffers.values()), default=0)
             if length > 0:
                 self._cut(length)
         except Exception:  # noqa: BLE001 - what could not be cut stays in memory below
