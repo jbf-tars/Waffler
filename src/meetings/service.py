@@ -24,6 +24,25 @@ from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 # stays once the meeting is finished: the recording stops there.
 INTERRUPTED_START = "Waffler closed while this was recording."
 INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
+# A recording of at least this long in which nothing with a voice was ever
+# heard says so, rather than looking like a note nobody recorded.
+NO_SPEECH_AFTER_S = 5.0
+NO_SPEECH = ("No speech was heard in this recording. If someone spoke, check that the microphone "
+             "isn't muted and that the right one is chosen.")
+
+
+def is_transcript_error(text: str) -> bool:
+    """Is this a meeting's error about its audio not being written down yet
+    (a failed or waiting transcription, audio not yet saved)? Those stop
+    being true once the whole transcript is in. Errors about the notes, and
+    "Waffler closed while this was recording", are not."""
+    if not text or text.startswith(INTERRUPTED_START):
+        return False
+    from . import recorder, transcribe
+    return text in (WAITING, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN) \
+        or text in transcribe.FAILURE_MESSAGES \
+        or text.startswith(("Transcription failed (", "Couldn't finish this meeting:",
+                            "On-device transcription failed"))
 
 
 def _take_tail(tail: Path, wait: Path) -> None:
@@ -221,18 +240,23 @@ class Service:
     def _drop_old_tails(self) -> None:
         """A ".tail", or the ".tail.tmp" saving one left, beside the chunk
         that holds its audio (Windows would not let it be deleted at the
-        time): removed now. One with no such chunk is left alone. Never
-        raises."""
+        time): removed now. A ".tail" with no such chunk holds audio that is
+        nowhere else (its chunk was only in memory when Waffler closed: a
+        full disk): it waits to be written down, as after a crash. Nothing
+        is being recorded yet, so no tail here is still being written.
+        Never raises."""
         try:
             for tail in (data_dir() / "audio").glob("*/s*_*.tail*"):
                 if not tail.name.endswith((".tail", ".tail.tmp")):
                     continue
                 stem = tail.name[:tail.name.rindex(".tail")]
-                if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
-                    try:
+                try:
+                    if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
                         tail.unlink(missing_ok=True)
-                    except OSError:
-                        pass                       # still held: next start
+                    elif tail.name.endswith(".tail"):
+                        _take_tail(tail, tail.parent / (stem + ".wait.flac"))
+                except OSError:
+                    pass                           # still held: next start
         except Exception:  # noqa: BLE001
             pass
 
@@ -432,30 +456,42 @@ class Service:
         return self.store.get_note(note_id) if note_id else {}
 
     def _after_recording(self, note_id: str) -> None:
+        """A meeting's transcript is whole (nothing waits to be written down):
+        its notes now. An error about its audio not being written down yet is
+        no longer true, so it goes; one saying Waffler closed during it stays."""
         note = self.store.get_note(note_id)
         if not note or note["deleted"]:
             # Deleted while it was still being written down: what the
             # recorder saved since then goes too.
             self.delete_audio(note_id)
             return
+        state = self.recorder.state()
+        if state.get("recording") and state.get("note_id") == note_id:
+            return                                # resumed meanwhile: finished again when that recording stops
         speakers.settle(self.store, note_id)      # voices that are one joined, numbered 1, 2, 3
         has_text = bool(self.store.segments(note_id))
         settings = self.store.settings()
+        error = "" if is_transcript_error(note["error"]) else note["error"]
         if has_text and settings.get("auto_enhance", True):
             if self.llm_backend is None and not llm.can_write(settings):
                 # No key (Waffler used on this computer only, say): the
                 # meeting is finished with its transcript and one plain line
                 # where the notes would be. Nothing is asked, nothing fails,
-                # and no transcription error already noted is covered up.
-                note = self.store.get_note(note_id) or {}
-                self.store.update_note(note_id, status="ready",
-                                       error=note.get("error") or llm.NOTES_NEED_KEY)
+                # and no error still true is covered up.
+                self.store.update_note(note_id, status="ready", error=error or llm.NOTES_NEED_KEY)
                 self._retry_done(note_id)
                 self.sync_soon()
                 return
+            if error != note["error"]:
+                self.store.update_note(note_id, touch=False, error=error)
             self._enhance(note_id, written_down=True)
         else:
-            self.store.update_note(note_id, status="ready")
+            if not has_text and not error and not self.has_audio(note_id) \
+                    and settings.get("keep_audio", True) and (note.get("duration_s") or 0) >= NO_SPEECH_AFTER_S:
+                # Recorded, and nothing with a voice in it was ever kept: the
+                # page would otherwise say "Nothing recorded on this note yet".
+                error = NO_SPEECH
+            self.store.update_note(note_id, status="ready", error=error)
             self._retry_done(note_id)
 
     def state(self) -> dict:
