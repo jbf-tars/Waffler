@@ -744,6 +744,7 @@ class Recorder:
         # (flush_unsaved), so it is never dropped while Waffler is open.
         self._unsaved: list[_Unsaved] = []
         self._unsaved_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._flushed_at = 0.0
         # A recording's end the database refused (locked, full): {note id:
         # (session id, length)}, put right before the meeting is finished.
@@ -1049,7 +1050,12 @@ class Recorder:
         stored already (dropped then if audio is not kept). A meeting whose
         recording has ended and whose audio now waits on disk is finished
         (its waiting chunks written down, then its notes). Returns how many
-        are still held. Never raises."""
+        are still held. Never raises. One at a time (the recording's loop,
+        the worker and Stop all call it): two never write one file at once."""
+        with self._flush_lock:
+            return self._flush_unsaved()
+
+    def _flush_unsaved(self) -> int:
         with self._unsaved_lock:
             items = list(self._unsaved)
         if not items:
