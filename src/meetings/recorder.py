@@ -1327,13 +1327,14 @@ class Recorder:
             except Exception:  # noqa: BLE001 - held open (Windows)
                 if _take_over(path) or path in self._tails:
                     saved.add(path)
-        self._retry_stale_tails()
-        for old in self._tails - saved:
-            try:
-                old.unlink(missing_ok=True)
-            except OSError:                            # held open (Windows): tried again next time
-                saved.add(old)
+        # The tails saved before, under an older start (a chunk was cut since,
+        # so their audio is in it): removed now that the new ones are on disk,
+        # with any .tmp a held one left; one held open (Windows) is tried
+        # again later (_retry_stale_tails).
+        self._stale_tails |= self._tails - saved
+        self._stale_tails -= saved                     # a tail saved just now is never one to remove
         self._tails = saved
+        self._retry_stale_tails()
 
     def _drop_tails(self) -> None:
         """The saved tails are in a chunk now. One that cannot be deleted yet
