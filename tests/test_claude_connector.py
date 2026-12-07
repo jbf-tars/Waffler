@@ -221,6 +221,27 @@ def test_connect_adds_one_entry_and_keeps_everything_else(home):
     assert json.loads(backup.read_text()) == {"theme": "dark", "mcpServers": {"other": {"command": "x"}}}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX; Windows keeps the folder's access list")
+def test_connect_never_leaves_claudes_settings_readable_by_others(home):
+    """Security review 7 Dec 2026 (D2): Claude's settings file holds other connectors' secrets
+    (their "env" often carries an API key or a token) and is kept 600 by people who know that.
+    Waffler rewrote it, and wrote its one backup copy, with the default mode (644 under the usual
+    umask): readable by every other account on the computer wherever the folder is."""
+    secret = {"mcpServers": {"github": {"command": "gh-mcp", "env": {"GITHUB_TOKEN": "t" * 40}}}}
+    cfg(home).write_text(json.dumps(secret))
+    os.chmod(cfg(home), 0o600)
+    old = os.umask(0o022)
+    try:
+        assert cc.connect()["ok"]
+        assert cc.disconnect()["ok"]
+    finally:
+        os.umask(old)
+    backup = home["claude"] / "claude_desktop_config.json.before-waffler"
+    for path in (cfg(home), backup):
+        assert oct(os.stat(path).st_mode & 0o777) == oct(0o600), path.name
+    assert json.loads(backup.read_text()) == secret
+
+
 def test_connect_with_no_settings_file_yet(home):
     assert not cfg(home).exists()
     assert cc.connect()["ok"]
