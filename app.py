@@ -11387,4 +11387,14 @@ def main():
 
 
 if __name__ == "__main__":
+    # `--load-check`: every line above ran, so this build can start. Asked of a
+    # built app by scripts/check_built_app.py; opens no window, records nothing.
+    # (--self-check answers near the top of this file, before most of it loads,
+    # so it could pass on a build that then failed here.)
+    if "--load-check" in sys.argv:
+        try:
+            print(json.dumps({"loaded": True}))
+        except Exception:
+            pass                      # a windowed build may have nowhere to print
+        sys.exit(0)
     main()

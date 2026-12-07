@@ -18,9 +18,11 @@ made for this run (never the person's):
      build carries FFmpeg);
   3. `--mcp`: the connector Claude starts answers `initialize`, `tools/list`
      and `tools/call` over a meeting and three dictations put there first.
+  4. `--load-check`: the whole of app.py loads, so the build can start (the
+     first three all answer before most of app.py has run).
 
 No window, no shortcut, no connection, so it is safe on a build machine and
-beside a running Waffler. Exit code 0 when both pass. The pills are checked
+beside a running Waffler. Exit code 0 when all pass. The pills are checked
 separately, on a Mac with a screen: scripts/drive_overlay.py --app.
 """
 import json
@@ -170,6 +172,11 @@ def main() -> int:
     found = json.dumps(replies.get(4, {}).get("result", {}))
     check("--mcp: tools/call search_dictations finds the dictation",
           "Send the invoice on Monday" in found and "Book the van" not in found)
+
+    # the whole of app.py loads: the build can start (opens no window)
+    done = subprocess.run([str(exe), "--load-check"], env=env, capture_output=True, timeout=180)
+    check("--load-check: the app loads all the way to its start", done.returncode == 0,
+          (done.stderr or done.stdout)[-400:].decode("utf-8", "replace") if done.returncode else "")
 
     print(f"--- {'all passed' if not failed else str(len(failed)) + ' failed'}; data folder: {data}")
     return 1 if failed else 0

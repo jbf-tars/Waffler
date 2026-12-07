@@ -58,3 +58,23 @@ def test_app_loads_in_its_own_process(tmp_path):
     )
     out = (done.stdout or "") + (done.stderr or "")
     assert done.returncode == 0 and "app loaded" in out, out[-3000:]
+
+
+def test_load_check_flag_answers_and_exits_without_starting(tmp_path):
+    """`app.py --load-check` is what scripts/check_built_app.py asks a built
+    app: it must load everything, say so, and exit 0 without calling main()."""
+    env = {k: v for k, v in os.environ.items() if k not in _KEY_VARS}
+    env["WAFFLER_DATA_DIR"] = str(tmp_path / "data")
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
+    done = subprocess.run([sys.executable, str(ROOT / "app.py"), "--load-check"],
+                          cwd=str(ROOT), env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=180)
+    out = (done.stdout or "") + (done.stderr or "")
+    assert done.returncode == 0 and '{"loaded": true}' in out, out[-3000:]
+    assert "Window closed." not in out          # main() never ran
+
+
+def test_built_app_check_asks_for_the_load_check():
+    text = (ROOT / "scripts" / "check_built_app.py").read_text(encoding="utf-8")
+    assert '"--load-check"' in text
