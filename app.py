@@ -6638,6 +6638,64 @@ class WafflerPipeline:
             pass
         return True, False
 
+    def _release_window(self):
+        """The window in front as a take ends (Windows: its handle; a Mac has
+        none and gives None). Never raises."""
+        try:
+            return self.clipboard.get_focused_window()
+        except Exception:
+            return None
+
+    def _front_app_now(self):
+        """The app in front now, as an AppContext (UNKNOWN when it cannot be
+        told). No window title: only which app it is. Never raises."""
+        try:
+            return _text_context.frontmost_app(read_title=False)
+        except Exception:
+            return _text_context.UNKNOWN
+
+    def _moved_on(self, ctx) -> bool:
+        """Is another app in front now than ``ctx``, the one in front when
+        the take ended? Only when both are known: not knowing is no reason to
+        hold back a paste the person is waiting for. Letter case is ignored
+        (Windows gives a program's name). Never raises."""
+        try:
+            now = self._front_app_now()
+            if not (ctx is not None and ctx.known and now.known):
+                return False
+
+            def key(c):
+                return ((c.bundle_id or "").strip().lower(), (c.name or "").strip().lower())
+
+            if key(now) == key(ctx):
+                return False
+            _log_to_file("[paste] another app is in front than when the take ended; not typed")
+            return True
+        except Exception as e:
+            _log_to_file(f"[paste] app check skipped ({type(e).__name__})")
+            return False
+
+    def _keep_on_clipboard(self, run, text: str) -> bool:
+        """The person moved to another app while the dictation was turned into
+        text: put the words on the clipboard (nothing is typed) and say so.
+        True when they are on the clipboard. They are in the Journal either
+        way (the caller saves them)."""
+        _copy = run.call(self.clipboard.copy, text, stage=_pw.PASTING,
+                         deadline=_pw.PASTE_DEADLINE_S)
+        copied = bool(_copy.ok and _copy.value)
+        platform = "darwin" if _platform.system() == "Darwin" else "win32"
+        heading, body = _user_messages.dictation_moved_on_message(platform, copied)
+        try:
+            if self._toast_allowed("paste_moved_on"):
+                self.overlay.show_toast(style="warn", heading=heading, body=body,
+                                        buttons=[{"label": "Show in Journal", "action": "open_journal",
+                                                  "kind": "primary"},
+                                                 {"label": "Dismiss", "action": "dismiss",
+                                                  "kind": "secondary"}])
+        except Exception as e:
+            _log_to_file(f"[paste] moved-on message failed: {type(e).__name__}")
+        return copied
+
     def _remember(self, text: str):
         """Keep the newest result for "Paste last", and refresh the tray menu."""
         self._last_result.set(text)
@@ -8172,14 +8230,22 @@ class WafflerPipeline:
 
         # Snapshot the paste target NOW. self._prev_window is overwritten by
         # the next press, so reading it later could send this dictation's paste
-        # into the window the user opened for the following one.
-        _target_window = self._prev_window
+        # into the window the user opened for the following one. The window in
+        # front as the take ended comes first (Windows: the paste brings it
+        # forward again): with hands-free the take may have started in another
+        # window, and the words go where the person stopped it, as on a Mac.
+        _target_window = self._release_window() or self._prev_window
         # The app that was in front when this press began (for the Journal
         # and the clean-up), and the name of this take's kept recording once
         # there is one.
         _target_ctx = self._press_target(processing_id)
         _target_app = _target_ctx.name
         run.app_context = _target_ctx
+        # The app in front as the take ended: the one the words are for (with
+        # hands-free the person may start anywhere and click into the right
+        # box before stopping). If another one is in front when the words are
+        # ready, nothing is typed into it (see _moved_on).
+        _release_ctx = self._front_app_now()
         _ring_name = ""
         # Set once the styled text is on the clipboard (not after a paste
         # that put the user's own clipboard back). After that point the error
@@ -8746,7 +8812,17 @@ class WafflerPipeline:
             _paste_label = _history_meta.PASTE_NOT_PASTED     # for the Journal entry
             if _policy["paste"]:
                 stored = self._read_settings()
-                if stored.get("auto_paste", True):
+                if stored.get("auto_paste", True) and self._moved_on(_release_ctx):
+                    # Another app is in front now than when the take ended:
+                    # the person moved on while it was turned into text.
+                    # Nothing is typed into it (a Transform and a Command
+                    # already refused this); the words go on the clipboard
+                    # and are in the Journal below.
+                    _clipboard_written = self._keep_on_clipboard(run, styled)
+                    _paste_label = (_history_meta.PASTE_COPIED if _clipboard_written
+                                    else _history_meta.PASTE_NOT_PASTED)
+                    _step_ran = _clipboard_written
+                elif stored.get("auto_paste", True):
                     # _target_window, not self._prev_window: the latter now
                     # belongs to whatever the user pressed most recently.
                     _ticket = _pasteboard.PasteTicket()

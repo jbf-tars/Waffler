@@ -86,6 +86,9 @@ PIPELINE_METHODS = (
     "_collect_late_words", "_late_words_arrived", "_keep_late_recording",
     # Safe paste (src/pasteboard.py), "Paste last", the hotkey's permission check.
     "_read_settings", "_show_toast_safe", "_settle_paste", "_announce_paste_failure",
+    # Nothing is typed into an app the person moved to while the words were
+    # being made (the dictation audit, December 2026).
+    "_front_app_now", "_moved_on", "_keep_on_clipboard", "_release_window",
     "_remember", "forget_last_result", "last_transcript_titles", "paste_last", "copy_last",
     "_announce_permission_problem", "_permissions_block_recording",
     # The notifier (src/notifier.py): every toast asks first. Sound cues
