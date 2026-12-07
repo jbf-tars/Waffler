@@ -2003,7 +2003,6 @@ class Api:
 
     def get_fn_key_state(self) -> dict:
         """Return current hotkey press state (Fn on Mac, Win+Ctrl on Windows)."""
-        global _wizard_step2_monitor
         try:
             # Check wizard Step 2 monitor first (used during setup)
             if _wizard_step2_monitor:
@@ -2403,7 +2402,6 @@ class Api:
 
     def demo_overlay_show(self) -> dict:
         """Show overlay with mic feedback for wizard demo (Step 4)."""
-        global _pipeline
         try:
             if _pipeline and _pipeline.overlay:
                 _pipeline.overlay.show()
@@ -2417,7 +2415,6 @@ class Api:
 
     def demo_overlay_hide(self) -> dict:
         """Hide overlay after wizard demo."""
-        global _pipeline
         try:
             if _pipeline and _pipeline.overlay:
                 _pipeline.overlay.hide()
@@ -4364,7 +4361,7 @@ class Api:
             cancel = _ah.cancel_key_of(stored)
             cancel_display = _ah.display([cancel], _platform.system())
             if _platform.system() == "Windows":
-                from windows_hotkey import KEY_TO_VK, DEFAULT_HOTKEY, MODIFIER_KEYS
+                from windows_hotkey import KEY_TO_VK, DEFAULT_HOTKEY
             else:
                 # Mac: Default to Fn (only reliable option until modifier detection is fixed)
                 if not keys:
@@ -4382,7 +4379,7 @@ class Api:
             from hotkey_rules import display as _hk_display, WINDOWS as _HK_WIN
             return {"ok": True, "keys": keys, "display": _hk_display(keys, _HK_WIN),
                     "cancel_key": cancel, "cancel_display": cancel_display}
-        except Exception as e:
+        except Exception:
             return {"ok": True, "keys": ["win", "ctrl"], "display": "Win + Ctrl"}
 
     def save_hotkey_config(self, keys) -> dict:
@@ -5691,7 +5688,7 @@ def _wizard_on_release():
                         is_silent = False
                         break
                 if is_silent:
-                    _log_to_file(f"Wizard: no speech window detected")
+                    _log_to_file("Wizard: no speech window detected")
             except Exception:
                 pass
 
@@ -11313,7 +11310,6 @@ def main():
             return
         try:
             import ctypes
-            from ctypes import wintypes
             user32 = ctypes.windll.user32
 
             ico_path = _app_icon_path()
@@ -11324,7 +11320,6 @@ def main():
             ico_str = str(ico_path)
             IMAGE_ICON = 1
             LR_LOADFROMFILE = 0x0010
-            LR_DEFAULTSIZE = 0x0040
 
             # Load large (32x32) and small (16x16) icons
             big = user32.LoadImageW(0, ico_str, IMAGE_ICON, 32, 32,
