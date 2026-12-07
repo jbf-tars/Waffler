@@ -3796,7 +3796,11 @@ class WhisperTranscriber:
         print(f"📡 OpenAI Whisper API...")
         upload = _upload_file(audio_bytes)
         try:
-            vocab    = load_vocab()
+            # gpt-transcribe is a GPT language model that reads the prompt as
+            # text: a writing model, so it is not told the words that are or
+            # sound like everyday words ("Nour" for "our"), as Waffler Plus is
+            # not (llm_safe_vocab; the dictation audit, December 2026).
+            vocab    = llm_safe_vocab(load_vocab())
             hint     = vocab_prompt_hint(vocab)
             settings = load_settings()
             lang     = _resolve_language(settings.get("language"))
