@@ -257,7 +257,7 @@ def test_naming_one_voice_offers_the_name_for_the_same_voice_heard_as_another(st
 
 def test_a_moved_line_stays_and_lines_of_the_same_voice_follow(store):
     note = meeting(store, "Call", [(1, 6), (2, 6), (1, 5), (2, 5), (2, 6)])
-    a, b = speaker_of(store, note, 0), speaker_of(store, note, 1)
+    a = speaker_of(store, note, 0)
     segs = store.segments(note)
     with store._write:                                 # the grouping heard both voices as one
         store.db.execute("UPDATE segments SET speaker=? WHERE note_id=?", (a, note))
@@ -272,7 +272,7 @@ def test_a_moved_line_stays_and_lines_of_the_same_voice_follow(store):
 
 def test_a_moved_line_teaches_the_named_voice(store):
     note = meeting(store, "Call", [(1, 6), (2, 6), (1, 5), (2, 5)])
-    a, b = speaker_of(store, note, 0), speaker_of(store, note, 1)
+    a = speaker_of(store, note, 0)
     S.rename(store, note, a, "Sarah")
     pid = PM.find(store, "Sarah")
     before = PM.print_of(store, pid, "model-test")["seconds"]

@@ -321,7 +321,9 @@ def cmd_room(args) -> dict:
 # ── voice memory across meetings ───────────────────────────────────────────
 
 def cmd_memory(args) -> dict:
-    from src.meetings import speakers as S
+    """Older, simpler form of scripts/eval_people.py run: names offered or
+    given by voice in later cases, right or wrong."""
+    from src.meetings import people_memory as PM, speakers as S
     from src.meetings.store import Store
     emb = get_embedder(args.embedder)
     store = Store(Path(tempfile.mkdtemp(prefix="evalmem_")) / "m.db")
@@ -332,13 +334,13 @@ def cmd_memory(args) -> dict:
         hyp, store, note_id = run_case(audio, ref, emb, store=store, note_title=case.name)
         # who each speaker really is: the reference voice with most of their time
         truth = _truth(ref["turns"], hyp, names)
-        named_before = {r["name"] for r in store.db.execute("SELECT DISTINCT name FROM known_voices")}
+        named_before = {p["name"] for p in PM.everyone(store)}     # people known by voice (people_memory.py)
         page = S.for_page(store, note_id)
         for spk in page["speakers"]:
             real = truth.get(spk["id"])
             if real and real in named_before:
                 could += 1
-            hints = [h["name"] for h in spk["hints"] if h["why"] == "voice"]
+            hints = [spk["name"]] if spk.get("recognised") else [h["name"] for h in spk["hints"] if h["why"] == "voice"]
             if hints:
                 offered_to += 1
                 if real and hints[0] == real:
