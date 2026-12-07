@@ -41,6 +41,41 @@ RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0, 30.0)
 # Only one still gone after this is shown as lost.
 LOST_NOTICE_S = 5.0
 _LABEL = {"mic": "Microphone", "system": "System audio"}
+# Computer sound fills a gap in what it hears with silence, to stay in step
+# with the microphone (nothing playing sends nothing). A gap longer than this
+# is not filled whole: it only happens when Waffler could not run at all (on
+# Windows the clock keeps counting while the computer sleeps), and twelve
+# hours asleep would otherwise ask for twelve hours of silence at once (8 GB).
+MAX_FILL_S = 30.0
+# The same for a source that comes back with no other source to line up
+# with: the gap it left is filled with silence up to this long, and the
+# meeting says nothing was recorded for the rest.
+MAX_GAP_S = 600.0
+ASLEEP = "Nothing was recorded for {gap} (the computer may have been asleep)."
+# Shown once when the recording's own loop keeps failing (it carries on).
+RECORDING_TROUBLE = ("Something keeps going wrong while recording. What was recorded so far is "
+                     "saved; stop and start again if this stays.")
+_TROUBLE_TICKS = 25                     # failed ticks in a row (5 s) before saying so
+
+
+def _fill_gap(src, data: np.ndarray) -> np.ndarray:
+    """Computer sound (SystemSource, MacSystemSource): silence where nothing
+    played, so this source stays in step with the microphone. A gap longer
+    than MAX_FILL_S (Waffler could not run: the computer slept) is filled
+    only that far and the rest is let go, never allocated."""
+    src._received += len(data)
+    expected = int((time.monotonic() - src._t0) * src._rate)
+    missing = expected - src._received
+    if missing > src._rate * MAX_FILL_S:
+        skipped = missing - int(src._rate * MAX_FILL_S)
+        src._received += skipped                 # not heard and not filled: the computer was away
+        missing -= skipped
+    if missing > src._rate * 0.3:                # nothing was playing: fill the gap
+        pad = missing - int(src._rate * 0.1)
+        data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
+            else np.zeros(pad, dtype=np.float32)
+        src._received += pad
+    return src._resampler.feed(data)
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -304,15 +339,7 @@ class SystemSource(Source):
         with self._lock:
             blocks, self._blocks = self._blocks, []
         data = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
-        self._received += len(data)
-        expected = int((time.monotonic() - self._t0) * self._rate)
-        missing = expected - self._received
-        if missing > self._rate * 0.3:           # nothing was playing: fill the gap
-            pad = missing - int(self._rate * 0.1)
-            data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
-                else np.zeros(pad, dtype=np.float32)
-            self._received += pad
-        return self._resampler.feed(data)
+        return _fill_gap(self, data)              # nothing was playing: silence in its place
 
 
 def _mac_helper_path():
@@ -465,15 +492,7 @@ class MacSystemSource(Source):
         with self._lock:
             blocks, self._blocks = self._blocks, []
         data = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
-        self._received += len(data)
-        expected = int((time.monotonic() - self._t0) * self._rate)
-        missing = expected - self._received
-        if missing > self._rate * 0.3:
-            pad = missing - int(self._rate * 0.1)
-            data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
-                else np.zeros(pad, dtype=np.float32)
-            self._received += pad
-        return self._resampler.feed(data)
+        return _fill_gap(self, data)
 
 
 def list_microphones() -> list[dict]:
@@ -1103,6 +1122,12 @@ class Recorder:
                 target = max(others) if others else \
                     int((now - self._state.started) * RATE) - self._consumed
                 gap = target - len(held) - len(buf)          # the held sound ends now, as the others do
+                if not others and gap > MAX_GAP_S * RATE:
+                    # Nothing to line up with and a gap longer than any lost
+                    # device leaves: the computer slept (Windows counts that
+                    # time). Silence up to MAX_GAP_S, and the meeting says so.
+                    self._warn(ASLEEP.format(gap=clock_text(gap / RATE)))
+                    gap = int(MAX_GAP_S * RATE)
                 self._buffers[name] = np.concatenate(
                     [buf, np.zeros(max(0, gap), dtype=np.float32), held])
                 note = down["back"]
@@ -1137,15 +1162,22 @@ class Recorder:
         down["back"] = note
 
     def _run(self) -> None:
+        failed = 0
         while not self._stop.wait(_TICK_S):
             try:
                 self._tick()
+                failed = 0
             except Exception:  # noqa: BLE001 - one bad moment never ends the recording
-                pass
+                failed += 1
+                if failed == _TROUBLE_TICKS:           # but one that stays is said, not hidden
+                    self._warn(RECORDING_TROUBLE)
 
     def _tick(self) -> None:
         self._collect()
-        self._supervise()
+        try:
+            self._supervise()
+        except Exception:  # noqa: BLE001 - a source that cannot be started again never stops the cutting
+            pass
         if self._unsaved and time.monotonic() - self._flushed_at >= TAIL_EVERY_S:
             self.flush_unsaved()                       # room on the disk again?
         if self._available() >= CHUNK_MAX_S * RATE:

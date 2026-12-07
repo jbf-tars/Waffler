@@ -145,3 +145,29 @@ def test_a_meeting_resumed_while_it_is_still_being_finished_is_not_called_ready(
         hold.set()
         svc.stop_recording()
     assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+
+
+def test_a_recording_loop_that_keeps_failing_says_so(monkeypatch):
+    """The loop that cuts the audio carries on through a bad moment, but one
+    that fails every time (here: choosing where to cut) is said, not hidden."""
+    isolate(monkeypatch)
+    from meetings import recorder as rec
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend())
+
+    real, bad = rec.audioproc.quiet_cut, {"on": True}
+
+    def broken(*a, **k):
+        if bad["on"]:
+            raise ValueError("bad moment")
+        return real(*a, **k)
+    monkeypatch.setattr(rec.audioproc, "quiet_cut", broken)
+    svc.start_recording()
+    try:
+        assert wait_for(lambda: rec.RECORDING_TROUBLE in svc.state()["warnings"], timeout=15), \
+            svc.state()["warnings"]
+    finally:
+        bad["on"] = False
+        svc.stop_recording()
