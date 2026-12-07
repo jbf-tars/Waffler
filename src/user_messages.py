@@ -355,6 +355,13 @@ def dictation_moved_on_message(platform: str, copied: bool):
             "They're in the Journal.")
 
 
+def superseded_kept_message():
+    """(heading, body) for a dictation that was not pasted because a newer
+    one started before its words were ready. They are in the Journal."""
+    return ("An earlier dictation wasn't pasted",
+            "You started a new one before it was ready, so its words are in the Journal.")
+
+
 def paste_timed_out_message(platform: str):
     """(heading, body) when the paste took too long and Waffler stopped waiting."""
     return ("Not pasted",

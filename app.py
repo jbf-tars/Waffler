@@ -6638,6 +6638,34 @@ class WafflerPipeline:
             pass
         return True, False
 
+    def _tell_superseded_later(self, wait_s: float = 120.0):
+        """An older dictation finished after a newer take had started: its
+        words are in the Journal but were not pasted. Say so once the newer
+        take is over and nothing is being processed (waiting ``wait_s`` at
+        most), on a thread of its own. Never raises."""
+        def wait_and_tell():
+            try:
+                end = time.monotonic() + wait_s
+                while time.monotonic() < end:
+                    if not self.is_recording and self._watchdog.current_run() is None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    _log_to_file("[pipeline] an earlier dictation is in the Journal, not pasted "
+                                 "(no quiet moment to say so)")
+                    return
+                if self._toast_allowed("superseded_kept"):
+                    heading, body = _user_messages.superseded_kept_message()
+                    self._show_toast_safe("warn", heading, body, buttons=[
+                        {"label": "Show in Journal", "action": "open_journal", "kind": "primary"},
+                        {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
+            except Exception as e:
+                _log_to_file(f"[pipeline] superseded notice skipped ({type(e).__name__})")
+        try:
+            threading.Thread(target=wait_and_tell, daemon=True, name="SupersededNotice").start()
+        except RuntimeError:
+            pass
+
     def _release_window(self):
         """The window in front as a take ends (Windows: its handle; a Mac has
         none and gives None). Never raises."""
@@ -9036,6 +9064,12 @@ class WafflerPipeline:
                 _log_to_file(f"[quality] assessment failed: {_e}")
             _saved = append_history_safely(item)
             _history_written = _saved
+            if (_saved and _policy["reason"] == "superseded" and not _esc_kept
+                    and not run.abandoned):
+                # A newer take started before these words were ready, so they
+                # were not pasted. Said once that one is over (never while the
+                # person speaks, nor over its pill), so they are not just missing.
+                self._tell_superseded_later()
             if _esc_kept:
                 # Said only while this dictation still owns the pill.
                 if self._run_is_current(run) and self._toast_allowed("cancelled_kept"):
