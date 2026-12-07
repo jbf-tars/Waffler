@@ -207,6 +207,16 @@ def test_saying_no_to_a_suggestion_is_remembered(store):
     assert page(store, fri)[speaker_of(store, fri, 0)]["hints"] == []             # not offered again
 
 
+def test_a_recognised_name_taken_off_is_not_given_back_when_the_meeting_settles_again(store):
+    named_week(store)
+    tue = meeting(store, "Tuesday", [(1, 6), (3, 6), (1, 5), (3, 5)], seed=16)
+    s = speaker_of(store, tue, 0)
+    assert page(store, tue)[s]["name"] == "Sarah"
+    S.rename(store, tue, s, "")
+    S.settle(store, tue)                                                          # a resumed recording ends
+    assert page(store, tue)[s]["name"] == "" and not page(store, tue)[s]["recognised"]
+
+
 def test_taking_a_name_off_forgets_that_meetings_sample(store):
     mon = named_week(store)
     pid = PM.find(store, "Sarah")

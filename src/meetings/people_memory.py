@@ -1010,6 +1010,9 @@ def _recognise(store, note_id: str) -> list[dict]:
     have = links(store, note_id)
     me_id = owner(store)
     taken = {w["person_id"] for k, w in have.items() if k in table and table[k]["name"]}
+    said_not: dict[str, set] = {}                      # names the person already said a speaker is not
+    for h in store.db.execute("SELECT id, name FROM speaker_hints WHERE note_id=? AND dismissed=1", (note_id,)):
+        said_not.setdefault(speakers._root(table, h["id"]), set()).add(_norm(h["name"]))
     candidates = []
     for sid, v in vs.items():
         row = table.get(sid)
@@ -1017,6 +1020,7 @@ def _recognise(store, note_id: str) -> list[dict]:
             continue
         ids = [r["person_id"] for r in store.db.execute(
             "SELECT DISTINCT person_id FROM people_samples WHERE kind=?", (v["kind"],))]
+        ids = [i for i in ids if _norm((get(store, i) or {}).get("name", "")) not in said_not.get(sid, set())]
         if not ids:
             continue
         ranked = score_voice(store, v, _priors(store, note_id, ids), ids)
@@ -1086,23 +1090,24 @@ def past_matches(store, person_id: str, limit: int = MAX_PAST) -> list[dict]:
     if not kinds:
         return []
     mine = {r["note_id"] for r in store.db.execute("SELECT note_id FROM speaker_people WHERE person_id=?", (person_id,))}
+    ids_by_kind = {k: [r["person_id"] for r in store.db.execute(
+        "SELECT DISTINCT person_id FROM people_samples WHERE kind=?", (k,))] for k in kinds}
     out = []
     for n in store.db.execute("SELECT id, title, created_at FROM notes WHERE deleted=0 ORDER BY created_at DESC LIMIT 2000"):
         if n["id"] in mine:
             continue
-        lines = store.db.execute("SELECT 1 FROM speaker_lines WHERE note_id=? AND kind IN (%s) LIMIT 1"
-                                 % ",".join("?" * len(kinds)), (n["id"], *kinds)).fetchone()
-        if not lines:
+        kind = _kind_of(store, n["id"], "system")
+        if kind not in kinds:
             continue
         table = speakers.rows(store, n["id"])
-        vs = voices_of(store, n["id"])
-        ids_by_kind: dict[str, list] = {}
-        for sid, v in vs.items():
+        # each speaker's voice as speakers.py keeps it (the same average voices_of makes), read at once
+        for r0 in store.db.execute("SELECT id, side, voice, seconds FROM speaker_voices WHERE note_id=?", (n["id"],)):
+            sid, vec = r0["id"], _vec(r0["voice"])
             row = table.get(sid)
-            if not row or row["name"] or row["me"] or row["merged_into"] or v["kind"] not in kinds:
+            if vec is None or not row or row["name"] or row["me"] or row["merged_into"] or r0["side"] != "system":
                 continue
-            ids = ids_by_kind.setdefault(v["kind"], [r["person_id"] for r in store.db.execute(
-                "SELECT DISTINCT person_id FROM people_samples WHERE kind=?", (v["kind"],))])
+            v = {"vec": vec, "seconds": float(r0["seconds"]), "kind": kind}
+            ids = ids_by_kind[kind]
             ranked = score_voice(store, v, _priors(store, n["id"], ids), ids)
             if not ranked or ranked[0]["person_id"] != person_id:
                 continue
