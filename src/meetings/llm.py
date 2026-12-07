@@ -450,6 +450,9 @@ point in them, correct them against the transcript, and fill in what they left o
 Rules:
 - Only what was said. No invented names, numbers, dates, decisions or actions. If something is \
 unclear in the transcript, say so briefly rather than guessing.
+- Call people what the transcript calls them. A label such as "Speaker 2 (maybe Sarah)" is a \
+guessed name nobody has confirmed: keep the whole label wherever that person comes up ("Speaker 2 \
+(maybe Sarah) to send the contract"), never the name alone.
 - Speech-to-text mishears names and jargon; use the most plausible spelling consistently.
 - Write numbers, money, dates and times as figures (£412,000, 14 January, 3 pm), never spelled out.
 - Be specific and compact: concrete facts, figures, names, decisions and reasons. No filler, no \

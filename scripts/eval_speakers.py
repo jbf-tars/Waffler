@@ -19,17 +19,25 @@ Everything is deterministic and offline. Nothing is sent anywhere.
 
 Use
 ---
-  python scripts/eval_speakers.py make DIR [--seed 7] [--cases 40] [--split dev|test]
+  python scripts/eval_speakers.py make DIR [--seed 7] [--cases 40] [--split dev|test] [--hard]
       Builds a hard synthetic set from macOS `say` voices (similar voices,
       short turns, overlaps, background noise, phone-band audio, loudness
       differences). Voices are cut into two groups (dev / test) so that
-      anything tuned on dev is measured on voices it never saw.
+      anything tuned on dev is measured on voices it never saw. `--hard`:
+      calls with 4 to 8 people on the other side, look-alike pairs (one
+      voice in two accents; a voice and a slightly lower or higher copy of
+      it), more short replies and overlaps (make_hard_case).
   python scripts/eval_speakers.py run DIR [--json]
       Scores every case folder in DIR.
   python scripts/eval_speakers.py memory DIR
       Cross-meeting voice memory: every speaker of every case is named with
       their real name after the case; the names offered in later cases are
       counted right or wrong.
+  python scripts/eval_speakers.py room DIR
+      Every case as heard by the microphone with the room split into
+      voices (split_room_voices): how much of the owner's speech (the voice
+      heard most) would be put under another name, how much of everyone
+      else's still reads "Me", and one-person recordings split at all.
   python scripts/eval_speakers.py real DIR
       Audio with no answer (for example copies of microphone chunks): how
       many voices are found, how much speech the main voice has, and how
@@ -264,10 +272,58 @@ def cmd_run(args) -> dict:
     return table
 
 
+# ── the microphone split into voices (split_room_voices) ───────────────────
+
+def cmd_room(args) -> dict:
+    """Each case as if it were heard by this computer's microphone, with
+    the room split into voices: the voice heard most is "Me" (the owner).
+    owner_misnamed: share of the owner's speech put under another voice's
+    name (the harm the setting risks; 0 with the setting off). others_as_me:
+    share of everyone else's speech still read as "Me" (100 with the
+    setting off). one_voice_split: one-person recordings where anything at
+    all was not "Me"."""
+    emb = get_embedder(args.embedder)
+    owner_s = owner_bad = other_s = other_me = 0.0
+    alone = alone_split = 0
+    for case in cases_in(Path(args.dir)):
+        audio, ref = read_case(case)
+        hyp, store, _ = run_case(audio, ref, emb, source="mic")
+        store.db.close()
+        talk: dict[str, float] = {}
+        for t in ref["turns"]:
+            talk[t["speaker"]] = talk.get(t["speaker"], 0.0) + t["end"] - t["start"]
+        owner = max(talk, key=talk.get)
+        bad = 0.0
+        for ln in hyp:
+            for t in ref["turns"]:
+                o = min(ln["end"], t["end"]) - max(ln["start"], t["start"])
+                if o <= 0:
+                    continue
+                me = ln["speaker"] in ("", "Me")           # a line with no speaker reads "Me" on the microphone
+                if t["speaker"] == owner:
+                    owner_s += o
+                    if not me:
+                        owner_bad += o
+                        bad += o
+                else:
+                    other_s += o
+                    other_me += o if me else 0.0
+        if len(talk) == 1:
+            alone += 1
+            alone_split += bad > 0
+    out = {"owner_misnamed": round(100 * owner_bad / max(owner_s, 1e-9), 2),
+           "others_as_me": round(100 * other_me / max(other_s, 1e-9), 1),
+           "one_voice_cases": alone, "one_voice_split": alone_split}
+    print(json.dumps(out))
+    return out
+
+
 # ── voice memory across meetings ───────────────────────────────────────────
 
 def cmd_memory(args) -> dict:
-    from src.meetings import speakers as S
+    """Older, simpler form of scripts/eval_people.py run: names offered or
+    given by voice in later cases, right or wrong."""
+    from src.meetings import people_memory as PM, speakers as S
     from src.meetings.store import Store
     emb = get_embedder(args.embedder)
     store = Store(Path(tempfile.mkdtemp(prefix="evalmem_")) / "m.db")
@@ -278,13 +334,13 @@ def cmd_memory(args) -> dict:
         hyp, store, note_id = run_case(audio, ref, emb, store=store, note_title=case.name)
         # who each speaker really is: the reference voice with most of their time
         truth = _truth(ref["turns"], hyp, names)
-        named_before = {r["name"] for r in store.db.execute("SELECT DISTINCT name FROM known_voices")}
+        named_before = {p["name"] for p in PM.everyone(store)}     # people known by voice (people_memory.py)
         page = S.for_page(store, note_id)
         for spk in page["speakers"]:
             real = truth.get(spk["id"])
             if real and real in named_before:
                 could += 1
-            hints = [h["name"] for h in spk["hints"] if h["why"] == "voice"]
+            hints = [spk["name"]] if spk.get("recognised") else [h["name"] for h in spk["hints"] if h["why"] == "voice"]
             if hints:
                 offered_to += 1
                 if real and hints[0] == real:
@@ -628,15 +684,144 @@ def make_case(rng, pool: dict, split_voices: list[str], idx: int) -> tuple[np.nd
     return mix, ref
 
 
+def _stretch(a: np.ndarray, factor: float) -> np.ndarray:
+    """The clip played `factor` times faster: pitch and resonances move up
+    together, as from a shorter voice (a different person, alike in accent
+    and manner: the hardest kind to tell apart)."""
+    n = int(len(a) / factor)
+    return np.interp(np.arange(n) * factor, np.arange(len(a)), a).astype(np.float32)
+
+
+VARIANTS = (0.9, 1.1)      # the hard set's extra people: each voice a little lower and higher
+
+
+def with_variants(pool: dict) -> dict:
+    out = dict(pool)
+    for v, clips in pool.items():
+        for f in VARIANTS:
+            out[f"{v}~{f}"] = {k: [_stretch(a, f) for a in c] for k, c in clips.items()}
+    return out
+
+
+def make_hard_case(rng, pool: dict, split_voices: list[str], idx: int) -> tuple[np.ndarray, dict]:
+    """A call with many people on the other side: 4 to 8 voices, look-alike
+    pairs (one voice's UK and US accent, a voice and its lower or higher
+    variant), more short replies and more talking over each other, phone
+    audio and noise. Longer than the ordinary set (4 to 7 minutes)."""
+    n_spk = int(rng.choice([4, 5, 5, 6, 6, 7, 8]))
+    names = list(pool)
+    voices_: list[str] = []
+    if rng.random() < 0.7:                                      # one voice in two accents
+        pairs = [b for b in PAIRED if f"{b} {UK}" in split_voices]
+        b = pairs[int(rng.integers(len(pairs)))]
+        voices_ += [f"{b} {UK}", f"{b} {US}"]
+    if rng.random() < 0.5:                                      # a voice and its variant
+        base = [v for v in split_voices if v not in voices_]
+        v = base[int(rng.integers(len(base)))]
+        voices_ += [v, f"{v}~{VARIANTS[int(rng.integers(len(VARIANTS)))]}"]
+    rest = [v for v in names if v not in voices_ and v.split("~")[0] not in voices_]
+    rng.shuffle(rest)
+    for v in rest:
+        if len(voices_) >= n_spk:
+            break
+        if all(v.split("~")[0] != w.split("~")[0] for w in voices_):
+            voices_.append(v)
+    voices_ = voices_[:n_spk]
+    n_spk = len(voices_)
+    labels = [chr(65 + i) for i in range(n_spk)]
+    tags = ["hard", f"n{n_spk}"]
+    if any("~" in v for v in voices_) or sum(1 for v in voices_ if UK in v or US in v) >= 2:
+        tags.append("similar")
+    phone = {lab: rng.random() < 0.5 for lab in labels}
+    gain = {lab: 10 ** (rng.uniform(-14, 4) / 20) for lab in labels}
+    weights = rng.dirichlet(np.ones(n_spk) * 1.0)
+    overlap_p = 0.3 if rng.random() < 0.7 else 0.0
+    if overlap_p:
+        tags.append("overlap")
+    target = rng.uniform(240, 420)
+    turns, clips, lines = [], [], []
+    t, prev, prev2 = 0.5, None, None
+    used = {v: 0 for v in voices_}
+    while t < target:
+        if prev2 is not None and rng.random() < 0.45:
+            k = prev2
+        else:
+            choices = [i for i in range(n_spk) if i != prev]
+            p = weights[choices] / weights[choices].sum()
+            k = int(rng.choice(choices, p=p))
+        v = voices_[k]
+        short = rng.random() < 0.35
+        if short:
+            parts = [pool[v]["short"][int(rng.integers(len(SHORT)))]]
+        else:
+            m = int(rng.choice([1, 1, 2, 3]))
+            parts = []
+            for _ in range(m):
+                parts.append(pool[v]["long"][used[v] % len(SENTENCES)])
+                used[v] += 1 + int(rng.integers(3))
+        gap = rng.normal(0.3, 0.3)
+        if overlap_p and rng.random() < overlap_p and turns:
+            gap = -rng.uniform(0.3, 1.5)
+        gap = max(gap, 0.05) if gap >= 0 or not overlap_p else gap
+        start = max(0.2, t + gap)
+        cur = start
+        sent_spans = []
+        for j, a in enumerate(parts):
+            if j:
+                cur += rng.uniform(0.15, 0.45)
+            clips.append((labels[k], cur, a))
+            sent_spans.append((cur, cur + len(a) / RATE))
+            cur += len(a) / RATE
+        turns.append({"speaker": labels[k], "start": round(start, 3), "end": round(cur, 3)})
+        group = [sent_spans[0]]
+        for s in sent_spans[1:]:
+            if s[1] - group[0][0] < 9 and rng.random() < 0.6:
+                group.append(s)
+            else:
+                lines.append([group[0][0], group[-1][1]])
+                group = [s]
+        lines.append([group[0][0], group[-1][1]])
+        if short and len(lines) >= 2 and rng.random() < 0.3 and start - lines[-2][1] < 0.6:
+            lines[-2][1] = lines[-1][1]
+            lines.pop()
+        prev2, prev = prev, k
+        t = max(t, cur)
+    total = int((t + 1.0) * RATE)
+    mix = np.zeros(total, dtype=np.float32)
+    for lab, at, a in clips:
+        x = _phone(a) if phone[lab] else a
+        x = x * gain[lab]
+        i = int(at * RATE)
+        mix[i:i + len(x)] += x[:total - i]
+    speech_rms = float(np.sqrt(np.mean(mix[mix != 0] ** 2))) if np.any(mix) else 0.1
+    if rng.random() < 0.7:
+        snr = rng.uniform(6, 20)
+        tags.append("noisy" if snr < 12 else "noise")
+        mix += _pink(total, rng) * speech_rms / (10 ** (snr / 20))
+    else:
+        mix += _pink(total, rng) * speech_rms / (10 ** (45 / 20))
+    peak = float(np.abs(mix).max())
+    if peak > 0.99:
+        mix *= 0.99 / peak
+    jit = lambda: float(rng.uniform(-0.15, 0.15))  # noqa: E731
+    lines = [{"start": round(max(0.0, a + jit()), 3), "end": round(b + jit(), 3)} for a, b in lines]
+    lines = [ln for ln in lines if ln["end"] - ln["start"] > 0.2]
+    ref = {"turns": turns, "lines": lines, "chunk_s": float(rng.choice([15, 20, 25, 28])), "tags": tags,
+           "names": {lab: v for lab, v in zip(labels, voices_)}}
+    return mix, ref
+
+
 def cmd_make(args) -> None:
     import soundfile as sf
     out = Path(args.dir)
     out.mkdir(parents=True, exist_ok=True)
     split_voices = voice_names(args.split)
     pool = render(Path(args.cache), split_voices)
+    if args.hard:
+        pool = with_variants(pool)
     rng = np.random.default_rng(args.seed)
     for i in range(args.cases):
-        audio, ref = make_case(rng, pool, split_voices, i)
+        audio, ref = (make_hard_case if args.hard else make_case)(rng, pool, split_voices, i)
         case = out / f"{args.split}_{i:03d}"
         case.mkdir(exist_ok=True)
         sf.write(str(case / "audio.wav"), audio, RATE, subtype="PCM_16")
@@ -652,8 +837,9 @@ def main(argv=None) -> None:
     m.add_argument("--seed", type=int, default=7)
     m.add_argument("--cases", type=int, default=40)
     m.add_argument("--split", choices=["dev", "test"], default="dev")
+    m.add_argument("--hard", action="store_true", help="many people on the call (make_hard_case)")
     m.add_argument("--cache", default=str(Path(tempfile.gettempdir()) / "waffler_say_cache"))
-    for name in ("run", "memory", "real"):
+    for name in ("run", "memory", "real", "room"):
         r = sub.add_parser(name)
         r.add_argument("dir")
         r.add_argument("--embedder", default="spectral", help="spectral, or onnx:/path/to/model.onnx")
@@ -661,7 +847,7 @@ def main(argv=None) -> None:
         r.add_argument("--verbose", action="store_true")
         r.add_argument("--source", default="mic")
     a = p.parse_args(argv)
-    {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real}[a.cmd](a)
+    {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real, "room": cmd_room}[a.cmd](a)
 
 
 if __name__ == "__main__":

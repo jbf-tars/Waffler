@@ -24,37 +24,55 @@ they are one person close by, or with the only voice heard so far;
 otherwise it gets no speaker and reads "Them" ("Me"): a short "Yes."
 between two people could be either, and no name beats a wrong one.
 
-Measured with scripts/eval_speakers.py on a hard synthetic set (macOS
-voices, 1 to 6 speakers, look-alike voices, short turns, overlaps, phone
-audio, noise, loudness differences), voices never used for tuning: the
-error rate (DER) went from 27.5% to 14.6%, two people merged into one from
-66% to 52%, one person split in two stayed rare (0 to 1.5%), a one-voice call
-stayed one voice every time. Synthetic voices are steadier than people:
-these figures say which way is better, not how good it is on real calls.
+Measured with scripts/eval_speakers.py on synthetic sets (macOS voices,
+look-alike voices, short turns, overlaps, phone audio, noise, loudness
+differences), voices never used for tuning. The ordinary set (1 to 6
+speakers): the error rate (DER) 27.5% -> 14.6% (1 Dec 2026, on its first
+copy), then on today's copy 17.3% -> 8.3% with the voices counted
+(diarize.py, 7 Dec 2026); two people merged into one 54% -> 16%, one person
+split in two 0% -> 2.6%, the right number of speakers 48% -> 78%, a one-voice
+call one voice every time. Calls with 4 to 8 people: DER 29.3% -> 10.3%,
+merged 81% -> 29%, split 0% -> 4.9%. Synthetic voices are steadier than
+people: these figures say which way is better, not how good it is on real
+calls.
 
 Computer sound ("system": the other side of a call) is split by default.
 The microphone ("Me") is split only with the setting `split_room_voices`
 (several people in the room): off by default, because a voice wrongly taken
-for someone else would put the person's own words under another name. When
-it is on, the microphone voice heard most is "Me".
+for someone else would put the person's own words under another name.
+Measured (eval_speakers.py room, held-out synthetic sets): a one-person
+recording is never split, but with others in the room 9% (1 to 6 voices)
+to 16% (4 to 8) of the owner's speech would go under another name with the
+built-in measurement, so it stays off; measure again with the voice model.
+When it is on, the microphone voice that sounds like the owner
+(people_memory.py) is "Me", else the one heard most. Lines of the
+microphone too long to be a reply are measured either way (a few a
+meeting) for the owner's own voiceprint.
 
 Names
 -----
 The person renames "Speaker 2" once and it applies to the whole meeting,
 the notes included (the words "Speaker 2" in the notes become the name).
 Giving a speaker the name another speaker already has joins the two. A
-name given to a voice is kept with its voiceprint (`known_voices`, on this
-computer only) and offered for a similar voice in a later meeting, only
-when a trained speaker model measured it (MEMORY_KINDS): with the built-in
-measurement about half such offers were wrong, whatever the bar.
+name the person gives (or a suggestion they tick) teaches people_memory.py
+that voice; when a meeting ends, a voice that is clearly someone already
+known gets their name by itself, marked "recognised" (people_memory's
+calibration decides what "clearly" is: with the built-in measurement,
+never), and a voice that only may be someone is offered their name.
 
 Suggestions (`speaker_hints`, on this computer only) are only ever offered,
 never applied by themselves: from the calendar (one other person invited
-and one voice heard), from a voice named in an earlier meeting, and from
-the meeting itself (`suggest_from_transcript`: the notes' writer reads the
-transcript for people who introduce themselves or are answered by name,
-and must quote the line that shows it; a quote not in the transcript is
-dropped).
+and one voice heard), from a voice known from earlier meetings
+(people_memory.py), and from the meeting itself (`suggest_from_transcript`:
+the notes' writer reads the transcript for people who introduce themselves
+or are answered by name, and must quote the line that shows it; a quote
+not in the transcript is dropped). The notes' writer sees an open
+suggestion as "Speaker 2 (maybe Sarah)" (`for_writer`), so the notes say
+it is a guess; when the person settles it, the notes follow (rename).
+
+Moving a line to another speaker (`move_line`) pins it there: regrouping
+never moves it back, lines of the same voice follow it, and the voices
+people_memory.py learned from that meeting are taken again.
 
 Stored and synced
 -----------------
@@ -85,13 +103,8 @@ JOIN = 0.55          # voiceprints this alike are one voice (meetings labelled b
 MERGE = 0.65         # ... settle joins two such speakers (the older way, no speaker_lines)
 SMALL_S = 4.0        # a speaker heard for less than this ...
 SMALL_MERGE = 0.40   # ... is joined to a voice at least this alike (the older way)
-KNOWN = 0.80         # a voice this close to one named before is offered that name ...
-KNOWN_MARGIN = 0.05  # ... when no other name is within this of it ...
-KNOWN_MIN_S = 20.0   # ... and it was heard for this long in the meeting ...
-MEMORY_KINDS = {"model"}  # ... and measured by a trained model: with the spectral voiceprint about
-                          # half the names offered across meetings were wrong whatever the bar
-                          # (scripts/eval_speakers.py memory), so none are offered from it
 MAX_SPEAKERS = 8     # per side of a meeting
+FOLLOW = 0.6         # move_line: a line of the old voice follows the moved one when this much nearer to it
 WEIGHT_CAP_S = 90.0  # a voiceprint follows the voice, slowly, after this much speech
 MAX_NAME = 60
 ID = re.compile(r"s\d{1,4}")
@@ -143,12 +156,25 @@ CREATE TABLE IF NOT EXISTS speaker_lines (
   speaker TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (note_id, side, start_s, end_s)
 );
+CREATE TABLE IF NOT EXISTS speaker_pins (
+  note_id TEXT NOT NULL,
+  segment_id TEXT NOT NULL,
+  speaker TEXT NOT NULL,
+  PRIMARY KEY (note_id, segment_id)
+);
 CREATE TRIGGER IF NOT EXISTS speaker_lines_on_delete AFTER UPDATE OF deleted ON notes
 WHEN NEW.deleted = 1 BEGIN
   DELETE FROM speaker_lines WHERE note_id = NEW.id;
 END;
 CREATE TRIGGER IF NOT EXISTS speaker_lines_on_remove AFTER DELETE ON notes BEGIN
   DELETE FROM speaker_lines WHERE note_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS speaker_pins_on_delete AFTER UPDATE OF deleted ON notes
+WHEN NEW.deleted = 1 BEGIN
+  DELETE FROM speaker_pins WHERE note_id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS speaker_pins_on_remove AFTER DELETE ON notes BEGIN
+  DELETE FROM speaker_pins WHERE note_id = OLD.id;
 END;
 CREATE TRIGGER IF NOT EXISTS note_speakers_on_delete AFTER UPDATE OF deleted ON notes
 WHEN NEW.deleted = 1 BEGIN
@@ -249,9 +275,12 @@ def with_labels(store, note_id: str, segments: list[dict]) -> list[dict]:
 
 def for_page(store, note_id: str) -> dict:
     """What the meetings page needs: {"speakers": [{id, label, name, me,
-    side, hints}], "speaker_picks": names of the people invited}. Only
-    speakers with lines now (a transcript made again leaves old ones
-    behind). Never raises."""
+    side, hints, recognised, confirmed, person_id}], "speaker_picks": names
+    of the people invited}. `recognised`: the name was given by Waffler from
+    the voice and the person has not confirmed it yet; `confirmed`: the
+    person gave or confirmed the name. Only speakers with lines now (a
+    transcript made again leaves old ones behind). docs/dev-notes/people.md
+    has the whole shape. Never raises."""
     try:
         table = rows(store, note_id)
         used = {_root(table, r["speaker"]) for r in store.db.execute(
@@ -262,17 +291,30 @@ def for_page(store, note_id: str) -> dict:
                 "WHERE note_id=? AND dismissed=0 ORDER BY rowid", (note_id,)):
             hints.setdefault(h["id"], []).append({"name": h["name"], "why": h["why"],
                                                   "evidence": h["evidence"], "segment_id": h["segment_id"]})
+        known = _people_links(store, note_id)
         out = []
         for sid in sorted(used, key=lambda i: (table.get(i, {}).get("n") or 0, i)):
             row = table.get(sid)
             if not row:
                 continue
+            link = known.get(sid) or {}
+            recognised = bool(row["name"]) and link.get("status") == "recognised"
             out.append({"id": sid, "label": label_of(table, sid, row["side"]), "name": row["name"],
                         "me": bool(row["me"]), "side": row["side"],
-                        "hints": [] if row["name"] else hints.get(sid, [])})
+                        "hints": [] if row["name"] else hints.get(sid, []),
+                        "recognised": recognised, "confirmed": bool(row["name"]) and not recognised,
+                        "person_id": link.get("person_id", "") if row["name"] else ""})
         return {"speakers": out, "speaker_picks": _invited(store, note_id)}
     except Exception:  # noqa: BLE001
         return {"speakers": [], "speaker_picks": []}
+
+
+def _people_links(store, note_id: str) -> dict:
+    try:
+        from . import people_memory
+        return people_memory.links(store, note_id)
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _invited(store, note_id: str) -> list[str]:
@@ -325,10 +367,38 @@ def label_chunk(store, note_id: str, per_source: dict, pieces: dict, settings: d
             if source == "system" and not settings.get(SPLIT_CALL, True):
                 continue
             if source == "mic" and not settings.get(SPLIT_ROOM, False):
+                _measure_owner(store, note_id, segs, pieces.get(source) or [], embedder_ or embedder(), settings)
                 continue
             if source not in ("mic", "system") or not segs:
                 continue
             _label_side(store, note_id, source, segs, pieces.get(source) or [], embedder_ or embedder())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+OWNER_LINE_MIN_S = 2.0   # microphone lines at least this long are measured for the owner's own voice
+
+
+def _measure_owner(store, note_id: str, segs: list, pieces: list, emb, settings: dict) -> None:
+    """The microphone is not split into voices: a few of its longer lines
+    are measured for the owner's own voiceprint (people_memory.py), never
+    given a speaker. Stops once the meeting has enough. Never raises."""
+    try:
+        from . import people_memory
+        if not segs or not people_memory.enabled(store, settings) \
+                or people_memory.owner_seconds(store, note_id) >= people_memory.OWNER_LINES_S:
+            return
+        kind, out = getattr(emb, "name", ""), []
+        for s in sorted(segs, key=lambda s: float(s["start_s"]) - float(s["end_s"])):   # longest first
+            a, b = float(s["start_s"]), float(s["end_s"])
+            if b - a < OWNER_LINE_MIN_S:
+                break
+            clip = _clip(pieces, a, b)
+            f = emb.features(clip) if clip is not None and len(clip) else None
+            p = emb.print_of(f) if f is not None else None
+            if p is not None:
+                out.append((a, b, p))
+        people_memory.add_owner_lines(store, note_id, kind, out)
     except Exception:  # noqa: BLE001
         pass
 
@@ -562,6 +632,7 @@ def _regroup(store, note_id: str, side: str) -> bool:
     labels = _group(lines, emb)
     table = rows(store, note_id)
     named = {k for k, v in table.items() if v["name"] and not v["merged_into"]}
+    moved = _pins(store, note_id, side)               # lines the person moved by hand
 
     def pinned(sid):
         return bool(sid) and (_root(table, sid) != sid or _root(table, sid) in named)
@@ -576,7 +647,11 @@ def _regroup(store, note_id: str, side: str) -> bool:
         if g not in match:
             match[g] = _new_speaker(store, note_id, side)
     for r, g in zip(lines, labels):
-        new = _root(table, r["speaker"]) if pinned(r["speaker"]) else match[int(g)]
+        key = (r["start_s"], r["end_s"])
+        if key in moved:
+            new = _root(table, moved[key])
+        else:
+            new = _root(table, r["speaker"]) if pinned(r["speaker"]) else match[int(g)]
         if new != r["speaker"]:
             store.db.execute("UPDATE speaker_lines SET speaker=? WHERE note_id=? AND side=? AND start_s=? "
                              "AND end_s=?", (new, note_id, side, r["start_s"], r["end_s"]))
@@ -588,7 +663,9 @@ def _regroup(store, note_id: str, side: str) -> bool:
     for s in segs:
         s["_was"] = s["speaker"]
         key = (s["start_s"], s["end_s"])
-        if key in by_time:
+        if key in moved:
+            s["speaker"] = _root(table, moved[key])
+        elif key in by_time:
             s["speaker"] = by_time[key]
         elif not pinned(s["speaker"]):
             s["_unsure"] = True
@@ -603,6 +680,14 @@ def _regroup(store, note_id: str, side: str) -> bool:
     for k in gone:
         store.db.execute("DELETE FROM speaker_voices WHERE note_id=? AND id=?", (note_id, k))
     return True
+
+
+def _pins(store, note_id: str, side: str) -> dict:
+    """{(start_s, end_s): speaker} for the lines of this side the person
+    moved to a speaker by hand (move_line)."""
+    return {(r["start_s"], r["end_s"]): r["speaker"] for r in store.db.execute(
+        "SELECT s.start_s, s.end_s, p.speaker FROM speaker_pins p JOIN segments s ON s.id = p.segment_id "
+        "AND s.note_id = p.note_id WHERE p.note_id=? AND s.source=?", (note_id, side))}
 
 
 def _settle(store, note_id: str) -> None:
@@ -638,10 +723,12 @@ def _settle(store, note_id: str) -> None:
         table = rows(store, note_id)
         vs = {r["id"]: {"seconds": r["seconds"]} for r in store.db.execute(
             "SELECT id, seconds FROM speaker_voices WHERE note_id=?", (note_id,))}
-        # "Me": the microphone voice heard most.
+        # "Me": the microphone voice that sounds like the owner (people_memory),
+        # else the one heard most.
         mics = [k for k, r in table.items() if r["side"] == "mic" and not r["merged_into"]]
         if mics:
-            me = max(mics, key=lambda k: (vs.get(k, {}).get("seconds", 0), -int(k[1:])))
+            me = _owner_voice(store, note_id, mics) or \
+                max(mics, key=lambda k: (vs.get(k, {}).get("seconds", 0), -int(k[1:])))
             for k in mics:
                 if bool(table[k]["me"]) != (k == me):
                     store.db.execute("UPDATE note_speakers SET me=?, updated_at=? WHERE note_id=? AND id=?",
@@ -661,8 +748,29 @@ def _settle(store, note_id: str) -> None:
                 store.db.execute("UPDATE note_speakers SET n=?, updated_at=? WHERE note_id=? AND id=?",
                                  (i, _now(), note_id, k))
         _touch(store, note_id)
-    _offer_known_voices(store, note_id)
+    _people_after(store, note_id)
     _offer_from_calendar(store, note_id)
+
+
+def _owner_voice(store, note_id: str, mics: list[str]):
+    try:
+        from . import people_memory
+        live = [k for k in mics if store.db.execute(
+            "SELECT 1 FROM speaker_lines WHERE note_id=? AND speaker=? LIMIT 1", (note_id, k)).fetchone()]
+        return people_memory.pick_me(store, note_id, live)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _people_after(store, note_id: str) -> None:
+    """When a meeting ends: the owner's print learns from the microphone, and
+    voices known from earlier meetings are named or offered (people_memory)."""
+    try:
+        from . import people_memory
+        people_memory.learn_owner(store, note_id)
+        people_memory.recognise(store, note_id)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _hint(store, note_id: str, sid: str, name: str, why: str, evidence: str = "", segment_id: str = "") -> None:
@@ -680,39 +788,6 @@ def _hint(store, note_id: str, sid: str, name: str, why: str, evidence: str = ""
 def _unnamed(store, note_id: str, side: str | None = None) -> list[str]:
     page = for_page(store, note_id)["speakers"]
     return [s["id"] for s in page if not s["name"] and not s["me"] and (side is None or s["side"] == side)]
-
-
-def _offer_known_voices(store, note_id: str) -> None:
-    """A name from an earlier meeting, offered only when one name is
-    clearly closest: at least KNOWN alike, KNOWN_MARGIN ahead of any other
-    name, and the voice heard for KNOWN_MIN_S here. A wrong name is worse
-    than none, so most voices get no offer."""
-    known: dict[str, tuple[str, list]] = {}
-    for r in store.db.execute("SELECT name, voice FROM known_voices WHERE note_id<>?", (note_id,)):
-        v = _vec(r["voice"])
-        if v is not None:
-            known.setdefault(r["name"].casefold(), (r["name"], []))[1].append(v)
-    if not known:
-        return
-    for sid in _unnamed(store, note_id):
-        r = store.db.execute("SELECT voice, seconds FROM speaker_voices WHERE note_id=? AND id=?",
-                             (note_id, sid)).fetchone()
-        v = _vec(r["voice"]) if r else None
-        if v is None or r["seconds"] < KNOWN_MIN_S:
-            continue
-        kind = store.db.execute("SELECT kind FROM speaker_lines WHERE note_id=? AND speaker=? LIMIT 1",
-                                (note_id, sid)).fetchone()
-        if (kind["kind"] if kind else "") not in MEMORY_KINDS:
-            continue
-        per_name = sorted(((max(voices.similarity(v, kv) for kv in kvs), name)
-                           for name, kvs in known.values() if any(len(kv) == len(v) for kv in kvs)
-                           for kvs in [[kv for kv in kvs if len(kv) == len(v)]]), reverse=True)
-        if not per_name:
-            continue
-        sim, name = per_name[0]
-        runner = per_name[1][0] if len(per_name) > 1 else -1.0
-        if sim >= KNOWN and sim - runner >= KNOWN_MARGIN:
-            _hint(store, note_id, sid, name, "voice", "Sounds like the voice you named in an earlier meeting.")
 
 
 def _offer_from_calendar(store, note_id: str) -> None:
@@ -756,19 +831,55 @@ def rename(store, note_id: str, speaker_id: str, name: str) -> dict:
             store.db.execute("UPDATE note_speakers SET name=?, updated_at=? WHERE note_id=? AND id=?",
                              (name, _now(), note_id, sid))
             target = sid
-        if name and before != name and before not in ("Me", "Them"):
+        if name and before not in ("Me", "Them"):
             note = store.db.execute("SELECT summary FROM notes WHERE id=?", (note_id,)).fetchone()
             if note and note["summary"]:
-                summary = _word(before).sub(name, note["summary"])
+                # "Speaker 2 (maybe Sarah)" (for_writer) first, whatever the name chosen ...
+                summary = _guess(before).sub(name, note["summary"])
+                if before != name:                         # ... then the old label itself
+                    summary = _word(before).sub(name, summary)
                 if summary != note["summary"]:
                     store.db.execute("UPDATE notes SET summary=? WHERE id=?", (summary, note_id))
                     store._reindex(note_id)
                     _rekey_links(store, note_id, note["summary"].split("\n"), summary.split("\n"))
+        # Older Waffler kept named voices here; people_memory.py keeps them now.
         store.db.execute("DELETE FROM known_voices WHERE note_id=? AND id IN (?, ?)", (note_id, sid, target))
-        if name and target in vs:
-            store.db.execute("INSERT INTO known_voices(note_id, id, name, voice) VALUES(?,?,?,?)",
-                             (note_id, target, name, json.dumps([round(float(x), 5) for x in vs[target]["vec"]])))
         _touch(store, note_id)
+    _learn_name(store, note_id, target, name, [sid] if other else [])
+    return for_page(store, note_id)
+
+
+def _learn_name(store, note_id: str, target: str, name: str, joined: list) -> None:
+    """people_memory learns the name, then the rest of the meeting is looked
+    at again with it (a person now placed is no longer a possibility for the
+    other voices). Never raises."""
+    try:
+        from . import people_memory
+        people_memory.learn_from_name(store, note_id, target, name, joined)
+        people_memory.recognise(store, note_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+GUESS = "maybe"      # for_writer: "Speaker 2 (maybe Sarah)"
+
+
+def _guess(label: str) -> re.Pattern:
+    return re.compile(r"(?<!\w)" + re.escape(label) + r"\s*\(\s*" + GUESS + r"\s[^()\n]{1,80}\)")
+
+
+def confirm(store, note_id: str, speaker_id: str) -> dict:
+    """The person says a name Waffler gave by itself is right: it is theirs
+    now (people_memory learns the voice). Returns for_page. Raises KeyError
+    for a speaker the meeting does not have, ValueError for one with no name."""
+    ensure(store)
+    table = rows(store, note_id)
+    sid = _root(table, speaker_id)
+    if sid not in table:
+        raise KeyError(speaker_id)
+    if not table[sid]["name"]:
+        raise ValueError("That speaker has no name to confirm.")
+    _learn_name(store, note_id, sid, table[sid]["name"], [])
     return for_page(store, note_id)
 
 
@@ -791,12 +902,145 @@ def _rekey_links(store, note_id: str, old: list[str], new: list[str]) -> None:
 
 
 def dismiss(store, note_id: str, speaker_id: str, name: str) -> dict:
-    """A suggestion the person said no to: not offered again for this speaker."""
+    """A suggestion the person said no to: not offered again for this
+    speaker, and that person's voice is told this one is not theirs
+    (people_memory.said_no)."""
     ensure(store)
     with store._write:
         store.db.execute("UPDATE speaker_hints SET dismissed=1 WHERE note_id=? AND id=? AND name=?",
                          (note_id, speaker_id, _clean_name(name)))
+    try:
+        from . import people_memory
+        people_memory.said_no(store, note_id, _root(rows(store, note_id), speaker_id), _clean_name(name))
+    except Exception:  # noqa: BLE001
+        pass
     return for_page(store, note_id)
+
+
+# ── a line moved to another speaker by hand ─────────────────────────────────
+
+def move_line(store, note_id: str, segment_id: str, speaker_id: str) -> dict:
+    """The person says this line is `speaker_id`'s ("new": a speaker of its
+    own). The line is pinned there (regrouping never moves it back); lines
+    of the speaker it left that are clearly nearer its voice than their own
+    follow it; the voices learned from this meeting are taken again
+    (people_memory.relearn). Returns for_page with "moved": the ids of the
+    lines that moved. Raises KeyError (no such line or speaker) or
+    ValueError (a speaker on the other side: a microphone line is never a
+    voice of the call)."""
+    ensure(store)
+    with store._write:
+        seg = store.db.execute("SELECT id, source, start_s, end_s, speaker FROM segments WHERE id=? AND note_id=?",
+                               (segment_id, note_id)).fetchone()
+        if not seg or not store._is_live(note_id):
+            raise KeyError(segment_id)
+        side = seg["source"]
+        if side not in ("mic", "system"):
+            raise ValueError("That line has no speakers.")
+        table = rows(store, note_id)
+        if speaker_id == "new":
+            target = _new_speaker(store, note_id, side)
+            table = rows(store, note_id)
+        else:
+            target = _root(table, str(speaker_id or ""))
+            if target not in table:
+                raise KeyError(speaker_id)
+            if table[target]["side"] != side:
+                raise ValueError("That speaker is on the other side of the call.")
+        old = _root(table, seg["speaker"]) if seg["speaker"] else ""
+        store.db.execute("INSERT OR REPLACE INTO speaker_pins(note_id, segment_id, speaker) VALUES(?,?,?)",
+                         (note_id, segment_id, target))
+        moved = [segment_id] if old != target else []
+        store.db.execute("UPDATE segments SET speaker=? WHERE id=? AND note_id=?", (target, segment_id, note_id))
+        store.db.execute("UPDATE speaker_lines SET speaker=? WHERE note_id=? AND side=? AND start_s=? AND end_s=?",
+                         (target, note_id, side, seg["start_s"], seg["end_s"]))
+        if old and old != target:
+            moved += _follow(store, note_id, side, (seg["start_s"], seg["end_s"]), old, target)
+        kinds = store.db.execute("SELECT kind FROM speaker_lines WHERE note_id=? AND side=? LIMIT 1",
+                                 (note_id, side)).fetchone()
+        if kinds:
+            _save_voices(store, note_id, side, _lines_of(store, note_id, side, kinds["kind"]),
+                         _embedder_for(kinds["kind"]))
+        _touch(store, note_id)
+    try:
+        from . import people_memory
+        people_memory.relearn(store, note_id)
+    except Exception:  # noqa: BLE001
+        pass
+    out = for_page(store, note_id)
+    out["moved"] = moved
+    return out
+
+
+def _follow(store, note_id: str, side: str, key: tuple, old: str, target: str) -> list[str]:
+    """Lines of `old` that are clearly nearer the moved line's voice (the
+    target's lines, the moved one counted heavily) than `old`'s own: they
+    go to `target` too. Pinned lines and lines named by the person stay.
+    Returns the segment ids moved. Call with _write held."""
+    kinds = store.db.execute("SELECT kind FROM speaker_lines WHERE note_id=? AND side=? LIMIT 1",
+                             (note_id, side)).fetchone()
+    if not kinds:
+        return []
+    emb = _embedder_for(kinds["kind"])
+    lines = _lines_of(store, note_id, side, kinds["kind"])
+    if len(lines) < 3:
+        return []
+    table = rows(store, note_id)
+    Z = diarize.meeting_scale(np.array([r["feats"] for r in lines]), getattr(emb, "usual_spread", None))
+    w = np.array([min(max(r["end_s"] - r["start_s"], 0.5), 10.0) for r in lines])
+    pins = _pins(store, note_id, side)
+    owner = [_root(table, r["speaker"]) if r["speaker"] else "" for r in lines]
+    here = [i for i, r in enumerate(lines) if (r["start_s"], r["end_s"]) == key]
+    for _ in range(2):
+        tgt = [i for i, o in enumerate(owner) if o == target]
+        src = [i for i, o in enumerate(owner) if o == old and (lines[i]["start_s"], lines[i]["end_s"]) not in pins]
+        if not tgt or len(src) < 2:
+            break
+        wt = w[tgt] * np.array([4.0 if i in here else 1.0 for i in tgt])
+        ct = np.average(Z[tgt], axis=0, weights=wt)
+        cs = np.average(Z[src], axis=0, weights=w[src])
+        changed = False
+        for i in src:
+            dt, ds = float(((Z[i] - ct) ** 2).sum()), float(((Z[i] - cs) ** 2).sum())
+            if dt < FOLLOW * ds:
+                owner[i] = target
+                changed = True
+        if not changed:
+            break
+    out = []
+    for i, r in enumerate(lines):
+        if owner[i] == target and r["speaker"] and _root(table, r["speaker"]) == old:
+            store.db.execute("UPDATE speaker_lines SET speaker=? WHERE note_id=? AND side=? AND start_s=? AND end_s=?",
+                             (target, note_id, side, r["start_s"], r["end_s"]))
+            for s in store.db.execute("SELECT id FROM segments WHERE note_id=? AND source=? AND start_s=? AND end_s=?",
+                                      (note_id, side, r["start_s"], r["end_s"])).fetchall():
+                store.db.execute("UPDATE segments SET speaker=? WHERE id=?", (target, s["id"]))
+                out.append(s["id"])
+    return out
+
+
+# ── what the notes' writer is told ──────────────────────────────────────────
+
+def for_writer(store, note_id: str, segments: list[dict]) -> list[dict]:
+    """The lines as the notes' writer should read them: a speaker with an
+    open suggestion (from the voice or the calendar) reads "Speaker 2
+    (maybe Sarah)", so the notes can say the name is a guess. Names, Me and
+    Them are as they are. Copies; never raises."""
+    out = [dict(s) for s in segments]
+    try:
+        table = rows(store, note_id)
+        guess = {}
+        for h in store.db.execute("SELECT id, name, why FROM speaker_hints WHERE note_id=? AND dismissed=0 "
+                                  "AND why IN ('voice', 'calendar') ORDER BY rowid", (note_id,)):
+            guess.setdefault(_root(table, h["id"]), h["name"])
+        for s in out:
+            sid = _root(table, s.get("speaker") or "") if s.get("speaker") else ""
+            row = table.get(sid)
+            if row and not row["name"] and not row["me"] and sid in guess:
+                s["who"] = f"{label_of(table, sid, row['side'])} ({GUESS} {guess[sid]})"
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 # ── sync ────────────────────────────────────────────────────────────────────

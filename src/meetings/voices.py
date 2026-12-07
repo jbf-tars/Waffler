@@ -2,25 +2,30 @@
 "voiceprint") that is close for the same voice and further for another.
 
 Two ways, behind one small interface (`Embedder.embed(audio) -> vector or
-None`):
+None`; `name` is the kind of voiceprint, kept with every measurement so
+prints of different kinds are never compared):
 
-* `SpectralEmbedder`, the one always there: numpy only, no download. It
-  measures the shape of the voice (how the sound's energy is spread across
-  pitches, frame by frame, as mel-cepstral numbers) and the speaking pitch,
-  and keeps their averages and spread. It tells a deep voice from a high
-  one, and most people apart in one call, but it is a measurement, not a
-  trained model: two similar voices can look alike.
-* `OnnxEmbedder`: a trained speaker model (ONNX, WeSpeaker-style input:
-  80 log-mel bands, frames of 25 ms every 10 ms) when the `onnxruntime`
-  package and a model file are both on this computer. Neither ships with
-  Waffler today, so it is never used unless someone puts them there; it is
-  here so the rest of the code does not change when one is added. The
-  one to try first (not downloaded; needs the owner's yes): WeSpeaker
-  ResNet34-LM trained on VoxCeleb, `voxceleb_resnet34_LM.onnx` (26.5 MB,
-  CC BY 4.0: commercial use and redistribution with credit), from
-  huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM. It expects
-  Kaldi-style 80-band filterbanks; check it with scripts/eval_speakers.py
-  (`--embedder onnx:PATH`) before relying on these features matching.
+* `SpectralEmbedder`, the FALLBACK, always there: numpy only, no download.
+  It measures the shape of the voice (how the sound's energy is spread
+  across pitches, frame by frame, as mel-cepstral numbers) and the speaking
+  pitch, and keeps their averages and spread. It tells most people apart
+  within one call, but it is a measurement, not a trained model: across
+  meetings (another line, another microphone) it says almost nothing about
+  who it is (people_memory.CALIBRATION), so it never names anyone by itself.
+* `OnnxEmbedder`: a trained speaker model, when its file is in the app's
+  models folder (`model_path`). The one chosen (NOT downloaded; it needs
+  the owner's yes, then `python scripts/fetch_voice_model.py`): WeSpeaker
+  ResNet34-LM trained on VoxCeleb, `voxceleb_resnet34_LM.onnx` (about
+  26.5 MB, CC BY 4.0: commercial use and redistribution with credit), from
+  huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM. Its input is
+  Kaldi-style filterbanks (`kaldi_fbank`: 80 bands, 25 ms frames every
+  10 ms, each band's average taken off) shaped [1, frames, 80]; its output
+  a 256-number voiceprint. It runs with onnxruntime when that is installed,
+  else with onnx_lite.py (numpy only; the app leaves onnxruntime out).
+
+`default_embedder()` picks the model when it is there and passes a quick
+self-test, else the fallback; it never raises. `backend_status()` says
+which, for the page and the logs.
 
 Audio is 16 kHz mono float32, as everywhere in the meetings engine.
 Nothing here keeps or sends audio; a voiceprint cannot be turned back into
@@ -28,7 +33,10 @@ speech.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -191,48 +199,211 @@ _SCALE = np.array([
 SpectralEmbedder.usual_spread = _SCALE
 
 
+# ── Kaldi-style filterbanks, as WeSpeaker's models were trained on ──────────
+
+_KALDI: dict[int, np.ndarray] = {}
+
+
+def _kaldi_banks(n_mels: int, nfft: int = 512, low: float = 20.0, high: float = RATE / 2) -> np.ndarray:
+    """Triangles even on Kaldi's mel scale (1127 ln(1 + f/700)), from 20 Hz
+    to half the sample rate, over the FFT's bins (the last, at half the
+    rate, gets none)."""
+    def mel(f):
+        return 1127.0 * np.log(1.0 + np.asarray(f, dtype=np.float64) / 700.0)
+    lo, hi = mel(low), mel(high)
+    delta = (hi - lo) / (n_mels + 1)
+    bins = mel(np.arange(nfft // 2) * RATE / nfft)
+    fb = np.zeros((n_mels, nfft // 2 + 1), dtype=np.float64)
+    for i in range(n_mels):
+        left, centre, right = lo + i * delta, lo + (i + 1) * delta, lo + (i + 2) * delta
+        up = (bins - left) / (centre - left)
+        down = (right - bins) / (right - centre)
+        fb[i, :nfft // 2] = np.maximum(0.0, np.minimum(up, down))
+    return fb
+
+
+def kaldi_fbank(audio: np.ndarray, n_mels: int = 80, keep=None) -> np.ndarray:
+    """Log mel filterbank energies [frames, n_mels], the way Kaldi (and
+    torchaudio.compliance.kaldi.fbank with a Hamming window, no dither)
+    computes them for 16 kHz audio scaled as 16-bit samples: 25 ms frames
+    every 10 ms (whole frames only), each frame's average taken off, then
+    pre-emphasis 0.97 within the frame, a Hamming window, a 512-point power
+    spectrum, the mel triangles and the log (floored). `keep`: which frames
+    to keep (a boolean mask) before each band's average over the clip is
+    taken off (cepstral mean normalisation)."""
+    x = np.asarray(audio, dtype=np.float64).reshape(-1) * 32768.0
+    if len(x) < FRAME:
+        return np.zeros((0, n_mels), dtype=np.float32)
+    n = 1 + (len(x) - FRAME) // HOP
+    idx = np.arange(FRAME)[None, :] + HOP * np.arange(n)[:, None]
+    fr = x[idx]
+    fr = fr - fr.mean(axis=1, keepdims=True)
+    fr = np.concatenate([fr[:, :1] - 0.97 * fr[:, :1], fr[:, 1:] - 0.97 * fr[:, :-1]], axis=1)
+    fr = fr * np.hamming(FRAME)[None, :]
+    power = np.abs(np.fft.rfft(fr, NFFT)) ** 2
+    fb = _KALDI.setdefault(n_mels, _kaldi_banks(n_mels))
+    out = np.log(np.maximum(power @ fb.T, np.finfo(np.float32).eps))
+    if keep is not None:
+        out = out[np.asarray(keep, dtype=bool)[:len(out)]]
+    if len(out):
+        out = out - out.mean(axis=0, keepdims=True)
+    return out.astype(np.float32)
+
+
+MODEL_MAX_S = 8.0      # a long line is measured on its middle this long (the voiceprint is as good, and quicker)
+
+
 class OnnxEmbedder(Embedder):
-    """A trained speaker model. `session` is an onnxruntime session (or
-    anything with the same `run` and `get_inputs`), given 80 log-mel bands
-    per frame with each band's mean taken off, shaped [1, frames, 80]."""
+    """A trained speaker model. `session` is an onnxruntime session, or
+    onnx_lite.Session, or anything with the same `run` and `get_inputs`,
+    given kaldi_fbank's filterbanks of the voiced frames, shaped
+    [1, frames, 80]. `name`: the kind of voiceprint ("model-" and the start
+    of the file's SHA-256, so a different model's prints are never mixed)."""
     name = "model"
 
-    def __init__(self, session):
+    def __init__(self, session, name: str = "model"):
         self.session = session
         self.input = session.get_inputs()[0].name
+        self.name = name
 
     def embed(self, audio: np.ndarray):
-        mel, loud = log_mel(audio, n_mels=80)
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        cap = int(MODEL_MAX_S * RATE)
+        if len(audio) > cap:
+            mid = (len(audio) - cap) // 2
+            audio = audio[mid:mid + cap]
+        _, loud = log_mel(audio)
         keep = voiced(loud)
         if keep.sum() * HOP / RATE < MIN_VOICED_S:
             return None
-        feats = mel[keep]
-        feats = feats - feats.mean(axis=0, keepdims=True)
+        feats = kaldi_fbank(audio, 80, keep)
         out = self.session.run(None, {self.input: feats[None, :, :].astype(np.float32)})[0]
         vec = np.asarray(out, dtype=np.float32).reshape(-1)
         norm = float(np.linalg.norm(vec))
-        return vec / norm if norm > 0 else None
+        return vec / norm if norm > 0 and np.all(np.isfinite(vec)) else None
 
 
-MODEL_FILE = "voice-model.onnx"
+# ── the model's file ────────────────────────────────────────────────────────
+
+MODEL_DIR = "voice"                              # in the app's models folder (local_stt.models_dir)
+MODEL_FILE = "voxceleb_resnet34_LM.onnx"
+MODEL_SHA256 = ""                                # pinned by scripts/fetch_voice_model.py once fetched (see there)
+MODEL_MIN_BYTES, MODEL_MAX_BYTES = 1_000_000, 120_000_000
+LEGACY_FILE = "voice-model.onnx"                 # where an earlier build looked (meetings/models/)
+
+
+def models_dir() -> Path:
+    """The app's models folder (where the speech models live)."""
+    try:
+        from src.data_paths import data_dir
+    except ImportError:
+        from data_paths import data_dir
+    return data_dir() / "models"
 
 
 def model_path() -> Path:
-    from .paths import data_dir
-    return data_dir() / "models" / MODEL_FILE
+    """Where the voice model is looked for first."""
+    return models_dir() / MODEL_DIR / MODEL_FILE
+
+
+def _candidates() -> list[Path]:
+    out = [model_path()]
+    try:
+        from .paths import data_dir
+        out.append(data_dir() / "models" / LEGACY_FILE)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def model_calibration(kind: str) -> dict | None:
+    """The calibration measured for this model (scripts/eval_people.py
+    calibrate --write), kept beside it as `<model>.calibration.json`:
+    {"centre", "slope", ...}. None when there is none."""
+    try:
+        for path in _candidates():
+            cal = path.with_suffix(".calibration.json")
+            if path.is_file() and cal.is_file():
+                data = json.loads(cal.read_text(encoding="utf-8"))
+                keep = {k: float(v) for k, v in data.items()
+                        if k in ("centre", "slope", "confident", "suggest", "margin", "guard", "min_s",
+                                 "sample_min_s", "consistency", "same_meeting") and isinstance(v, (int, float))}
+                if keep.get("slope", 1.0) > 0:
+                    return keep
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+_STATUS = {"backend": "spectral", "engine": "", "model_present": False, "model_file": "", "kind": "spectral",
+           "problem": ""}
+_LOCK = threading.Lock()
+
+
+def _self_test(emb) -> bool:
+    """One second of a made-up voice gives a finite voiceprint, twice the same."""
+    t = np.arange(RATE) / RATE
+    tone = (0.2 * np.sin(2 * np.pi * 140 * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t) ** 2)).astype(np.float32)
+    a, b = emb.embed(tone), emb.embed(tone)
+    return a is not None and b is not None and a.ndim == 1 and len(a) >= 16 and np.allclose(a, b, atol=1e-4)
+
+
+def load_model(path: Path):
+    """An OnnxEmbedder for the model file at `path`: with onnxruntime when it
+    is installed, else onnx_lite. Raises when it cannot be used."""
+    size = path.stat().st_size
+    if not MODEL_MIN_BYTES <= size <= MODEL_MAX_BYTES:
+        raise ValueError(f"model file size {size} out of range")
+    digest = _sha256(path)
+    if MODEL_SHA256 and path.name == MODEL_FILE and digest != MODEL_SHA256:
+        raise ValueError("model file does not match the pinned SHA-256")
+    kind = "model-" + digest[:12]
+    try:
+        import onnxruntime  # noqa: PLC0415 - optional: the app leaves it out
+        session, engine = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"]), "onnxruntime"
+    except ImportError:
+        from . import onnx_lite
+        session, engine = onnx_lite.Session(path), "numpy"
+    emb = OnnxEmbedder(session, kind)
+    emb.engine = engine
+    if not _self_test(emb):
+        raise ValueError("model self-test failed")
+    return emb
 
 
 def default_embedder() -> Embedder:
-    """The trained model when onnxruntime and its file are both here, else
-    the spectral one. Never raises."""
-    try:
-        path = model_path()
-        if path.is_file():
-            import onnxruntime  # noqa: PLC0415 - optional, not shipped
-            return OnnxEmbedder(onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"]))
-    except Exception:  # noqa: BLE001
-        pass
-    return SpectralEmbedder()
+    """The trained model when its file is here and passes the self-test,
+    else the fallback measurement. Never raises."""
+    with _LOCK:
+        _STATUS.update(backend="spectral", engine="", model_present=False, model_file="", kind="spectral",
+                       problem="")
+        for path in _candidates():
+            try:
+                if not path.is_file():
+                    continue
+                _STATUS.update(model_present=True, model_file=path.name)
+                emb = load_model(path)
+                _STATUS.update(backend="model", engine=emb.engine, kind=emb.name)
+                return emb
+            except Exception as e:  # noqa: BLE001
+                _STATUS["problem"] = f"{type(e).__name__}: {str(e)[:120]}"
+        return SpectralEmbedder()
+
+
+def backend_status() -> dict:
+    """Which voiceprint is in use: {"backend": "model"|"spectral", "engine":
+    "onnxruntime"|"numpy"|"", "model_present", "model_file", "kind",
+    "problem"} (as of the last default_embedder())."""
+    with _LOCK:
+        return dict(_STATUS)
 
 
 def similarity(a, b) -> float:
