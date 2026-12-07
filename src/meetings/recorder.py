@@ -1707,19 +1707,35 @@ def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, b
 
 
 def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
-    """Rebuild a note's transcript from its kept audio. Returns segments written."""
+    """Rebuild a note's transcript from its kept audio. Returns segments written.
+
+    One at a time with anything else writing this meeting down (_FINISHING):
+    "Transcribe again" clicked twice, or during a retry, never leaves a line
+    twice. Without Waffler Plus every chunk is written down before any old
+    line goes, so a failure leaves the old transcript as it was. Each chunk's
+    new lines are stored with the record that it is written down
+    (add_chunk_lines), so Waffler closing half way leaves the rest to be
+    found and written down on the next start (Service._recover), in every
+    recording of a resumed meeting, not only its last."""
+    with _FINISHING:
+        return _retranscribe(store, note_id, backend, progress)
+
+
+def _retranscribe(store, note_id: str, backend, progress) -> int:
     files = sorted(audio_dir(note_id).glob("s*_*.flac"))
     if not files:
         return 0
     settings = store.settings()
     if part_seconds(settings):
         # Waffler Plus takes it in parts: every chunk waits again and is
-        # written down part by part (finish_waiting).
+        # written down part by part (finish_waiting). The old lines go first:
+        # closing between the two leaves plain chunks with no lines, which
+        # the next start finds and writes down.
+        store.replace_transcript(note_id)              # the new lines replace the old on every device
+        speakers.reset(store, note_id)
         for f in files:
             if not f.name.endswith(".wait.flac"):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
-        store.replace_transcript(note_id)              # the new lines replace the old on every device
-        speakers.reset(store, note_id)
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
         store.update_note(note_id, error="")
         return total
@@ -1743,8 +1759,8 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
         speakers.label_chunk(store, note_id, per_source, _pieces(heard.get(at, {}), per_source, settings),
                              settings)
-        for segs in per_source.values():
-            total += len(store.add_segments(note_id, segs))
+        stems = [_stem(f) for pieces in heard.get(at, {}).values() for _, f in pieces]
+        total += len(store.add_chunk_lines(note_id, [s for segs in per_source.values() for s in segs], stems))
     for f in waiting_files(note_id):                  # all of it is written down now
         _written(f, True)
     store.update_note(note_id, error="")
