@@ -100,6 +100,34 @@ def _no_real_routing_lookup():
 
 
 @pytest.fixture(autouse=True)
+def _windows_copies_through_pyperclip(monkeypatch):
+    """On Windows a copy is written with Win32 calls of Waffler's own, so it
+    stays out of Clipboard History (src/pasteboard.py windows_put_private_text).
+    In a test it goes through `pyperclip` instead, as it always did: tests
+    replace pyperclip with a fake, so no test on a Windows runner touches the
+    real clipboard through the new write, and that write is tested on its own
+    with a fake Win32 (tests/test_trust_clipboard_private.py)."""
+    import sys
+    from pathlib import Path
+    src = str(Path(__file__).resolve().parent.parent / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    import pasteboard  # noqa: F401 - so the name below is always replaced
+
+    def through_pyperclip(text):
+        clip = sys.modules.get("pyperclip")
+        if clip is None:
+            import pyperclip as clip
+        clip.copy(text)
+
+    for name in ("pasteboard", "src.pasteboard"):
+        mod = sys.modules.get(name)
+        if mod is not None and hasattr(mod, "_windows_private_copy"):
+            monkeypatch.setattr(mod, "_windows_private_copy", through_pyperclip)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_history_state():
     """Two things app.py keeps in memory for a whole run, so a test must not
     inherit them from the one before: the highest entry id handed out
