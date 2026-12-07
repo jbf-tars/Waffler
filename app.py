@@ -9284,7 +9284,19 @@ class WafflerPipeline:
         # the service's text ("trimmed": transcribe_whisper._plus_heard).
         if plus.get("cleaned") and plus.get("text") and not info.get("last_asr_filtered") \
                 and not plus.get("trimmed"):
-            return plus["text"], usage
+            # The service's clean-up is a model too: an answer to what was
+            # said, or something else, is refused as the styler refuses one
+            # (style_openai.cleanup_rewrite_reason), and the words go in as said.
+            try:
+                from style_openai import cleanup_rewrite_reason
+                rewrite = cleanup_rewrite_reason(plus["text"], transcript)
+            except Exception:
+                rewrite = ""
+            if not rewrite:
+                return plus["text"], usage
+            _log_to_file(f"[plus] rewrite-guard ({rewrite}); the words go in as said")
+            return self._unstyled(transcript), dict(usage, provider="basic_clean",
+                                                    rewrite_guard=rewrite)
         if plus.get("code"):
             usage["fallback_reason"] = f"PLUS|{plus['code']}"
         return self._unstyled(transcript), usage

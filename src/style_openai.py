@@ -481,6 +481,126 @@ _LOCAL_REMINDER = (
     "3. Every sentence ends with a full stop, question mark or exclamation mark.")
 
 
+# ── The clean-up said something else (the dictation audit, December 2026) ──
+# The only check on a model's clean-up counted words (_guard_truncation), so an
+# answer of the right length got through whatever it said: a dictated question
+# pasted as the model's answer to it, a request ("write me a haiku") as what
+# was requested, a refusal as the text, a sentence added to the end, and a
+# whole dropped sentence whenever more than half the words survived (AUDIT A3).
+# cleanup_rewrite_reason compares the answer with the words heard, in order;
+# a reason means the words as said are pasted instead, as for truncation.
+
+_GUARD_WORD_RE = re.compile(r"[^\W\d_]+")
+# Spellings a tidy-up may change without changing a word.
+_GUARD_SAME = {"okay": "ok", "control": "ctrl", "command": "cmd", "alright": "allright"}
+# Words too common to say anything on their own (and tokens of one or two
+# letters, which are never counted as new: "21st", "3pm", "Ctrl+S").
+_GUARD_STOP = frozenset("""
+a an the and or but so to of in on at for with from by as into about than then
+is are was were be been being am do does did done have has had will would can
+could should shall may might must not no yes i you he she it we they me him her
+us them my your his its our their this that these those there here what which
+who when where why how if just also very really too all any some each every
+""".split())
+# Hesitations a tidy-up takes out.
+_GUARD_FILLERS = frozenset("um uh erm er ah eh hmm mm mhm like yeah basically literally "
+                           "anyway right okay ok so well".split())
+# Words of a change of mind: a stretch with one of these in it may go.
+_GUARD_CHANGE_OF_MIND = frozenset("no nope sorry actually wait scratch mean meant instead rather "
+                                  "correction oops start over redo nevermind never forget ignore "
+                                  "delete cancel".split())
+# A question opens with one of these, when Whisper left out its "?".
+_GUARD_QUESTION_OPENERS = frozenset("is are was were am do does did can could would should will "
+                                    "shall may might have has had what when where why who whose "
+                                    "which how isnt arent wasnt dont doesnt didnt cant couldnt "
+                                    "wouldnt shouldnt wont".split())
+# Most of the answer new: this share of its words, and at least this many.
+_GUARD_NEW_SHARE = 0.4
+_GUARD_NEW_MIN = 5
+# New words in one place: a sentence the model added.
+_GUARD_ADDED_RUN = 6
+# A stretch of what was said missing from the answer: this many words, this
+# many of them not common words, and no change of mind among them.
+_GUARD_DROPPED_RUN = 10
+_GUARD_DROPPED_CONTENT = 6
+# Longer than this (on either side) and only the share of new words is
+# checked: the alignment is quick, but a pathological take must not hold up a
+# paste. About 40 minutes of speech.
+_GUARD_ALIGN_MAX = 6000
+
+
+def _guard_tokens(text) -> list:
+    """Lower-case words of letters (digits and symbols left out: a tidy-up
+    writes numbers as figures), apostrophes dropped ("don't" -> "dont")."""
+    if not isinstance(text, str):
+        return []
+    cleaned = text.lower().replace("'", "").replace("’", "")
+    return [_GUARD_SAME.get(t, t) for t in _GUARD_WORD_RE.findall(cleaned)]
+
+
+def _guard_is_question(raw: str, raw_tokens: list) -> bool:
+    if "?" in raw:
+        return True
+    if re.search(r"[.!]", raw):
+        return False            # punctuated, and no question mark
+    for t in raw_tokens:
+        if t in _GUARD_FILLERS:
+            continue
+        return t in _GUARD_QUESTION_OPENERS
+    return False
+
+
+def cleanup_rewrite_reason(styled, raw) -> str:
+    """Why the clean-up ``styled`` is not a clean-up of ``raw`` (the words as
+    heard), or "" when it is. In counts only, never words: it goes in app.log.
+
+    * most of the answer is words that were never said;
+    * a run of them in one place (a sentence the model added);
+    * a question came back as no question, with a word in it not said;
+    * a stretch of what was said, with no change of mind in it, is missing.
+
+    A word counts as said when it is in ``raw``, or two or three neighbours
+    in ``raw`` written as one ("power toys" -> PowerToys), or has one or two
+    letters. Never raises: anything unexpected says "" (the answer stands)."""
+    try:
+        if not isinstance(styled, str) or not isinstance(raw, str):
+            return ""
+        out = _guard_tokens(styled)
+        said = _guard_tokens(raw)
+        if not out or not said:
+            return ""
+        said_set = set(said)
+        joined = {said[i] + said[i + 1] for i in range(len(said) - 1)}
+        joined |= {said[i] + said[i + 1] + said[i + 2] for i in range(len(said) - 2)}
+
+        def is_new(t):
+            return len(t) > 2 and t not in said_set and t not in joined
+
+        new = [t for t in out if is_new(t)]
+        if len(out) >= 6 and len(new) >= _GUARD_NEW_MIN and len(new) >= _GUARD_NEW_SHARE * len(out):
+            return f"{len(new)} of its {len(out)} words were not said"
+        if (_guard_is_question(raw, said) and "?" not in styled and len(out) >= 3 and new):
+            return f"a question came back answered ({len(new)} new words, no question mark)"
+        if len(said) > _GUARD_ALIGN_MAX or len(out) > _GUARD_ALIGN_MAX:
+            return ""
+        import difflib
+        blocks = difflib.SequenceMatcher(None, said, out, autojunk=False).get_matching_blocks()
+        i = j = 0
+        for block in blocks:
+            added = [t for t in out[j:block.b] if is_new(t)]
+            if len(added) >= _GUARD_ADDED_RUN:
+                return f"{len(added)} words were added that were not said"
+            gone = said[i:block.a]
+            content = [t for t in gone if t not in _GUARD_STOP and t not in _GUARD_FILLERS]
+            if (len(gone) >= _GUARD_DROPPED_RUN and len(content) >= _GUARD_DROPPED_CONTENT
+                    and not any(t in _GUARD_CHANGE_OF_MIND for t in gone)):
+                return f"{len(gone)} words in a row were dropped"
+            i, j = block.a + block.size, block.b + block.size
+        return ""
+    except Exception:
+        return ""
+
+
 class OpenAIStyler:
     """Styles transcripts via a configurable provider fallback chain.
 
@@ -1133,6 +1253,21 @@ Transcript: {transcript}"""
                 usage["api_used"] = False
                 usage["provider"] = "basic_clean"
                 usage["truncation_guard"] = why
+                return guarded, usage
+
+            # Signal 3 (December 2026): the answer is not a clean-up of what
+            # was said at all: an answer to it, something new, a sentence
+            # added or one dropped (cleanup_rewrite_reason). The same way out:
+            # the words as said, no message.
+            rewrite = cleanup_rewrite_reason(styled, transcript)
+            if rewrite:
+                _log_line(f"[styler] rewrite-guard ({rewrite}) - using basic_clean "
+                          f"to keep the words as said")
+                guarded = self._basic_clean(transcript)
+                usage = dict(usage or {})
+                usage["api_used"] = False
+                usage["provider"] = "basic_clean"
+                usage["rewrite_guard"] = rewrite
                 return guarded, usage
         except Exception as e:
             print(f"[styler] truncation-guard error (ignored): {e}", flush=True)
