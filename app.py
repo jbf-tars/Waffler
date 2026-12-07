@@ -499,8 +499,9 @@ def _vocab_usage_counts() -> dict:
 
 _transcribe_whisper.set_vocab_usage_source(_vocab_usage_counts)
 # The review list and the shared Vocabulary log a failure's kind, never a word.
-_vocab_review.set_log(_log_to_file)
-_vocab_sync.set_log(_log_to_file)
+# _log_to_file is defined far below; looked up when called, not when this line runs.
+_vocab_review.set_log(lambda msg: _log_to_file(msg))
+_vocab_sync.set_log(lambda msg: _log_to_file(msg))
 
 # Vocabulary, Try a sentence: the longest text it takes.
 TRY_VOCAB_MAX_CHARS = 2000
@@ -861,7 +862,7 @@ def _tell_meeting_saving():
 # Every way Waffler ends (quit, update, restart, a signal) runs this first: a
 # meeting still recording is stopped and saved (src/safe_exit.py). Meetings
 # never opened are left unopened.
-_safe_stop = _safe_exit.SafeStop(lambda: _meetings, log=_log_to_file,
+_safe_stop = _safe_exit.SafeStop(lambda: _meetings, log=lambda msg: _log_to_file(msg),
                                  tell_user=_tell_meeting_saving)
 
 
