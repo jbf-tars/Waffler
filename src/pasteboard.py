@@ -787,9 +787,37 @@ def _windows_ctrl_v(hwnd=None) -> None:
     ctypes.windll.user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
 
 
+# How long the Windows paste waits for the shortcut's own keys (Ctrl, Alt,
+# Shift, Win) to come up before Ctrl+V, as the Mac paste waits (SafePaster
+# modifier_timeout).
+WINDOWS_MODIFIER_WAIT_S = 0.4
+
+
+def _windows_modifier_flags():
+    """The function that reads which modifier keys are down on Windows, in
+    mac_input's bits (selection_copy.windows_modifier_flags). Looked up when
+    used: selection_copy imports this module."""
+    import selection_copy
+    return selection_copy.windows_modifier_flags
+
+
+def _wait_for_windows_keys_up() -> None:
+    """Hold Ctrl+V back until the hotkey's own keys are up, for at most
+    WINDOWS_MODIFIER_WAIT_S. A hands-free take stops on the shortcut's second
+    PRESS, keys still down, and a quick dictation is ready in under a second:
+    Ctrl+V sent then reached the app as Win+Ctrl+V or Ctrl+Alt+V. Keys that
+    cannot be read count as up. Never raises."""
+    try:
+        if not wait_for_modifiers_released(_windows_modifier_flags(), WINDOWS_MODIFIER_WAIT_S):
+            _logger("[paste] modifier keys still down after the wait; pasting anyway")
+    except Exception as e:
+        _logger(f"[paste] could not read the modifier keys ({type(e).__name__})")
+
+
 def send_paste_keystroke(window_handle=None) -> None:
     """Send only the paste keystroke (the clipboard already holds the text)."""
     if sys.platform == "win32":
+        _wait_for_windows_keys_up()
         _windows_ctrl_v(window_handle)
         return
     from mac_input import modifier_flags, send_command_key, v_keycode_for_current_layout
@@ -815,6 +843,7 @@ def paste_text(text: str, window_handle=None, restore: bool = True,
         try:
             if settle_delay:
                 time.sleep(settle_delay)
+            _wait_for_windows_keys_up()
             if ticket is not None and ticket.abandoned:
                 return PasteOutcome(FAILED, "gave_up", on_clipboard=True)
             _windows_ctrl_v(window_handle)
