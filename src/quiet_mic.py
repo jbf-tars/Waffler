@@ -348,6 +348,51 @@ def _read_default_capture(com: Optional[_Com] = None) -> MicInput:
             com.co_uninitialize()
 
 
+_E_RENDER = 0
+
+
+def read_default_output_name(com: Optional[_Com] = None) -> Optional[str]:
+    """The default output device's friendly name ("Speakers (Realtek(R)
+    Audio)"), or None. For Meetings: computer sound records the loopback of
+    the output that was the default when the meeting started, and starts
+    again when this changes (src/meetings/recorder.py SystemSource). The same
+    read-only calls as _read_default_capture, for the other direction. Every
+    object is released and COM is left as it was found. May raise (no
+    ctypes, not Windows); the caller catches."""
+    from ctypes import byref, c_int, c_uint32, c_void_p
+    com = com or _windows_com()
+    hr = com.co_initialize(None, _COINIT_MULTITHREADED)
+    if hr < 0 and hr != _RPC_E_CHANGED_MODE:
+        return None
+    held = []
+    try:
+        enumerator = c_void_p()
+        if com.co_create_instance(byref(_guid(_CLSID_MMDEVICE_ENUMERATOR)), None, _CLSCTX_ALL,
+                                  byref(_guid(_IID_IMMDEVICE_ENUMERATOR)),
+                                  byref(enumerator)) < 0 or not enumerator.value:
+            return None
+        held.append(enumerator.value)
+        device = c_void_p()
+        if _call(com, enumerator.value, _ENUM_GET_DEFAULT_ENDPOINT, _E_RENDER, _E_CONSOLE,
+                 byref(device), argtypes=(c_int, c_int, c_void_p)) < 0 or not device.value:
+            return None                          # no output at all
+        held.append(device.value)
+        store = c_void_p()
+        if _call(com, device.value, _DEVICE_OPEN_PROPERTY_STORE, _STGM_READ, byref(store),
+                 argtypes=(c_uint32, c_void_p)) < 0 or not store.value:
+            return None
+        held.append(store.value)
+        return _friendly_name(com, store.value)
+    finally:
+        for obj in reversed(held):
+            try:
+                _call(com, obj, _RELEASE)
+            except Exception:
+                pass
+        if hr >= 0:
+            com.co_uninitialize()
+
+
 def _friendly_name(com: _Com, store) -> Optional[str]:
     import ctypes
     from ctypes import byref, c_void_p

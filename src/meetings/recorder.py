@@ -52,6 +52,16 @@ MAX_FILL_S = 30.0
 # meeting says nothing was recorded for the rest.
 MAX_GAP_S = 600.0
 ASLEEP = "Nothing was recorded for {gap} (the computer may have been asleep)."
+# Windows: how often computer sound checks the default output is still the
+# device whose loopback it records (headphones plugged in move the sound).
+OUTPUT_CHECK_S = 2.0
+# A microphone that sends nothing but digital silence (exactly zero: muted,
+# or its permission taken away, which macOS answers with zeros) for this long
+# is said while the meeting runs. A real microphone in a quiet room always
+# has some noise of its own, so it is never taken for this.
+SILENT_MIC_S = 20.0
+MIC_SILENT = ("The microphone is sending no sound at all. Check it isn't muted, and that "
+              "Waffler is allowed to use it.")
 # Shown once when the recording's own loop keeps failing (it carries on).
 RECORDING_TROUBLE = ("Something keeps going wrong while recording. What was recorded so far is "
                      "saved; stop and start again if this stays.")
@@ -314,14 +324,49 @@ class SystemSource(Source):
                                      stream_callback=self._callback)
         self._t0 = time.monotonic()
         self._received = 0
+        self._output = str(dev.get("name") or "")         # "Speakers (...) [Loopback]"
+        self._checked_at = time.monotonic()
+
+    @staticmethod
+    def _default_output() -> str | None:
+        """Windows' default output device's name now, or None when it cannot
+        be read. Only reads (src/quiet_mic.py's COM helpers). Never raises."""
+        try:
+            try:
+                import quiet_mic
+            except ImportError:
+                from src import quiet_mic
+            return quiet_mic.read_default_output_name()
+        except Exception:  # noqa: BLE001
+            return None
 
     def dead(self) -> str:
-        """The loopback stream stopped (the output device went away)."""
+        """The loopback stream stopped (the output device went away), or the
+        default output is another device now (headphones plugged in): the
+        loopback of the old one hears nothing, so it is started again on
+        the new one. Looked at every OUTPUT_CHECK_S."""
         try:
             if self._stream is not None and not self._stream.is_active():
                 return "System audio stopped."
         except Exception:  # noqa: BLE001
             return "System audio stopped."
+        output = getattr(self, "_output", "")
+        if self._stream is not None and output and \
+                time.monotonic() - getattr(self, "_checked_at", 0.0) >= OUTPUT_CHECK_S:
+            self._checked_at = time.monotonic()
+            now = self._default_output()
+            if now and not output.startswith(now):
+                return "System audio moved to another output."
+        return ""
+
+    def restart(self) -> str:
+        """Open the default output's loopback again; says which when it is
+        another device than before."""
+        before = getattr(self, "_output", "")
+        Source.restart(self)
+        after = getattr(self, "_output", "")
+        if before and after and after != before:
+            return "now from " + after.replace(" [Loopback]", "")
         return ""
 
     def stop(self) -> None:
@@ -678,6 +723,7 @@ class Recorder:
         self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
         self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
         self._kept_tails: set[Path] = set()    # old ones whose chunk is held in memory (a full disk)
+        self._mic_zero_since: float | None = None   # when the microphone began sending exact zeros
         self._tail_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -815,13 +861,21 @@ class Recorder:
         for t in threads:
             t.join()
         started = [s for i, s in enumerate(sources) if i in opened]
+        # A source that failed to open is tried again while the meeting runs
+        # (slow to start after a cold boot, busy for a moment), as one lost
+        # mid-meeting is, unless it was refused for good (Screen Recording
+        # not allowed: the helper says "permission: ...").
+        again: dict[str, str] = {}
         for i, src in enumerate(sources):
             if i in failed:
                 e = failed[i]
                 label = "microphone" if src.name == "mic" else "system audio"
                 detail = str(e).strip()           # the Mac helper says what to allow, in plain words
-                self.warnings.append(f"Couldn't open the {label}: {detail}" if detail
-                                     else f"Couldn't open the {label} ({type(e).__name__}).")
+                warning = (f"Couldn't open the {label}: {detail}" if detail
+                           else f"Couldn't open the {label} ({type(e).__name__}).")
+                self.warnings.append(warning)
+                if not detail.lower().startswith("permission"):
+                    again[src.name] = warning
         if not started:
             raise RuntimeError("No audio input could be opened. Check your microphone.")
         try:
@@ -834,7 +888,8 @@ class Recorder:
                 except Exception:  # noqa: BLE001
                     pass
             raise RuntimeError("The meeting couldn't start: " + db_trouble(e)) from e
-        self._sources = started
+        retry = [s for i, s in enumerate(sources) if i in failed and s.name in again]
+        self._sources = started + retry
         first = min(opened.values())
         # A source's first sample is the moment it opened: one that opened
         # later begins with silence for the time it was not yet listening,
@@ -842,8 +897,13 @@ class Recorder:
         self._buffers = {s.name: np.zeros(int(round((opened[i] - first) * RATE)), dtype=np.float32)
                          for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
-        self._last_heard = {s.name: time.monotonic() for s in started}
-        self._down = {}
+        now = time.monotonic()
+        self._last_heard = {s.name: now for s in self._sources}
+        self._mic_zero_since = None
+        # Down from the start: _supervise opens it again, waiting longer after
+        # each try, and its warning goes when it gives sound.
+        self._down = {s.name: {"tries": 1, "next_at": now + RESTART_AFTER_S[0], "busy": False, "back": None,
+                               "since": now, "told": True, "warning": again[s.name]} for s in retry}
         self._session_id = session["id"]
         self._state = RecState(recording=True, note_id=note_id, session_n=session["n"],
                                started=time.monotonic(), offset_s=session["offset_s"])
@@ -1049,8 +1109,25 @@ class Recorder:
                 self._last_heard[src.name] = time.monotonic()
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
+                if src.name == "mic":
+                    self._watch_for_zeros(new)
             else:
                 self._state.levels[src.name] = self._state.levels.get(src.name, 0.0) * 0.6
+
+    def _watch_for_zeros(self, new: np.ndarray) -> None:
+        """A microphone sending exact zeros for SILENT_MIC_S (muted, or its
+        permission taken away) is said; the warning goes when sound comes."""
+        now = time.monotonic()
+        if not np.any(new):
+            if self._mic_zero_since is None:
+                self._mic_zero_since = now
+            elif now - self._mic_zero_since >= SILENT_MIC_S and MIC_SILENT not in self.warnings:
+                self._warn(MIC_SILENT)
+            return
+        self._mic_zero_since = None
+        if MIC_SILENT in self.warnings:
+            self.warnings.remove(MIC_SILENT)
+            self._changed()
 
     def _available(self) -> int:
         """Samples every source has. A source that has stalled (a device that
@@ -1133,6 +1210,8 @@ class Recorder:
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
+                if down.get("warning") in self.warnings:   # it failed to open at the start
+                    self.warnings.remove(down["warning"])
                 if down["told"] or note:                     # a quick silent reconnect says nothing
                     self._warn(f"{label} back: {note}." if note else f"{label} back after a short gap.",
                                drop=lost)
