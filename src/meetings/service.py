@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import socket
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -29,6 +30,8 @@ INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
 NO_SPEECH_AFTER_S = 5.0
 NO_SPEECH = ("No speech was heard in this recording. If someone spoke, check that the microphone "
              "isn't muted and that the right one is chosen.")
+DAMAGED_DB = ("Waffler's meetings database was damaged, so a new one was started. The old one is "
+              "kept in the meetings folder as {name}; your recordings' audio is where it was.")
 
 
 def is_transcript_error(text: str) -> bool:
@@ -98,7 +101,8 @@ class Service:
                  transcribe_backend=None, llm_backend=None):
         self._closed = threading.Event()
         self._loops: list[threading.Thread] = []      # the retry and sync loops, for close()
-        self.store = store or Store()
+        self.notices: list[str] = []                   # said with the recorder's warnings (state())
+        self.store = store or self._open_store()
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
         self._name_the_microphone()
@@ -149,6 +153,28 @@ class Service:
         close = getattr(self.recorder, "close", None)  # a test's stand-in recorder may have none
         if close is not None:
             close(timeout)
+
+    def _open_store(self) -> Store:
+        """The meetings database. One that is damaged ("file is not a
+        database", "malformed") is kept beside a new one, with its -wal and
+        -shm (meetings.db.damaged-<time>: what it holds may still be
+        recovered), so meetings record again; the person is told. A database
+        that is busy or cannot be read for any other reason is never moved:
+        that error goes on."""
+        try:
+            return Store()
+        except sqlite3.DatabaseError as e:
+            text = str(e).lower()
+            if "not a database" not in text and "malformed" not in text:
+                raise
+            db = data_dir() / "meetings.db"
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            for end in ("", "-wal", "-shm"):
+                part = db.with_name(db.name + end)
+                if part.exists():
+                    part.replace(db.with_name(f"{db.name}.damaged-{stamp}{end}"))
+            self.notices.append(DAMAGED_DB.format(name=f"{db.name}.damaged-{stamp}"))
+            return Store()
 
     def _name_the_microphone(self) -> None:
         """Until 2 Dec 2026 the meeting's microphone was kept as a PortAudio
@@ -495,7 +521,10 @@ class Service:
             self._retry_done(note_id)
 
     def state(self) -> dict:
-        return self.recorder.state()
+        state = self.recorder.state()
+        if self.notices:
+            state["warnings"] = list(self.notices) + list(state.get("warnings") or [])
+        return state
 
     # ── notes from audio already recorded (import, phone upload) ────────────
     def ingest_audio(self, note_id: str, audio: np.ndarray, source: str = "mic") -> None:

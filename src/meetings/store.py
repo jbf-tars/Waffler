@@ -245,15 +245,21 @@ class Store:
         self.audio_root = self.path.parent / "audio"   # beside the database: each note's recordings
         self._local = threading.local()
         self._write = threading.RLock()
-        with self._write:
-            self.db.executescript(SCHEMA)
-            self._migrate()
-            self._seed()
-            for index in ("notes_fts", "segments_fts"):
-                try:                                   # a deleted note's words leave the search index too
-                    self.db.execute(f"INSERT INTO {index}({index}, rank) VALUES('secure-delete', 1)")
-                except sqlite3.Error:
-                    pass                               # an SQLite from before 3.42 has no such setting
+        try:
+            with self._write:
+                self.db.executescript(SCHEMA)
+                self._migrate()
+                self._seed()
+                for index in ("notes_fts", "segments_fts"):
+                    try:                               # a deleted note's words leave the search index too
+                        self.db.execute(f"INSERT INTO {index}({index}, rank) VALUES('secure-delete', 1)")
+                    except sqlite3.Error:
+                        pass                           # an SQLite from before 3.42 has no such setting
+        except BaseException:
+            # A damaged file: closed now, so it can be moved or deleted
+            # (Windows cannot move an open file).
+            self.close()
+            raise
         self.purge_deleted()
 
     @property
