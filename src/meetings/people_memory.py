@@ -1013,31 +1013,34 @@ def _recognise(store, note_id: str) -> list[dict]:
     said_not: dict[str, set] = {}                      # names the person already said a speaker is not
     for h in store.db.execute("SELECT id, name FROM speaker_hints WHERE note_id=? AND dismissed=1", (note_id,)):
         said_not.setdefault(speakers._root(table, h["id"]), set()).add(_norm(h["name"]))
-    candidates = []
+    by_kind: dict[str, list] = {}
+    left = {}
     for sid, v in vs.items():
         row = table.get(sid)
         if not row or row["merged_into"] or row["name"] or (row["me"] and v["side"] == "mic"):
             continue
-        ids = [r["person_id"] for r in store.db.execute(
-            "SELECT DISTINCT person_id FROM people_samples WHERE kind=?", (v["kind"],))]
+        ids = by_kind.setdefault(v["kind"], [r["person_id"] for r in store.db.execute(
+            "SELECT DISTINCT person_id FROM people_samples WHERE kind=?", (v["kind"],))])
         ids = [i for i in ids if _norm((get(store, i) or {}).get("name", "")) not in said_not.get(sid, set())]
-        if not ids:
-            continue
-        ranked = score_voice(store, v, _priors(store, note_id, ids), ids)
-        if ranked:
-            candidates.append((sid, v, ranked))
-    # one person per speaker: the surest pairs first
-    pairs = sorted(((r["chance"], r["score"], sid, v, r, ranked) for sid, v, ranked in candidates
-                    for r in ranked[:3]), key=lambda x: (-x[0], -x[1], x[2]))
-    done, used, out = set(), set(taken), []
+        if ids:
+            left[sid] = (v, ids, _priors(store, note_id, ids))
+    # One person per speaker, the surest first; a person placed (or already
+    # named in this meeting) is no longer a possibility for the others, whose
+    # odds are worked out again without them. A person only offered stays a
+    # possibility (an offer is not certain), but is offered once.
+    used, offered, out = set(taken), set(), []
     with store._write:
-        for chance, s, sid, v, r, ranked in pairs:
-            if sid in done:
-                continue
+        while left:
+            best = None
+            for sid, (v, ids, pri) in left.items():
+                ranked = score_voice(store, v, pri, [i for i in ids if i not in used])
+                if ranked and (best is None or (ranked[0]["chance"], ranked[0]["score"]) > best[:2]):
+                    best = (ranked[0]["chance"], ranked[0]["score"], sid, v, ranked[0], ranked)
+            if best is None:
+                break
+            chance, s, sid, v, r, ranked = best
+            del left[sid]
             pid = r["person_id"]
-            if pid in used:
-                continue
-            done.add(sid)
             if pid == me_id:
                 continue              # sounds like the owner: never someone else's name, and not "Me" on the call
             cal = calibration(v["kind"])
@@ -1059,8 +1062,8 @@ def _recognise(store, note_id: str) -> list[dict]:
                 out.append({"speaker_id": sid, "person_id": pid, "name": p["name"], "action": "named",
                             "chance": chance, "score": s})
             elif chance >= _bar(cal, "suggest") and s - runner >= cal["margin"] / 2 and v["seconds"] >= min(cal["min_s"], 8.0) \
-                    and s >= pr["look_alike"] + cal["guard"] / 2:
-                used.add(pid)
+                    and s >= pr["look_alike"] + cal["guard"] / 2 and pid not in offered:
+                offered.add(pid)
                 out.append({"speaker_id": sid, "person_id": pid, "name": p["name"], "action": "offered",
                             "chance": chance, "score": s})
         if any(d["action"] == "named" for d in out):

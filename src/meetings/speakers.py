@@ -24,19 +24,30 @@ they are one person close by, or with the only voice heard so far;
 otherwise it gets no speaker and reads "Them" ("Me"): a short "Yes."
 between two people could be either, and no name beats a wrong one.
 
-Measured with scripts/eval_speakers.py on a hard synthetic set (macOS
-voices, 1 to 6 speakers, look-alike voices, short turns, overlaps, phone
-audio, noise, loudness differences), voices never used for tuning: the
-error rate (DER) went from 27.5% to 14.6%, two people merged into one from
-66% to 52%, one person split in two stayed rare (0 to 1.5%), a one-voice call
-stayed one voice every time. Synthetic voices are steadier than people:
-these figures say which way is better, not how good it is on real calls.
+Measured with scripts/eval_speakers.py on synthetic sets (macOS voices,
+look-alike voices, short turns, overlaps, phone audio, noise, loudness
+differences), voices never used for tuning. The ordinary set (1 to 6
+speakers): the error rate (DER) 27.5% -> 14.6% (1 Dec 2026, on its first
+copy), then on today's copy 17.3% -> 8.3% with the voices counted
+(diarize.py, 7 Dec 2026); two people merged into one 54% -> 16%, one person
+split in two 0% -> 2.6%, the right number of speakers 48% -> 78%, a one-voice
+call one voice every time. Calls with 4 to 8 people: DER 29.3% -> 10.3%,
+merged 81% -> 29%, split 0% -> 4.9%. Synthetic voices are steadier than
+people: these figures say which way is better, not how good it is on real
+calls.
 
 Computer sound ("system": the other side of a call) is split by default.
 The microphone ("Me") is split only with the setting `split_room_voices`
 (several people in the room): off by default, because a voice wrongly taken
-for someone else would put the person's own words under another name. When
-it is on, the microphone voice heard most is "Me".
+for someone else would put the person's own words under another name.
+Measured (eval_speakers.py room, held-out synthetic sets): a one-person
+recording is never split, but with others in the room 9% (1 to 6 voices)
+to 16% (4 to 8) of the owner's speech would go under another name with the
+built-in measurement, so it stays off; measure again with the voice model.
+When it is on, the microphone voice that sounds like the owner
+(people_memory.py) is "Me", else the one heard most. Lines of the
+microphone too long to be a reply are measured either way (a few a
+meeting) for the owner's own voiceprint.
 
 Names
 -----
@@ -839,9 +850,13 @@ def rename(store, note_id: str, speaker_id: str, name: str) -> dict:
 
 
 def _learn_name(store, note_id: str, target: str, name: str, joined: list) -> None:
+    """people_memory learns the name, then the rest of the meeting is looked
+    at again with it (a person now placed is no longer a possibility for the
+    other voices). Never raises."""
     try:
         from . import people_memory
         people_memory.learn_from_name(store, note_id, target, name, joined)
+        people_memory.recognise(store, note_id)
     except Exception:  # noqa: BLE001
         pass
 

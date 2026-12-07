@@ -184,6 +184,19 @@ def test_a_wrong_recognition_corrected_is_not_made_again(store):
     assert not any(s["recognised"] for s in p.values())
 
 
+def test_naming_one_voice_settles_a_look_alike_in_the_same_meeting(store):
+    named_week(store)
+    mon2 = meeting(store, "Monday 2", [(7, 6), (3, 6), (7, 5), (3, 5)], seed=8)   # 7 sounds like Sarah (voice 1)
+    S.rename(store, mon2, speaker_of(store, mon2, 0), "Ann")
+    tue = meeting(store, "Tuesday", [(1, 6), (7, 6), (1, 5), (7, 5)], seed=17)
+    p = page(store, tue)
+    a, b = speaker_of(store, tue, 0), speaker_of(store, tue, 1)
+    assert not p[a]["recognised"] and not p[b]["recognised"]                     # too alike to name either alone
+    S.rename(store, tue, a, "Sarah")                                              # the person names one ...
+    after = page(store, tue)
+    assert after[b]["name"] == "Ann" and after[b]["recognised"]                   # ... and the other follows
+
+
 def test_ticking_a_recognised_name_teaches_the_voice(store):
     named_week(store)
     tue = meeting(store, "Tuesday", [(1, 6), (2, 6), (1, 5), (2, 5)], seed=13)
