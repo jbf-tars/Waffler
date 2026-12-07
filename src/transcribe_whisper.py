@@ -3220,12 +3220,46 @@ class WhisperTranscriber:
         # Nothing in the order worked. Re-raise the last real error, or fall
         # back to whatever single backend was configured at init.
         if last_err is not None:
+            # Every provider failed because it could not be reached (no
+            # connection, or a network that refuses it) and the model on this
+            # computer is downloaded: it hears the dictation, so the words do
+            # not wait for the network (the dictation audit, December 2026).
+            # Not in the alternate-provider retry, and never when a provider
+            # answered with an error of its own (a limit, a key, a fault).
+            if not exclude and plan and len(net_failed) == len(plan):
+                heard = self._offline_local(audio_bytes)
+                if heard is not None:
+                    return heard
             raise last_err
         if self.client is not None:
             _result = self._transcribe_api(audio_bytes)
             self._last_cloud_provider = "openai"
             return _result
         raise RuntimeError("no transcription backend available")
+
+    def _offline_local(self, audio_bytes: bytes):
+        """No provider could be reached: the words from the model on this
+        computer when it is downloaded, else None (the caller keeps the
+        recording, with the network as the reason). The rest of this
+        dictation counts as done here (``_backend`` "local": no alternate
+        provider is tried, and nothing is charged for it); the next one goes
+        to the providers again (_refresh_backend). Never raises."""
+        try:
+            if _local_stt.model_status().get("state") != "ready":
+                return None
+        except Exception:
+            return None
+        try:
+            text = self._transcribe_local(audio_bytes)
+        except Exception as e:      # noqa: BLE001 - the network error is the one to keep
+            _wlog(f"[net] speech: no provider could be reached, and the model on this "
+                  f"computer could not hear it either ({type(e).__name__})")
+            return None
+        _wlog("[net] speech: no provider could be reached; the model on this computer heard it")
+        if self._backend not in LOCAL_BACKENDS:
+            self._cloud_backend = self._backend
+        self._backend = BACKEND_LOCAL
+        return text
 
     # ── Which cloud provider failed, and for how long to leave it alone ──────
 
