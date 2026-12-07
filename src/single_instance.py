@@ -78,7 +78,6 @@ def acquire() -> bool:
     Safe to call multiple times — subsequent calls return True without
     touching the OS handle if we already hold the lock.
     """
-    global _HOLDER
     if _HOLDER is not None:
         return True
 

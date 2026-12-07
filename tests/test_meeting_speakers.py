@@ -384,9 +384,17 @@ def _voice(f0, formant, seconds=3.0, seed=0):
     rng = np.random.default_rng(seed)
     t = np.arange(int(seconds * RATE)) / RATE
     wave = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, 30) if f0 * k < 7000)
-    from scipy.signal import lfilter
+    # A two-pole resonator at the formant, y[n] = x[n] - a1*y[n-1] - a2*y[n-2].
+    # Written out here (it is what scipy.signal.lfilter([1], [1, a1, a2], x)
+    # computes) so the suite needs nothing the requirements files do not install.
     r, w = 0.97, 2 * np.pi * formant / RATE
-    out = lfilter([1.0], [1.0, -2 * r * np.cos(w), r * r], wave)
+    a1, a2 = -2 * r * np.cos(w), r * r
+    out = np.empty(len(wave), dtype=np.float64)
+    y1 = y2 = 0.0
+    for n, x in enumerate(wave.tolist()):
+        y = x - a1 * y1 - a2 * y2
+        out[n] = y
+        y2, y1 = y1, y
     out = out / np.abs(out).max() * 0.3 * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t) ** 2)
     return (out + rng.normal(0, 0.002, len(t))).astype(np.float32)
 
