@@ -62,6 +62,11 @@ OUTPUT_CHECK_S = 2.0
 SILENT_MIC_S = 20.0
 MIC_SILENT = ("The microphone is sending no sound at all. Check it isn't muted, and that "
               "Waffler is allowed to use it.")
+# After the transcription service fails during a meeting (down, busy,
+# refusing the key), chunks wait on disk this long before the next is sent:
+# with a service that hangs, each chunk took up to sixteen minutes of tries
+# and the meeting was finished hours after it ended.
+LIVE_REST_S = 60.0
 # Shown once when the recording's own loop keeps failing (it carries on).
 RECORDING_TROUBLE = ("Something keeps going wrong while recording. What was recorded so far is "
                      "saved; stop and start again if this stays.")
@@ -724,6 +729,7 @@ class Recorder:
         self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
         self._kept_tails: set[Path] = set()    # old ones whose chunk is held in memory (a full disk)
         self._mic_zero_since: float | None = None   # when the microphone began sending exact zeros
+        self._live_rest_until = 0.0            # chunks wait on disk until then (the service just failed)
         self._tail_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -1478,6 +1484,14 @@ class Recorder:
                 self._hold(job.note_id, job.session_n, job.start_s, job.audio)
                 self.flush_unsaved()
             return
+        if time.monotonic() < self._live_rest_until:
+            # The service failed a moment ago (down, busy, refusing the key):
+            # this chunk waits on disk with the others, and they are written
+            # down together when the meeting ends (finish_waiting), instead
+            # of each going through every try while the meeting goes on.
+            if job.audio:
+                self._hold(job.note_id, job.session_n, job.start_s, job.audio)
+            return
         per_source: dict[str, list[dict]] = {}
         heard: dict[str, np.ndarray] = {}
         done: list[str] = []                         # chunks whose lines are stored here
@@ -1506,6 +1520,8 @@ class Recorder:
                 failed = e                            # a file keeps waiting; audio in memory stays held
                 if path is None:
                     self._hold(job.note_id, job.session_n, job.start_s, {name: audio})
+                if e.kind in _SERVICE_KINDS:
+                    self._live_rest_until = time.monotonic() + LIVE_REST_S
                 continue
             done.append(_stem(path) if path is not None else held[name])
             per_source[name] = [{"start_s": job.start_s + s["start_s"],
@@ -1698,16 +1714,31 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
 _FINISHING = threading.RLock()
 
 
+def _part_key(part) -> str:
+    """A part as one name: its first chunk's (they are in order)."""
+    return min(_stem(f) for chunks in part[2].values() for _, f in chunks)
+
+
+# Ways a transcription fails that are about the service or the setup (it is
+# down, busy, refuses the key, has no key or no model, Plus is out of reach):
+# everything still waiting waits for the next try. Any other failure ("other":
+# the service could not use this audio) may be the audio itself, so the rest
+# of the meeting is written down past it.
+_SERVICE_KINDS = frozenset({"network", "server", "rate", "auth", "no_key", "no_local", "plus", "plus_down"})
+
+
 def _finish_waiting(store, note_id: str, backend, progress) -> int:
     settings = store.settings()
     keep = settings.get("keep_audio", True)
     total, done = 0, 0
     settle_written(store, note_id, keep)
+    passed: set[str] = set()                   # parts refused on this pass: the rest go on without them
+    refused: TranscribeError | None = None
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
-        parts = _parts(waiting_files(note_id), part_seconds(settings))
+        parts = [p for p in _parts(waiting_files(note_id), part_seconds(settings)) if _part_key(p) not in passed]
         if not parts:
-            return total
+            break
         session_n, start_s, sources = parts[0]
         if progress is not None:
             progress(done + 1, done + len(parts))
@@ -1716,7 +1747,11 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
         except TranscribeError as e:
             if e.kind == "plus_down" and not part_seconds(settings):
                 continue                       # Plus rests now: this part again, the other way
-            raise
+            if e.kind in _SERVICE_KINDS:
+                raise
+            refused = e                        # this audio, perhaps: the rest of the meeting first
+            passed.add(_part_key(parts[0]))
+            continue
         except Exception:
             if _set_aside_unreadable(store, note_id, sources):
                 continue                       # the rest of the meeting goes on without it
@@ -1730,14 +1765,38 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
         for chunks in sources.values():
             for _, f in chunks:
                 _written(f, keep)
+    if refused is None:
+        return total
+    # The service refused some parts. While it writes down the rest of the
+    # meeting (this pass, or lines already stored), a part refused
+    # UNREADABLE_TRIES times is the audio's problem: set aside with a line
+    # saying which stretch is missing. Every part refused is the service's
+    # (a wrong model in Settings, say): nothing is set aside, all of it waits.
+    works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
+                                              (note_id,)).fetchone())
+    for part in _parts(waiting_files(note_id), part_seconds(settings)):
+        key = _part_key(part)
+        if key not in passed:
+            continue
+        _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
+        if works and _refused_tries[(note_id, key)] >= UNREADABLE_TRIES:
+            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
+                       plain=True)
+            _refused_tries.pop((note_id, key), None)
+    if waiting_files(note_id):
+        raise refused
+    return total
 
 
 # A waiting chunk that cannot be read (a corrupt file) is tried this many
 # times, then set aside so the rest of its meeting is written down. It is
 # kept, renamed, in case it can be recovered. Counted while Waffler runs.
+# A chunk the service refuses this many times while it writes down the rest
+# of the meeting is set aside the same way, as a plain chunk (it can be read).
 UNREADABLE_TRIES = 3
 UNREADABLE = ".unreadable"
 _unreadable_tries: dict[str, int] = {}
+_refused_tries: dict[tuple[str, str], int] = {}
 
 
 def clock_text(seconds: float) -> str:
@@ -1768,10 +1827,22 @@ def _set_aside_unreadable(store, note_id: str, sources: dict) -> bool:
                 bad.append((start, f))
     if not bad:
         return False
+    for _, f in bad:
+        _unreadable_tries.pop(str(f), None)
+    return _set_aside(store, note_id, bad, plain=False)
+
+
+def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
+    """Chunks that cannot be written down, set aside so the rest of the
+    meeting is: each gets a line saying which stretch is missing, stored
+    with the record that it is written down, and stops waiting: renamed
+    ".unreadable" (a file that cannot be read), or a plain chunk (`plain`:
+    one the service refused), kept for "Transcribe again". False when one
+    could not be renamed (tried again later)."""
     note = store.get_note(note_id) or {}
     starts = sorted({int(m.group(2)) / 1000 for f in audio_dir(note_id).glob("s*_*.flac")
                      if (m := _CHUNK.match(f.name))})
-    for start, f in bad:
+    for start, f in chunks:
         m = _CHUNK.match(f.name)
         session_n, source = int(m.group(1)), m.group(3)
         later = [s for s in starts if s > start]
@@ -1780,10 +1851,9 @@ def _set_aside_unreadable(store, note_id: str, sources: dict) -> bool:
         line = {"start_s": start, "end_s": end, "source": source, "session_n": session_n,
                 "text": f"{clock_text(start)} to {clock_text(end)} couldn't be transcribed."}
         try:
-            f.replace(f.with_name(_stem(f) + UNREADABLE))
+            f.replace(f.with_name(_stem(f) + (".flac" if plain else UNREADABLE)))
         except OSError:
             return False                           # still in the way: tried again later
-        _unreadable_tries.pop(str(f), None)
         store.add_chunk_lines(note_id, [line], [_stem(f)])
     return True
 
