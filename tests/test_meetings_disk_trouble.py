@@ -203,3 +203,28 @@ def test_a_tail_is_saved_before_the_old_one_goes(monkeypatch):
     assert tail is not None and (not drops or tail < drops[0]), \
         f"the new tail is saved before the old one is removed: {after[:6]}"
     assert np is not None
+
+
+def test_an_update_or_restart_waits_while_audio_is_only_in_memory(monkeypatch):
+    """Ending the process would lose audio held because the disk was full:
+    the controller says a meeting is still being written up, which is what
+    an update or a restart waits for (src/safe_exit.py)."""
+    import meetings_ctl
+    heard = Heard()
+    heard.fail = True
+    mic = FastSource("mic", per_pull=4.0)
+    svc, store = _service(monkeypatch, heard, [mic])
+    disk = FullDisk(rec.audio_dir)
+    monkeypatch.setattr(rec, "audio_dir", disk)
+    ctl = meetings_ctl.MeetingsController()
+    ctl._service = svc
+    svc.start_recording()
+    assert wait_for(lambda: mic.given >= 60, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: not svc.recorder._finishing and svc.recorder.state()["pending_chunks"] == 0, timeout=20)
+    assert svc.recorder.unsaved() > 0
+    assert ctl.busy() == meetings_ctl.MEETING_WRITING
+    disk.full = False
+    heard.fail = False
+    svc.recorder.flush_unsaved()
+    assert wait_for(lambda: ctl.busy() == "", timeout=30)

@@ -827,9 +827,13 @@ class Recorder:
 
     def busy_any(self) -> bool:
         """True while any chunk waits for the transcriber or any note is
-        being finished (its last part written down)."""
+        being finished (its last part written down), or audio is held in
+        memory because it could not be saved: an update or a restart then
+        waits (src/safe_exit.py), as ending the process would lose it."""
         with self._pending_lock:
-            return self._pending > 0 or bool(self._finishing)
+            if self._pending > 0 or self._finishing:
+                return True
+        return bool(self._unsaved)
 
     # start / stop ------------------------------------------------------------
     def start(self, note_id: str) -> dict:

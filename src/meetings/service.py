@@ -403,6 +403,8 @@ class Service:
             if (state["recording"] and state["note_id"] == note_id) or note["status"] == "processing" \
                     or note_id in self.recorder._finishing or note_id in self._enhancing:
                 return False                       # being worked on now
+            if self.recorder.unsaved(note_id, waiting_only=True):
+                return False                       # part of it is only in memory: finished once it is saved
             if waiting_files(note_id):
                 try:
                     with self.recorder._parts_lock:
