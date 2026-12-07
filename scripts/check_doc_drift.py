@@ -75,6 +75,9 @@ INCLUDE_GLOBS = [
     "*.yaml",
 ]
 EXCLUDE_DIR_PARTS = {
+    # other checkouts of this repository kept inside it (git-ignored): old copies
+    # of these very files, which would fail the guard for a tree that is clean
+    ".worktrees", ".claude",
     ".git", "node_modules", "venv", ".venv", ".venv-offline", "dist", "build", ".astro",
     "__pycache__", ".vscode",
 }
