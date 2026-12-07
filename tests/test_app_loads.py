@@ -78,3 +78,18 @@ def test_load_check_flag_answers_and_exits_without_starting(tmp_path):
 def test_built_app_check_asks_for_the_load_check():
     text = (ROOT / "scripts" / "check_built_app.py").read_text(encoding="utf-8")
     assert '"--load-check"' in text
+
+
+def test_built_app_check_reports_a_hung_build_instead_of_raising():
+    """On Windows a build that fails while loading shows an error box and waits;
+    the check must stop it and fail, not end in a TimeoutExpired traceback."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_built_app", ROOT / "scripts" / "check_built_app.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    slow = [sys.executable, "-c", "import time; time.sleep(30)"]
+    for text in (False, True):
+        done = mod.run(slow, timeout=1, capture_output=True, text=text)
+        assert done.returncode is None
+        err = done.stderr if text else done.stderr.decode("utf-8")
+        assert "no answer within 1 s" in err

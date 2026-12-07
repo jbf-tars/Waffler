@@ -224,12 +224,13 @@ exe = EXE(
     # launch slows start-up.
     upx=False,
     console=False,
-    # An error that escapes in any mode of the built app (the meeting's
-    # microphone helper, the connector, the self-check) ends that process.
-    # Without this, PyInstaller shows its "Unhandled exception in script" box
-    # and the process waits until someone closes it: a meeting's microphone
-    # that could not be opened again put the box on screen at every try
-    # (tests/test_windows_helper_errors.py).
+    # Takes the traceback out of PyInstaller's "Unhandled exception in script"
+    # box. It does NOT stop the box: an error that escapes app.py in the built
+    # app still shows it, and the process waits until someone closes it
+    # (checked on Windows 7 Dec 2026). What keeps the helper modes quiet is
+    # that each catches its own errors and exits: the meeting's microphone
+    # helper exits with code 2 (tests/test_windows_helper_errors.py), and
+    # scripts/check_built_app.py stops a build that hangs on the box.
     disable_windowed_traceback=True,
     icon='icon.ico',
 )

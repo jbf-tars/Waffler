@@ -77,6 +77,33 @@ def voice_memo(folder: Path) -> Path:
     return m4a
 
 
+def run(cmd, timeout, **kw):
+    """subprocess.run that gives an answer instead of raising when the build does
+    not finish. On Windows an error while app.py loads shows PyInstaller's
+    "Unhandled exception in script" box and the process waits for someone to
+    close it (seen 7 Dec 2026), so a broken build used to end this check with a
+    TimeoutExpired traceback after the whole wait. The process is stopped, and
+    returncode is None: every check below reads that as a failure."""
+    try:
+        return subprocess.run(cmd, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired as e:
+        text = bool(kw.get("text"))
+
+        def _as(v):
+            if v is None:
+                return "" if text else b""
+            if text and isinstance(v, bytes):
+                return v.decode("utf-8", "replace")
+            if not text and isinstance(v, str):
+                return v.encode("utf-8")
+            return v
+
+        note = (f"\nno answer within {timeout} s (on Windows an error box may have been "
+                "waiting to be closed)")
+        return subprocess.CompletedProcess(cmd, None, _as(e.stdout),
+                                           _as(e.stderr) + (note if text else note.encode("utf-8")))
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -93,7 +120,7 @@ def main() -> int:
             failed.append(what)
 
     # 1. every part is inside the build
-    done = subprocess.run([str(exe), "--self-check", "--complete"], env=env, capture_output=True,
+    done = run([str(exe), "--self-check", "--complete"], env=env, capture_output=True,
                           text=True, timeout=180)
     try:
         answer = json.loads(done.stdout)
@@ -130,7 +157,7 @@ def main() -> int:
         scratch = Path(tempfile.mkdtemp(prefix="waffler-built-check-audio-"))
         memo = voice_memo(scratch)
         bare = dict(env, PATH="/usr/bin:/bin")       # no ffmpeg of the person's own
-        done = subprocess.run([str(exe), "--self-check", "--audio", str(memo)], env=bare,
+        done = run([str(exe), "--self-check", "--audio", str(memo)], env=bare,
                               capture_output=True, text=True, timeout=180)
         try:
             audio = json.loads(done.stdout).get("audio") or {}
@@ -153,7 +180,7 @@ def main() -> int:
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
          "params": {"name": "search_dictations", "arguments": {"keywords": ["invoice"]}}},
     ]
-    done = subprocess.run([str(exe), "--mcp"], env=env, capture_output=True, timeout=60,
+    done = run([str(exe), "--mcp"], env=env, capture_output=True, timeout=60,
                           input=b"".join(json.dumps(m).encode() + b"\n" for m in messages))
     try:
         replies = {r["id"]: r for r in map(json.loads, done.stdout.decode("utf-8").splitlines())}
@@ -174,9 +201,9 @@ def main() -> int:
           "Send the invoice on Monday" in found and "Book the van" not in found)
 
     # the whole of app.py loads: the build can start (opens no window)
-    done = subprocess.run([str(exe), "--load-check"], env=env, capture_output=True, timeout=180)
+    done = run([str(exe), "--load-check"], env=env, capture_output=True, timeout=180)
     check("--load-check: the app loads all the way to its start", done.returncode == 0,
-          (done.stderr or done.stdout)[-400:].decode("utf-8", "replace") if done.returncode else "")
+          (done.stderr or done.stdout)[-400:].decode("utf-8", "replace") if done.returncode != 0 else "")
 
     print(f"--- {'all passed' if not failed else str(len(failed)) + ' failed'}; data folder: {data}")
     return 1 if failed else 0
