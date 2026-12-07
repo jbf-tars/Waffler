@@ -603,6 +603,11 @@ class Service:
                 fields["title"] = title
             self.store.update_note(note_id, **fields)
             self._suggest_names(note_id)
+            try:                           # Loose Ends (src/loose_ends_app.py): "Me" lines and next steps, on its own thread
+                import loose_ends_app
+                loose_ends_app.after_meeting(self.store, note_id)
+            except Exception:  # noqa: BLE001 - never touches the meeting
+                pass
             self._retry_done(note_id)
             if after or (plus_stopped and self._other_writer_now()):
                 self._tidy_lines(note_id)

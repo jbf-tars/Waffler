@@ -97,11 +97,12 @@ def _say(line: str) -> None:
         pass
 
 
-def start(**hooks) -> None:
+def start(hooks: dict | None = None, **more) -> None:
     """Called once by app.py main() with the app's own functions (see
-    _Context). Starts nothing heavy: a first tidy and look-round comes a
-    little later, on the background thread."""
+    _Context), as a dict or as keywords. Starts nothing heavy: a first tidy
+    and look-round comes a little later, on the background thread."""
     try:
+        hooks = {**(hooks or {}), **more}
         for k, v in hooks.items():
             if hasattr(_ctx, k) and v is not None:
                 setattr(_ctx, k, v)

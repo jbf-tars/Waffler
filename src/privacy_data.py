@@ -140,7 +140,8 @@ KEPT_FILES = (".env", "settings.json", "config.json", "setup_complete.json",
 # the microphone's short name, which the tip says.
 DATA_FILES = ("history.json", "usage.json", "usage.jsonl", "quality.jsonl", "notifications.json",
               "inflight.json", "mic_devices.json", "audio_restarts.json", "mic_volume.json",
-              "app.log", "app.log.1", "crash.log", "crash.log.1", "hotkey.log", "hotkey.log.1")
+              "app.log", "app.log.1", "crash.log", "crash.log.1", "hotkey.log", "hotkey.log.1",
+              "loose_ends.json")   # Loose Ends' promises (src/loose_ends_store.py): quotes of what was said
 # The *.unreadable-* copies are a history.json or usage.json that could not
 # be read, kept aside instead of being written over (src/atomic_json.py).
 DATA_GLOBS = ("usage.backup-*.json", "history.unreadable-*.json", "usage.unreadable-*.json")
@@ -274,6 +275,14 @@ def delete_my_data(data_dir) -> dict:
     # What the Journal's Undo is holding in memory (deleted entries and the
     # recordings that went with them) goes too.
     history_ops.SHELF.clear()
+    try:                     # Loose Ends: its file, what it holds in memory, and work begun before this
+        try:
+            import loose_ends_store as _les
+        except ImportError:
+            from src import loose_ends_store as _les
+        _les.wipe()
+    except Exception:  # noqa: BLE001 - loose_ends.json is in DATA_FILES below either way
+        pass
     if not d.is_dir():
         return {"ok": True, "failed": []}
     for name in ("history.json", "usage.json"):
