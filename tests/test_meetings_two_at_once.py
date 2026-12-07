@@ -117,3 +117,40 @@ def test_stop_while_record_is_still_opening_stops_the_recording(monkeypatch):
     assert wait_for(lambda: not svc.state()["recording"], timeout=10), \
         "Stop pressed during Record's start still ends the recording"
     assert all(s.stopped for s in SlowSource.instances if s.starts)
+
+
+def test_asking_the_state_while_the_recording_changes_it_never_fails(monkeypatch):
+    """The page and the hotkey ask for the recorder's state while its own
+    thread changes which sources are down: iterating that as it changed
+    raised ("dictionary changed size during iteration"), failing the
+    request (a toggle that did nothing)."""
+    import threading as th
+    from meetings import recorder as rec
+    isolate(monkeypatch)
+    r = rec.Recorder(Store())
+    r._state = rec.RecState(recording=True, note_id="x", session_n=1)
+    stop = th.Event()
+
+    def churn():
+        i = 0
+        while not stop.is_set():
+            r._down[f"s{i % 4000}"] = {"told": True}
+            if i % 2:
+                r._down.pop(f"s{(i - 1) % 4000}", None)
+            i += 1
+    t = th.Thread(target=churn, daemon=True)
+    t.start()
+    errors = []
+    try:
+        for _ in range(3000):
+            try:
+                r.state()
+            except RuntimeError as e:
+                errors.append(str(e))
+                break
+    finally:
+        stop.set()
+        t.join(5)
+        r._state = rec.RecState()
+        r.close()
+    assert not errors, errors

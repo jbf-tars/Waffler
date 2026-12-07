@@ -802,12 +802,15 @@ class Recorder:
         elapsed = (time.monotonic() - s.started) if s.recording else 0.0
         with self._pending_lock:
             pending = self._pending
+        # Copies taken in one step (list(), dict()): the recording's own
+        # thread changes these while the page or the hotkey asks, and
+        # iterating one as it changes raised, failing that request.
+        down = list(self._down.items())
         return {"recording": s.recording, "note_id": s.note_id, "session_n": s.session_n,
                 "elapsed_s": round(elapsed, 1), "note_elapsed_s": round(s.offset_s + elapsed, 1),
                 "levels": dict(s.levels), "pending_chunks": pending, "error": s.error,
-                "sources": [src.name for src in self._sources] if s.recording else [],
-                "sources_down": sorted(n for n, d in self._down.items() if d.get("told"))
-                if s.recording else [],
+                "sources": [src.name for src in list(self._sources)] if s.recording else [],
+                "sources_down": sorted(n for n, d in down if d.get("told")) if s.recording else [],
                 "warnings": list(self.warnings), "progress": dict(self.progress)}
 
     def say_part(self, note_id: str):
