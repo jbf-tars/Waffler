@@ -8593,6 +8593,22 @@ class WafflerPipeline:
             self._plus_gone(_asr_info.get("last_plus_gone"), _asr_info.get("backend") or "api")
             if not transcript:
                 _log_to_file("Empty transcription result")
+                # A clear voice and no words: the provider sent nothing, or a
+                # filter threw its words away. Kept as a Not sent card with Try
+                # again, not "We couldn't hear you": the microphone did.
+                _voiced = _asr_info.get("last_voiced_seconds")
+                if (isinstance(_voiced, (int, float))
+                        and _voiced >= _unsent.NO_WORDS_MIN_VOICED_S):
+                    _log_to_file(f"[pipeline] {_voiced:.1f}s of clear voice and no words; "
+                                 f"keeping the recording")
+                    run.enter(_pw.SAVING)
+                    if not run.abandoned:
+                        self._handle_failed_transcription(audio_bytes, _unsent.REASON_NO_WORDS,
+                                                          audio_name=_ring_name,
+                                                          app_context=_target_ctx)
+                        run.saved_as_unsent = True
+                    _outcome = _pw.NOT_SENT
+                    return
                 # Only show error toast if recording was held for > 1 second
                 if recording_duration >= 1.0:
                     _log_to_file("Showing 'couldn't hear you' toast")
@@ -9233,7 +9249,7 @@ class WafflerPipeline:
             ("last_speech_seconds", 0.0), ("last_retry_fired", False),
             ("last_retry_rejected", False), ("_last_cloud_provider", ""),
             ("last_failovers", ()), ("_backend", ""), ("last_speech_dbfs", None),
-            ("last_plus", None), ("last_plus_gone", ""),
+            ("last_plus", None), ("last_plus_gone", ""), ("last_voiced_seconds", None),
         )}
         info["backend"] = info.pop("_backend")
         # A copy: a request the watchdog gave up on can still finish later and
