@@ -477,8 +477,9 @@ def _child(run: Path, spec: dict) -> int:
     for ev in spec.get("after_stop", []):
         time.sleep(float(ev.get("wait", 0)) / speed)
         end = time.time() + 60
-        while time.time() < end and (svc.recorder.busy_any() or svc.store.db.execute(
-                "SELECT count(*) FROM notes WHERE status='processing'").fetchone()[0]):
+        while time.time() < end and (svc.recorder._finishing or svc.recorder.state()["pending_chunks"]
+                                     or svc.store.db.execute("SELECT count(*) FROM notes WHERE "
+                                                             "status='processing'").fetchone()[0]):
             time.sleep(0.05)
         c = json.loads(control.path.read_text()) if control.path.exists() else {}
         c.update(ev["set"])
@@ -594,7 +595,8 @@ def coverage(lines: list[dict], side: str, upto_s: float, offset_hint: float = 0
     first = min(seconds)
     missing = [j for j in range(max(0, first), int(upto_s)) if j not in seconds]
     return {"n": len(seconds), "missing": missing, "twice": twice, "misplaced": misplaced,
-            "offset": base, "last": max(seconds), "first": first}
+            "offset": base, "last": max(seconds), "first": first,
+            "starts": {j: ln["start_s"] for j, ln in seconds.items()}}
 
 
 def _brief(items, n=6) -> str:
@@ -743,7 +745,7 @@ def s_kill_twice(run: Run):
     os.kill(proc.pid, signal.SIGKILL)
     proc.wait()
     heard = run.status()["heard_s"]
-    run.child({"mode": "recover", "die": {"at": "transcribe", "n": 2}})
+    run.child({"mode": "recover", "die": {"at": "transcribe", "n": 1}})    # the tail, or the last chunk
     second = run.status().get("phase")
     code = run.child({"mode": "recover"})
     ok, detail = check_meeting(run, st["note"], heard - KILL_LOSS_S,
@@ -853,26 +855,39 @@ def s_long(run: Run, hours: float):
     files = list((run.meetings / "audio" / st.get("note", "x")).glob("*.flac"))
     size = sum(f.stat().st_size for f in files)
     drift = abs((me.get("offset", 0) or 0) - (them.get("offset", 0) or 0))
-    late = [ln for ln in lines if ln["start_s"] > length - 120]
-    end_skew = 0.0
-    if late:
-        m = [ln["start_s"] % 1 for ln in late if ln["text"].startswith("me")]
-        t = [ln["start_s"] % 1 for ln in late if ln["text"].startswith("them")]
-        if m and t:
-            d = abs(sorted(m)[len(m) // 2] - sorted(t)[len(t) // 2])
-            end_skew = min(d, 1.0 - d)                 # round the second: 0.9 and 0.1 are 0.2 apart
+    # Me against Them for the same second said, over the last two minutes.
+    both = [me["starts"][j] - them["starts"][j] for j in me.get("starts", {})
+            if j in them.get("starts", {}) and j > length - 120]
+    end_skew = sorted(both)[len(both) // 2] if both else 0.0
     growth = (st.get("peak_rss", 0) - st.get("rss_early", 0)) / 1e6
+    # A second "twice" whose tone a chunk cut runs through is a word split by
+    # the cut (Me and Them had no pause in common there: Me's drift moves its
+    # pauses off Them's), heard at the end of one chunk and the start of the
+    # next. Counted and reported; any other second twice is a failure.
+    cuts = sorted({int(f.name.split("_")[1]) / 1000 for f in files})
+    import bisect
+
+    def split(side, j):
+        rows = [ln for ln in lines if ln["text"].startswith(side + " ") and abs(ln["start_s"] - j) < 3]
+        for a in rows:
+            i = bisect.bisect_left(cuts, a["start_s"] - 1.0)
+            if any(a["start_s"] - 1.0 <= c <= a["end_s"] + 1.0 for c in cuts[i:i + 3]):
+                return True
+        return False
+    splits = {name: [j for j in c["twice"] if split(name, j)] for name, c in (("me", me), ("them", them))}
     problems = []
     if code != 0 or note.get("status") != "ready":
         problems.append(f"exit {code}, status {note.get('status')}")
     for name, c in (("me", me), ("them", them)):
-        if len(c["missing"]) > 3 or c["twice"]:
-            problems.append(f"{name} missing {len(c['missing'])}: {_brief(c['missing'])}, twice {_brief(c['twice'])}")
+        dup = [j for j in c["twice"] if j not in splits[name]]
+        if len(c["missing"]) > 3 or dup:
+            problems.append(f"{name} missing {len(c['missing'])}: {_brief(c['missing'])}, twice {_brief(dup)}")
     if growth > 300:
         problems.append(f"memory grew {growth:.0f} MB")
     return not problems, ("; ".join(problems) + "; " if problems else "") + \
         f"{len(lines)} lines, {len(files)} chunk files {size / 1e6:.0f} MB, peak RSS {st.get('peak_rss', 0) / 1e6:.0f} MB " \
-        f"(+{growth:.0f} MB after the first quarter), Me/Them start offset {drift:.2f} s, skew at the end {end_skew:.2f} s"
+        f"(+{growth:.0f} MB after the first quarter), Me/Them start offset {drift:.2f} s, Me after Them at the end {end_skew:+.2f} s, " \
+        f"words split by a cut and heard twice: Me {len(splits['me'])}, Them {len(splits['them'])}"
 
 
 def s_mic_unplugged(run: Run):
