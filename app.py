@@ -8228,6 +8228,9 @@ class WafflerPipeline:
         # and is ended in the finally below with how the dictation ended.
         run = self._watchdog.begin(processing_id)
         _outcome = _pw.NOTHING
+        # Where this dictation's time goes, from the key coming up: one line
+        # in app.log at the end, numbers only (pipeline_watchdog.StageClock).
+        _clock = _pw.StageClock()
 
         # These two were previously one predicate, which is what discarded
         # finished work: pressing the hotkey again while the previous dictation
@@ -8359,6 +8362,7 @@ class WafflerPipeline:
             audio_bytes = _stopped.value
             run.audio_bytes = audio_bytes or None
             run.set_audio_seconds(len(audio_bytes or b"") / 32000.0)
+            _clock.mark("stop")
             # The stop cue, now the recording is safely captured: sounding
             # earlier would put it in the recording. Not if a newer press has
             # started recording (its audio is not ours to silence).
@@ -8566,6 +8570,7 @@ class WafflerPipeline:
             # has one deadline (pipeline_watchdog.transcribe_deadline_s). A
             # single request used to be able to run for 240 s, a fallback and
             # a retry could chain three, and nothing could stop it.
+            _clock.mark("checks")
             _t0 = time.time()
             # On this computer (the local model) the budget is longer, and a
             # 20-minute take gets the time its ten pieces need (see
@@ -8615,6 +8620,7 @@ class WafflerPipeline:
                 return
             transcript, _asr_info = _asr.value
             _t_transcribe = (time.time() - _t0) * 1000
+            _clock.mark("speech")
             _log_to_file(f"[pipeline] transcription: {_t_transcribe:.0f}ms")
             # Waffler Plus is the chosen way and was not there: this
             # dictation went through the key or this computer. Said once.
@@ -8672,6 +8678,7 @@ class WafflerPipeline:
                 _vocab_changes = []
                 _log_to_file(f"Vocabulary step skipped ({type(e).__name__})")
 
+            _clock.mark("vocab")
             # Record Whisper usage - calculate from audio bytes (works for all backends)
             # Audio is 16kHz, 16-bit mono = 32000 bytes/second
             whisper_duration = len(audio_bytes) / 32000.0
@@ -8735,6 +8742,7 @@ class WafflerPipeline:
                 _log_to_file(f"[pipeline] styling not used ({_sty.status}); "
                              f"pasting the words as said")
             _t_style = (time.time() - _t1) * 1000
+            _clock.mark("cleanup")
             _log_to_file(f"[pipeline] styling ({gpt_usage.get('provider', 'local')}): {_t_style:.0f}ms")
             if not styled:
                 styled = transcript
@@ -8809,6 +8817,7 @@ class WafflerPipeline:
             # comes before the copy: a superseded dictation must not write
             # the clipboard either, because the newer one owns it. A run the
             # watchdog gave up on is treated like a superseded one.
+            _clock.mark("finish")
             from src.pipeline_policy import decide as _decide
             with self._processing_lock:
                 _superseded = processing_id != self._processing_id or run.abandoned
@@ -8909,6 +8918,7 @@ class WafflerPipeline:
                 # Until the paste reported, not until the user's clipboard was
                 # back (the paste's own "[paste] outcome=" line says when).
                 _t_paste = (time.time() - _t2) * 1000
+                _clock.words_ready()
                 _log_to_file(f"[pipeline] clipboard+paste: {_t_paste:.0f}ms")
                 _log_to_file(f"[pipeline] TOTAL: {_t_transcribe + _t_style + _t_paste:.0f}ms")
 
@@ -8932,6 +8942,7 @@ class WafflerPipeline:
             # transcriber's attributes here instead could pick up a later
             # dictation's values, now that a request given up on can finish in
             # the background.
+            _clock.mark("paste")
             run.enter(_pw.SAVING)
             item = {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -9062,7 +9073,9 @@ class WafflerPipeline:
                     _log_to_file(f"[quality] log write failed: {_e}")
             except Exception as _e:
                 _log_to_file(f"[quality] assessment failed: {_e}")
+            _clock.mark("quality")
             _saved = append_history_safely(item)
+            _clock.mark("save")
             _history_written = _saved
             if (_saved and _policy["reason"] == "superseded" and not _esc_kept
                     and not run.abandoned):
@@ -9120,6 +9133,7 @@ class WafflerPipeline:
             # dictations to anyone they send logs to. Setting
             # logging.log_transcripts: true adds the styled text on the line
             # below - opt-in, for chasing truncation bugs like v3.14.78's.
+            _log_to_file(_clock.line())
             _log_to_file(f"Done: {len(_body.split())} words, {len(_body)} chars")
             if _transcripts_loggable():
                 _log_to_file(f"Styled text: {styled}")

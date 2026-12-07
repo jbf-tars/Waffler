@@ -93,3 +93,48 @@ def test_the_paste_keystroke_only_send_waits_too(monkeypatch):
     sent = _windows(monkeypatch, keys)
     pasteboard.send_paste_keystroke(7)
     assert sent == [7] and keys.reads > 3
+
+
+# ── The 0.15 s focus wait only when the window had lost the focus ───────────
+
+class User32:
+    def __init__(self, front):
+        self.front = front
+        self.calls = []
+
+    def GetForegroundWindow(self):
+        self.calls.append("GetForegroundWindow")
+        return self.front
+
+    def SetForegroundWindow(self, hwnd):
+        self.calls.append(("SetForegroundWindow", hwnd))
+        self.front = hwnd
+        return 1
+
+    def keybd_event(self, vk, scan, flags, extra):
+        self.calls.append(("key", vk, flags))
+
+
+def _ctrl_v(front, hwnd):
+    user32, slept = User32(front), []
+    pasteboard._windows_ctrl_v(hwnd, user32=user32, sleep=slept.append)
+    return user32, slept
+
+
+def test_the_window_already_in_front_is_not_waited_for():
+    user32, slept = _ctrl_v(front=42, hwnd=42)
+    assert ("SetForegroundWindow", 42) not in user32.calls
+    assert slept == [0.05], "only the key's own press"
+    assert [c for c in user32.calls if c[0] == "key"] == [
+        ("key", 0x11, 0), ("key", 0x56, 0), ("key", 0x56, 2), ("key", 0x11, 2)]
+
+
+def test_a_window_that_lost_the_focus_is_brought_back_and_waited_for():
+    user32, slept = _ctrl_v(front=7, hwnd=42)
+    assert ("SetForegroundWindow", 42) in user32.calls
+    assert slept == [0.15, 0.05]
+
+
+def test_no_window_sends_the_keys_straight_away():
+    user32, slept = _ctrl_v(front=7, hwnd=None)
+    assert "GetForegroundWindow" not in user32.calls and slept == [0.05]

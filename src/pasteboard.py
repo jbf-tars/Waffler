@@ -771,20 +771,32 @@ def copy_text(text: str) -> bool:
             _PASTE_LOCK.release()
 
 
-def _windows_ctrl_v(hwnd=None) -> None:
-    """Restore focus to ``hwnd`` and send Ctrl+V (the long-standing approach)."""
-    import ctypes
+def _windows_ctrl_v(hwnd=None, user32=None, sleep=time.sleep) -> None:
+    """Restore focus to ``hwnd`` and send Ctrl+V (the long-standing approach).
+
+    The 0.15 s for a window to take the focus back is waited only when it
+    had lost it: the window is almost always still in front, and every
+    Windows dictation used to wait it anyway (the dictation audit, December
+    2026). ``user32`` and ``sleep`` are for the tests."""
+    if user32 is None:
+        import ctypes
+        user32 = ctypes.windll.user32
     KEYEVENTF_KEYUP = 0x0002
     VK_CONTROL = 0x11
     VK_V = 0x56
     if hwnd:
-        ctypes.windll.user32.SetForegroundWindow(hwnd)
-        time.sleep(0.15)  # let window regain focus
-    ctypes.windll.user32.keybd_event(VK_CONTROL, 0, 0, 0)
-    ctypes.windll.user32.keybd_event(VK_V, 0, 0, 0)
-    time.sleep(0.05)
-    ctypes.windll.user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
-    ctypes.windll.user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        try:
+            in_front = user32.GetForegroundWindow() == hwnd
+        except Exception:
+            in_front = False
+        if not in_front:
+            user32.SetForegroundWindow(hwnd)
+            sleep(0.15)  # let window regain focus
+    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+    user32.keybd_event(VK_V, 0, 0, 0)
+    sleep(0.05)
+    user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
 
 
 # How long the Windows paste waits for the shortcut's own keys (Ctrl, Alt,
