@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS written_chunks (
   note_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(note_id, name));
 CREATE TABLE IF NOT EXISTS retries (
   note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
+-- A transcript being made again whose old lines are gone (replace_transcript
+-- with rewriting): Waffler closing before the new ones are all in leaves
+-- this, so the next start writes down every chunk not yet back, in every
+-- recording of the meeting. Never synced.
+CREATE TABLE IF NOT EXISTS rewrites (note_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -410,7 +415,7 @@ class Store:
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
         for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments",
-                      "written_chunks"):
+                      "written_chunks", "rewrites"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -478,7 +483,7 @@ class Store:
         is left inside it."""
         with self._write:
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "written_chunks", "notes"):
+                          "dropped_segments", "written_chunks", "rewrites", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             for statement in ("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')",
                               "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
@@ -544,15 +549,18 @@ class Store:
             self.db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (now_iso(), session_id))
         self.update_note(note_id, duration_s=duration_s)
 
-    def replace_transcript(self, note_id: str) -> None:
+    def replace_transcript(self, note_id: str, rewriting: bool = False) -> None:
         """The note's transcript is about to be made again from its audio:
         its lines go, their ids are remembered so sync never brings them back
         (a side that still merges lines by id holds them), and the note's
-        `transcript_rev` says the new lines replace the old everywhere."""
+        `transcript_rev` says the new lines replace the old everywhere.
+        `rewriting`: recorded in the same step (rewrites), until rewrite_done."""
         with self._write:
             self.db.execute("BEGIN")
             try:
                 self._drop_lines(note_id)
+                if rewriting:
+                    self.db.execute("INSERT OR IGNORE INTO rewrites(note_id) VALUES(?)", (note_id,))
                 ts = now_iso()
                 self.db.execute("UPDATE notes SET transcript_rev=?, updated_at=? WHERE id=?",
                                 (ts, ts, note_id))
@@ -560,6 +568,14 @@ class Store:
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
+
+    def rewriting(self, note_id: str) -> bool:
+        """Is this note's transcript being made again, its old lines gone?"""
+        return self.db.execute("SELECT 1 FROM rewrites WHERE note_id=?", (note_id,)).fetchone() is not None
+
+    def rewrite_done(self, note_id: str) -> None:
+        with self._write:
+            self.db.execute("DELETE FROM rewrites WHERE note_id=?", (note_id,))
 
     def _drop_lines(self, note_id: str) -> None:
         """Call with _write held."""

@@ -76,8 +76,9 @@ def test_a_crash_while_transcribing_again_loses_no_part_of_a_resumed_meeting(mon
     note = _note_with_chunks(store)
     svc.close()
     # What the crash left: old lines gone (and what was written down with
-    # them), the meeting still being worked on.
-    store.replace_transcript(note["id"])
+    # them, the rewrite recorded in the same step), the meeting still being
+    # worked on.
+    store.replace_transcript(note["id"], rewriting=True)
     store.update_note(note["id"], status="processing")
     heard = []
 
@@ -90,3 +91,52 @@ def test_a_crash_while_transcribing_again_loses_no_part_of_a_resumed_meeting(mon
     assert {s["session_n"] for s in segs} == {1, 2}, \
         f"lines from recordings {sorted({s['session_n'] for s in segs})} of 1 and 2"
     assert len(segs) == 6, f"{len(segs)} lines for 6 chunks"
+
+
+def test_transcribe_again_failing_half_way_finishes_by_itself(monkeypatch):
+    """The old lines are gone and storing the new ones fails part way (the
+    database refused): the chunks not back wait again and the retry loop
+    finishes the transcript, instead of the meeting keeping half of it."""
+    calls = {"n": 0}
+
+    def backend(audio, provider, model, language):
+        return [{"start": 0.5, "end": 3.0, "text": "Said again."}]
+    svc, store = _service(monkeypatch, backend)
+    note = _note_with_chunks(store)
+    real = store.add_chunk_lines
+
+    def refuse_third(note_id, segments, chunks):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            import sqlite3
+            raise sqlite3.OperationalError("database is locked")
+        return real(note_id, segments, chunks)
+    monkeypatch.setattr(store, "add_chunk_lines", refuse_third)
+    svc.retranscribe(note["id"])
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert note["id"] in store.retries(), "a retry is booked"
+    assert not store.rewriting(note["id"])
+    svc.retry_due(everything=True)
+    assert wait_for(lambda: len(store.segments(note["id"])) == 6, timeout=20), len(store.segments(note["id"]))
+    assert {s["session_n"] for s in store.segments(note["id"])} == {1, 2}
+
+
+def test_a_crash_in_a_resumed_meeting_leaves_its_finished_recording_alone(monkeypatch):
+    """Without a rewrite under way, only the last recording can hold a chunk
+    never written down (tests/test_review_reliability.py has the echo case)."""
+    svc, store = _service(monkeypatch)
+    note = _note_with_chunks(store)
+    svc.close()
+    with store._write:
+        store.db.execute("DELETE FROM written_chunks WHERE note_id=?", (note["id"],))   # a Waffler from before
+        store.db.execute("DELETE FROM segments WHERE note_id=? AND session_n=1", (note["id"],))
+    store.start_session(note["id"])
+    store.update_note(note["id"], status="recording")
+    heard = []
+
+    def backend(audio, provider, model, language):
+        heard.append(1)
+        return [{"start": 0.5, "end": 3.0, "text": "Again."}]
+    Service(store=store, transcribe_backend=backend)
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert not heard, "nothing from the finished recordings is sent again"

@@ -1915,12 +1915,13 @@ def _retranscribe(store, note_id: str, backend, progress) -> int:
         # Waffler Plus takes it in parts: every chunk waits again and is
         # written down part by part (finish_waiting). The old lines go first:
         # closing between the two leaves plain chunks with no lines, which
-        # the next start finds and writes down.
-        store.replace_transcript(note_id)              # the new lines replace the old on every device
+        # the next start finds and writes down (rewrites).
+        store.replace_transcript(note_id, rewriting=True)   # the new lines replace the old on every device
         speakers.reset(store, note_id)
         for f in files:
             if not f.name.endswith(".wait.flac"):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        store.rewrite_done(note_id)                    # the .wait files say what is left from here
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
         store.update_note(note_id, error="")
         return total
@@ -1936,7 +1937,7 @@ def _retranscribe(store, note_id: str, backend, progress) -> int:
             {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
              "source": source, "session_n": session_n} for s in segs]
         heard.setdefault((session_n, start_s), {})[source] = [(start_s, f)]
-    store.replace_transcript(note_id)                  # the new lines replace the old on every device
+    store.replace_transcript(note_id, rewriting=True)  # the new lines replace the old on every device
     speakers.reset(store, note_id)                     # ... and the voices are told apart again
     total = 0
     for at, per_source in chunks.items():
@@ -1948,5 +1949,6 @@ def _retranscribe(store, note_id: str, backend, progress) -> int:
         total += len(store.add_chunk_lines(note_id, [s for segs in per_source.values() for s in segs], stems))
     for f in waiting_files(note_id):                  # all of it is written down now
         _written(f, True)
+    store.rewrite_done(note_id)
     store.update_note(note_id, error="")
     return total

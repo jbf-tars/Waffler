@@ -230,11 +230,17 @@ class Service:
                 pass
         segments = self.store.segments(note_id)
         end = max([s["end_s"] for s in segments] or [0.0])
-        # A plain chunk with no lines in its time and no record of being
-        # written down was never written down: saved before it was sent
-        # (Waffler before .wait files), or its lines removed by "Transcribe
-        # again" and Waffler closing before the new ones were in. It waits
-        # again, in whichever recording of the meeting it is.
+        # A plain chunk with no record of being written down waits again:
+        #  * "Transcribe again" removed the old lines and Waffler closed before
+        #    the new ones were all in (rewrites): every chunk not yet back, in
+        #    whichever recording of the meeting it is;
+        #  * otherwise only in the last recording, and only with no lines in
+        #    its time (saved before it was sent, by Waffler before .wait
+        #    files): an earlier recording was finished, and a chunk of it with
+        #    no lines had none (its words were dropped as echo, say).
+        rewriting = self.store.rewriting(note_id)
+        last_n = self.store.db.execute("SELECT max(n) FROM sessions WHERE note_id=?",
+                                       (note_id,)).fetchone()[0]
         written = self.store.chunks_written(note_id, [f.name[:-len(".flac")] for f in folder.glob("s*_*.flac")])
         for f in folder.glob("s*_*.flac"):
             m = _CHUNK.match(f.name)
@@ -247,10 +253,14 @@ class Service:
             except Exception:  # noqa: BLE001
                 length = 0.0
             end = max(end, start + length)
-            if not m.group(4) and f.name[:-len(".flac")] not in written \
-                    and not any(s["source"] == source and s["start_s"] < start + length
-                                and s["end_s"] > start for s in segments):
+            if m.group(4) or f.name[:-len(".flac")] in written:
+                continue
+            if rewriting or (int(m.group(1)) == last_n and not any(
+                    s["source"] == source and s["start_s"] < start + length and s["end_s"] > start
+                    for s in segments)):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        if rewriting:
+            self.store.rewrite_done(note_id)           # what is left waits on disk now
         open_sessions = self.store.open_sessions(note_id)
         note = self.store.get_note(note_id) or {}
         cut_short = status == "recording" or bool(open_sessions)
@@ -748,12 +758,29 @@ class Service:
                 # (as for an import): the audio is kept, the page says what to do.
                 setup = isinstance(e, TranscribeError) and e.kind in ("no_key", "no_local")
                 self.store.update_note(note_id, status="ready", error=SPEECH_NEEDS_SETUP if setup else str(e))
+                try:
+                    if self.store.rewriting(note_id):
+                        self._requeue_rewrite(note_id)  # old lines gone, new ones not all in
+                except Exception:  # noqa: BLE001
+                    pass
                 if waiting_files(note_id):
                     self._schedule_retry(note_id)      # the rest is written down by itself, later
             finally:
                 self.recorder.progress.pop(note_id, None)
         threading.Thread(target=run, daemon=True).start()
         return self.store.get_note(note_id)
+
+    def _requeue_rewrite(self, note_id: str) -> None:
+        """A transcript being made again failed after its old lines went:
+        every chunk whose new lines are not in waits again, so the retry
+        loop finishes it, instead of the meeting keeping half a transcript."""
+        folder = audio_dir(note_id)
+        plain = [f for f in folder.glob("s*_*.flac") if _CHUNK.match(f.name) and not f.name.endswith(".wait.flac")]
+        written = self.store.chunks_written(note_id, [f.name[:-len(".flac")] for f in plain])
+        for f in plain:
+            if f.name[:-len(".flac")] not in written:
+                f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        self.store.rewrite_done(note_id)
 
     def delete_audio(self, note_id: str) -> None:
         remove_audio(note_id)                      # refuses anything that is not a plain id
