@@ -140,3 +140,26 @@ def test_sound_held_for_a_source_coming_back_is_kept_when_stop_comes_first(monke
     import soundfile as sf
     system_s = sum(sf.info(str(f)).frames / RATE for f in audio_dir(note["id"]).glob("*_system*.flac"))
     assert system_s >= 12, f"only {system_s:.1f} s of the system's sound was kept"
+
+
+def test_an_edit_made_after_the_clock_went_back_is_not_undone_by_sync(monkeypatch):
+    """The computer's clock ran ahead (a flat clock battery, a manual change),
+    a meeting's notes were written and synced with that time, then the clock
+    was put right and the notes were changed. Sync merges by when each copy
+    was last changed: the account's older copy carried the later time and
+    the change was undone at the next sync. A note's own time now never goes
+    back, whatever the clock does."""
+    isolate(monkeypatch)
+    from datetime import datetime, timedelta, timezone
+    from meetings import store as store_mod
+    shift = {"s": 2 * 3600.0}
+    monkeypatch.setattr(store_mod, "now_iso", lambda: (datetime.now(timezone.utc) + timedelta(seconds=shift["s"]))
+                        .isoformat(timespec="milliseconds"))
+    store = Store()
+    note = store.create_note()
+    store.update_note(note["id"], summary="Notes written while the clock was two hours ahead.")
+    synced = store.export_changes("")                     # what the account now holds
+    shift["s"] = 0.0                                      # the clock put right
+    store.update_note(note["id"], summary="Notes changed after the clock was put right.")
+    store.import_changes(synced)                          # the next sync's pull
+    assert store.get_note(note["id"])["summary"] == "Notes changed after the clock was put right."

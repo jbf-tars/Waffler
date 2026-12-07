@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import line_edits, speakers
@@ -184,6 +184,19 @@ def clean_text(text, limit: int) -> str:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _after(previous) -> str:
+    """Now, or just after `previous` when the clock is behind it (it was put
+    back after running ahead): a note's own time never goes back, so a
+    change made here is always newer than the copy synced before it, which
+    sync (last write wins) would otherwise put back over it."""
+    now = now_iso()
+    when, at = _instant(previous), _instant(now)
+    # One more than a day ahead is not believed (as sync and sane_rev do).
+    if when is None or at > when or (when - at).total_seconds() > REV_AHEAD_S:
+        return now
+    return (when + timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def _instant(iso):
@@ -395,12 +408,18 @@ class Store:
         if not fields or self._is_deleted(note_id):    # a tombstone takes nothing (notes still being written, say)
             return self.get_note(note_id)
         if touch:
-            fields["updated_at"] = now_iso()
+            fields["updated_at"] = self._touched(note_id)
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._write:
             self.db.execute(f"UPDATE notes SET {sets} WHERE id=?", (*fields.values(), note_id))
             self._reindex(note_id)
         return self.get_note(note_id)
+
+    def _touched(self, note_id: str) -> str:
+        """The time a change to this note is stamped with: now, never before
+        its last change (_after)."""
+        r = self.db.execute("SELECT updated_at FROM notes WHERE id=?", (note_id,)).fetchone()
+        return _after(r["updated_at"] if r else "")
 
     def _is_deleted(self, note_id: str) -> bool:
         r = self.db.execute("SELECT deleted FROM notes WHERE id=?", (note_id,)).fetchone()
@@ -432,7 +451,7 @@ class Store:
     def delete_note(self, note_id: str) -> None:
         """Delete a note for good: see the top of this file for what goes."""
         with self._write:
-            self._entomb(note_id, now_iso())
+            self._entomb(note_id, self._touched(note_id))
         self._settle()
 
     def _settle(self) -> None:
@@ -561,7 +580,7 @@ class Store:
                 self._drop_lines(note_id)
                 if rewriting:
                     self.db.execute("INSERT OR IGNORE INTO rewrites(note_id) VALUES(?)", (note_id,))
-                ts = now_iso()
+                ts = self._touched(note_id)
                 self.db.execute("UPDATE notes SET transcript_rev=?, updated_at=? WHERE id=?",
                                 (ts, ts, note_id))
                 self.db.execute("COMMIT")
@@ -637,7 +656,7 @@ class Store:
                                     (sid, note_id, text))
                     out.append({**s, "id": sid, "text": text})
             if out and touch:
-                self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+                self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (self._touched(note_id), note_id))
         return out
 
     def chunks_written(self, note_id: str, names) -> set[str]:
@@ -703,7 +722,7 @@ class Store:
                                         (sid, note_id, new))
                     done += 1
                 if done and touch:
-                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (self._touched(note_id), note_id))
                 self.db.execute("COMMIT")
             except BaseException:
                 self.db.execute("ROLLBACK")
