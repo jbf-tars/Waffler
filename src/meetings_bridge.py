@@ -189,7 +189,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "system_audio_supported": SystemSource.supported(), "waffler_keys_available": False,
                 "data_dir": "", "templates": _engine("note_templates").listing(store)["templates"],
                 "default_template": _engine("note_templates").default_id(store),
-                "folders": store.folders(), "state": state()}
+                "folders": store.folders(), "state": state(),
+                # Which voiceprint tells speakers apart and recognises people (voices.py).
+                "voices": _engine("voices").backend_status()}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -270,8 +272,21 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             return {"ok": True}
     if seg == ["people"] and method == "GET":
         return _engine("people").everyone(store)
+    if seg and seg[0] == "known-people":
+        return _known_people(ctl, store, seg, method, body)
     if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "people":
         return _people(store, seg, method, body, note_or_404, full)
+    if len(seg) == 5 and seg[0] == "notes" and seg[2] == "segments" and seg[4] == "speaker" and method == "POST":
+        # A line moved to another speaker by hand ({speaker_id}, or "new"): speakers.move_line.
+        note_or_404(seg[1])
+        try:
+            moved = _engine("speakers").move_line(store, seg[1], seg[3], str(body.get("speaker_id") or ""))
+        except KeyError:
+            raise _Reply(404, "That line or speaker is no longer there.") from None
+        except ValueError as e:
+            raise _Reply(400, str(e)) from None
+        ctl._on_change()
+        return {**full(seg[1]), "moved": moved.get("moved", [])}
     if len(seg) in (3, 4) and seg[0] == "notes" and seg[2] == "segments":
         return _lines(svc, seg, method, body, note_or_404, full)
     if len(seg) == 3 and seg[0] == "notes" and seg[2] in ("export", "transcript-text"):
@@ -315,11 +330,16 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         try:
             if body.get("dismiss"):
                 sp.dismiss(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
+            elif body.get("confirm"):
+                # A name Waffler gave from the voice ("recognised") is right: it teaches the voice.
+                sp.confirm(store, seg[1], str(body.get("speaker_id") or ""))
             else:
                 sp.rename(store, seg[1], str(body.get("speaker_id") or ""), str(body.get("name") or ""))
                 _review_names(store, seg[1], [str(body.get("name") or "")])
         except KeyError:
             raise _Reply(404, "That speaker is not in this meeting.") from None
+        except ValueError as e:
+            raise _Reply(400, str(e)) from None
         ctl._on_change()
         return full(seg[1])
 
@@ -541,6 +561,64 @@ def _with_people(store, notes: list, person: str) -> list:
     for n in notes:
         n["people"] = names.get(n["id"], [])
     return notes
+
+
+def _known_people(ctl, store, seg, method, body):
+    """The people Waffler knows by voice (src/meetings/people_memory.py),
+    kept on this computer. docs/dev-notes/people.md has the shapes.
+
+      GET    /known-people                       the list (no voiceprints)
+      PATCH  /known-people/<id>                  {name, emails}: rename, addresses
+      POST   /known-people/<id>/merge            {into}: two entries are one person
+      DELETE /known-people/<id>                  forget them: their voice everywhere
+      GET    /known-people/<id>/past-meetings    earlier meetings' speakers that sound like them
+      POST   /known-people/<id>/past-meetings    {items: [{note_id, speaker_id}]}: name those (chosen by the person)
+    """
+    pm, sp = _engine("people_memory"), _engine("speakers")
+    if seg == ["known-people"] and method == "GET":
+        return pm.everyone(store)
+    if len(seg) < 2:
+        raise _Reply(404, "Not found.")
+    pid = seg[1]
+    if pm.get(store, pid) is None:
+        raise _Reply(404, "That person is no longer known.")
+    if len(seg) == 2 and method == "PATCH":
+        try:
+            pm.update(store, pid, name=body.get("name"), emails=body.get("emails"))
+        except ValueError as e:
+            raise _Reply(400, str(e)) from None
+        return pm.everyone(store)
+    if len(seg) == 2 and method == "DELETE":
+        pm.forget(store, pid)
+        ctl._on_change()
+        return pm.everyone(store)
+    if seg[2:] == ["merge"] and method == "POST":
+        try:
+            pm.merge(store, pid, str(body.get("into") or ""))
+        except KeyError:
+            raise _Reply(404, "That person is no longer known.") from None
+        return pm.everyone(store)
+    if seg[2:] == ["past-meetings"] and method == "GET":
+        return {"matches": pm.past_matches(store, pid)}
+    if seg[2:] == ["past-meetings"] and method == "POST":
+        items = body.get("items")
+        if not isinstance(items, list) or not items:
+            raise _Reply(400, "Choose the meetings.")
+        name, done = pm.get(store, pid)["name"], 0
+        for it in items[:pm.MAX_PAST]:
+            if not isinstance(it, dict):
+                continue
+            note = store.get_note(str(it.get("note_id") or ""))
+            if not note or note["deleted"]:
+                continue
+            try:
+                sp.rename(store, note["id"], str(it.get("speaker_id") or ""), name)
+                done += 1
+            except KeyError:
+                continue
+        ctl._on_change()
+        return {"named": done, "matches": pm.past_matches(store, pid)}
+    raise _Reply(404, "Not found.")
 
 
 def _people(store, seg, method, body, note_or_404, full):

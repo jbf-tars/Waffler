@@ -45,6 +45,8 @@ import numpy as np
 FLOOR = 0.25        # a number's spread in a meeting is counted as at least this share of its usual spread
 PENALTY = 1.75      # step 2: the cost of one more voice, in units of the usual information criterion
 COUNT_MIN_LINES = 8  # ... counted so only with at least this many lines; fewer start from FIRST (below)
+CORE_MIN_S = 2.0    # lines shorter than this do not vote in the count (they join the nearest voice after)
+REFINE = 0.8        # a line moves to another voice when its distance there is at most this share of its own
 FIRST = 0.0         # with fewer lines: groups joined while their average cosine is at least this
 MAX_K = 12          # step 2 looks at 1 to this many voices
 MODEL_DIMS = 16     # a trained model's voiceprints are counted in at most this many directions
@@ -219,6 +221,33 @@ def _second_step(Z: np.ndarray, w: np.ndarray, groups: list[list[int]], P=None) 
     return groups
 
 
+def _refine(Z, w, groups, rounds: int = 3):
+    """Each line looked at again once the voices are known: it moves to
+    another voice only when clearly nearer to it (its distance at most
+    REFINE x the distance to its own voice, each number counted by the
+    spread inside the voices). No voice is made or split here."""
+    n = len(Z)
+    lab = np.full(n, -1)
+    for k, g in enumerate(groups):
+        lab[g] = k
+    if (lab < 0).any() or len(groups) < 2:
+        return groups
+    for _ in range(rounds):
+        ks = np.unique(lab)
+        if len(ks) < 2:
+            break
+        cents = np.array([np.average(Z[lab == k], axis=0, weights=w[lab == k]) for k in ks])
+        own = np.searchsorted(ks, lab)
+        s2 = np.maximum(np.average((Z - cents[own]) ** 2, axis=0, weights=w), 1e-6)
+        d = (((Z[:, None, :] - cents[None]) ** 2) / s2).sum(2)
+        best = d.argmin(1)
+        move = (d[np.arange(n), best] < REFINE * d[np.arange(n), own]) & (best != own)
+        if not move.any():
+            break
+        lab[move] = ks[best[move]]
+    return [list(np.where(lab == k)[0]) for k in np.unique(lab)]
+
+
 def _join_small(Z, w, groups, seconds, P=None):
     """A group with little speech joins the group it is nearest to, unless
     it is very clearly another voice (SMALL_APART)."""
@@ -261,6 +290,9 @@ def cluster(feats, seconds, usual_spread=None, prints=None) -> np.ndarray:
     Z = meeting_scale(feats, usual_spread)
     order = np.argsort(-seconds, kind="stable")
     core = np.sort(order[:MAX_LINES])
+    longer = core[seconds[core] >= CORE_MIN_S]      # short lines are measured worst: they do not vote
+    if len(longer) >= max(4, len(core) // 3):
+        core = longer
     if len(core) >= COUNT_MIN_LINES:
         X = _count_space(Z[core], usual_spread)
         first = _pick(X, _ward(X, min(len(core), MAX_K)))
@@ -269,13 +301,12 @@ def cluster(feats, seconds, usual_spread=None, prints=None) -> np.ndarray:
     groups = [list(core[first == k]) for k in range(int(first.max()) + 1)]
     groups = _second_step(Z, w, groups, P)
     if len(core) < n:                               # the rest go to the nearest centre
-        X = Z - Z[core].mean(axis=0)
-        cents = np.array([X[g].mean(axis=0) for g in groups])
-        cents /= np.maximum(np.linalg.norm(cents, axis=1, keepdims=True), 1e-12)
+        cents = np.array([np.average(Z[g], axis=0, weights=w[g]) for g in groups])
         rest = np.setdiff1d(np.arange(n), core)
-        near = np.argmax(X[rest] @ cents.T, axis=1)
+        near = np.argmin(((Z[rest][:, None, :] - cents[None]) ** 2).sum(2), axis=1)
         for i, k in zip(rest, near):
             groups[int(k)].append(int(i))
+    groups = _refine(Z, w, groups)
     groups = _join_small(Z, w, groups, seconds, P)
     labels = np.zeros(n, dtype=int)
     for k, g in enumerate(sorted(groups, key=min)):
