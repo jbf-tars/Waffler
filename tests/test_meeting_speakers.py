@@ -229,8 +229,9 @@ def test_renaming_a_speaker_the_meeting_does_not_have(store):
 
 
 def test_a_named_voice_is_offered_in_a_later_meeting_and_never_applied(store, monkeypatch):
-    monkeypatch.setattr(S, "MEMORY_KINDS", {"fake"})                # as a trained model's voiceprints
-    monkeypatch.setattr(S, "KNOWN_MIN_S", 5.0)
+    from src.meetings import people_memory as PM                    # as a trained model's voiceprints,
+    monkeypatch.setitem(PM.CALIBRATION, "fake",                     # with a calibration that only offers
+                        {**PM.CALIBRATION["model"], "confident": None, "min_s": 5.0, "sample_min_s": 5.0})
     first = store.create_note("Monday")
     chunk(store, first["id"], 0, [(1, 5), (2, 6)], emb=FakeVoice(noise=0.01))
     S.settle(store, first["id"])

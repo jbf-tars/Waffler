@@ -129,6 +129,7 @@ DEFAULT_SETTINGS = {
     "device_name": "",
     "split_call_voices": True,     # speakers.py: the other side of a call as Speaker 1, 2, ...
     "split_room_voices": False,    # ... and several people at this computer's microphone
+    "recognise_voices": True,      # people_memory.py: learn named voices, recognise them in later meetings
 }
 
 
@@ -474,6 +475,11 @@ class Store:
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
                           "dropped_segments", "written_chunks", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
+            try:                                       # the people known by voice go too (people_memory.py)
+                from . import people_memory
+                people_memory.wipe(self)
+            except Exception:  # noqa: BLE001
+                pass
             for statement in ("INSERT INTO segments_fts(segments_fts) VALUES('rebuild')",
                               "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
                               "PRAGMA wal_checkpoint(TRUNCATE)", "VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"):

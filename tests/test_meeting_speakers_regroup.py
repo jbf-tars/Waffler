@@ -152,68 +152,86 @@ def test_a_regrouped_line_reaches_another_device(store, tmp_path):
     assert [s["speaker"] for s in other.segments(note["id"])] == ["s1", "s2", "s1"]
 
 
-# ── voice memory ────────────────────────────────────────────────────────────
+# ── voice memory (people_memory.py) ─────────────────────────────────────────
 
-def _named(store, title, vec, name):
-    S.ensure(store)
+def _known(store, title, vec, name, kind):
+    """A person named in an earlier meeting with this voice."""
+    from src.meetings import people_memory as PM
     n = store.create_note(title)
-    with store._write:
-        store.db.execute("INSERT INTO known_voices(note_id, id, name, voice) VALUES(?,?,?,?)",
-                         (n["id"], "s1", name, json.dumps([float(x) for x in vec])))
+    pid = PM.find(store, name) or PM.create(store, name)
+    PM.add_sample(store, pid, kind, n["id"], "s1", np.asarray(vec, dtype=float), 60.0)
 
 
-def _one_voice_meeting(store, vec):
+def _one_voice_meeting(store, vec, kind, seconds=60.0):
+    """A meeting with one voice on the call, `seconds` of it in 6 lines; the
+    names offered for it."""
     note = store.create_note("Now")
     S.ensure(store)
+    each = seconds / 6
     with store._write:
         store.db.execute("INSERT INTO note_speakers(note_id,id,side,n,updated_at) VALUES(?,?,?,?,?)",
                          (note["id"], "s1", "system", 1, "x"))
-        store.db.execute("INSERT INTO speaker_voices(note_id,id,side,voice,seconds) VALUES(?,?,?,?,?)",
-                         (note["id"], "s1", "system", json.dumps([float(x) for x in vec]), 60.0))
-    store.add_segments(note["id"], [{"start_s": 0, "end_s": 5, "text": "hi", "source": "system", "speaker": "s1"}])
+        for i in range(6):
+            store.db.execute("INSERT INTO speaker_lines(note_id, side, start_s, end_s, kind, feats, speaker) "
+                             "VALUES(?,?,?,?,?,?,?)", (note["id"], "system", i * each, (i + 1) * each, kind,
+                                                       json.dumps([float(x) for x in vec]), "s1"))
+    store.add_segments(note["id"], [{"start_s": i * each, "end_s": (i + 1) * each, "text": "hi", "source": "system",
+                                     "speaker": "s1"} for i in range(6)])
     S.settle(store, note["id"])
-    return [h["name"] for h in S.for_page(store, note["id"])["speakers"][0]["hints"]]
+    sp = S.for_page(store, note["id"])["speakers"][0]
+    return [sp["name"]] if sp["recognised"] else [h["name"] for h in sp["hints"]]
 
 
 @pytest.fixture
-def trusted(monkeypatch):
-    monkeypatch.setattr(S, "MEMORY_KINDS", {""})       # these voices are given straight, with no lines
+def offers_only(monkeypatch):
+    """A trained model's voiceprints, with a calibration that only offers."""
+    from src.meetings import people_memory as PM
+    monkeypatch.setitem(PM.CALIBRATION, "trusted", {**PM.CALIBRATION["model"], "confident": None})
 
 
-def test_a_voice_close_to_two_named_people_is_offered_neither(store, trusted):
+def test_a_voice_close_to_two_named_people_is_offered_neither(store, offers_only):
     v = np.zeros(8, dtype=np.float32)
     v[0] = 1.0
     tom, ann = v.copy(), v.copy()
     tom[1], ann[2] = 0.12, 0.12
-    _named(store, "Mon", tom / np.linalg.norm(tom), "Tom")
-    _named(store, "Tue", ann / np.linalg.norm(ann), "Ann")
-    assert _one_voice_meeting(store, v) == []
+    _known(store, "Mon", tom / np.linalg.norm(tom), "Tom", "trusted")
+    _known(store, "Tue", ann / np.linalg.norm(ann), "Ann", "trusted")
+    assert _one_voice_meeting(store, v, "trusted") == []
 
 
-def test_a_voice_named_the_same_in_several_meetings_is_offered(store, trusted):
+def test_a_voice_named_the_same_in_several_meetings_is_offered(store, offers_only):
     v = np.zeros(8, dtype=np.float32)
     v[0] = 1.0
-    _named(store, "Mon", v, "Tom")
-    _named(store, "Tue", v, "Tom")
+    _known(store, "Mon", v, "Tom", "trusted")
+    _known(store, "Tue", v, "Tom", "trusted")
     other = np.zeros(8, dtype=np.float32)
     other[3] = 1.0
-    _named(store, "Wed", other, "Ann")
-    assert _one_voice_meeting(store, v) == ["Tom"]
+    _known(store, "Wed", other, "Ann", "trusted")
+    assert _one_voice_meeting(store, v, "trusted") == ["Tom"]
+
+
+def test_with_a_trained_model_a_clearly_known_voice_is_named(store):
+    v = np.zeros(8, dtype=np.float32)
+    v[0] = 1.0
+    _known(store, "Mon", v, "Tom", "model-x")
+    other = np.zeros(8, dtype=np.float32)
+    other[3] = 1.0
+    _known(store, "Wed", other, "Ann", "model-x")
+    assert _one_voice_meeting(store, v, "model-x") == ["Tom"]
 
 
 def test_the_spectral_voiceprint_never_offers_a_name_from_another_meeting(store):
-    v = np.zeros(8, dtype=np.float32)
+    v = np.zeros(58, dtype=np.float32)
     v[0] = 1.0
-    _named(store, "Mon", v, "Tom")
-    assert _one_voice_meeting(store, v) == []          # measured, not trained: too often wrong
+    _known(store, "Mon", V.SpectralEmbedder().print_of(v), "Tom", "spectral")
+    assert _one_voice_meeting(store, v, "spectral") == []          # measured, not trained: too often wrong
 
 
-def test_a_voice_heard_only_briefly_is_offered_no_name(store, trusted, monkeypatch):
+def test_a_voice_heard_only_briefly_is_offered_no_name(store, offers_only):
     v = np.zeros(8, dtype=np.float32)
     v[0] = 1.0
-    _named(store, "Mon", v, "Tom")
-    monkeypatch.setattr(S, "KNOWN_MIN_S", 120.0)
-    assert _one_voice_meeting(store, v) == []
+    _known(store, "Mon", v, "Tom", "trusted")
+    assert _one_voice_meeting(store, v, "trusted", seconds=5.0) == []
 
 
 def test_a_device_that_knows_nothing_of_speakers_never_changes_who_said_a_line(store, tmp_path):

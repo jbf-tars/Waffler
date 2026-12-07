@@ -216,7 +216,8 @@ def write_linked_notes(store, note_id: str, my_notes: str, template_prompt: str,
     """llm.write_notes, from the numbered transcript: (title, notes with the
     numbers taken out). The links are kept (save) once the notes are
     written; a failure raises as write_notes does and keeps the old links."""
-    text, turns = numbered_transcript(store.segments(note_id))
+    from . import speakers                 # a guessed name reads "Speaker 2 (maybe Sarah)" to the writer
+    text, turns = numbered_transcript(speakers.for_writer(store, note_id, store.segments(note_id)))
     title, notes = llm.write_notes(text, my_notes, template_prompt, settings, backend=backend,
                                    when=when, cite=bool(turns))
     if not turns:
