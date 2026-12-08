@@ -473,11 +473,14 @@ SPEECH_NEEDS_SETUP = ("The audio is saved. Writing it down needs a speech key, t
 
 class TranscribeError(Exception):
     """`kind` is 'no_key', 'no_local', 'auth', 'rate', 'network', 'server', 'plus', 'plus_down',
-    'empty' (no words for audio in which someone clearly speaks, EMPTY_ANSWER) or 'other'."""
+    'empty' (no words for audio in which someone clearly speaks, EMPTY_ANSWER) or 'other'.
+    `status`: the service's HTTP answer, when it gave one (400: it would not
+    take this audio)."""
 
-    def __init__(self, message: str, kind: str = "other"):
+    def __init__(self, message: str, kind: str = "other", status: int | None = None):
         super().__init__(message)
         self.kind = kind
+        self.status = status
 
 
 def _classify(exc: Exception) -> str:
@@ -810,7 +813,9 @@ def _ask_provider(provider: str, audio: np.ndarray, settings: dict, backend, lan
 
 def _failure(e: Exception | None) -> TranscribeError:
     kind = _classify(e) if e else "other"
-    return TranscribeError(_FAILURES.get(kind, f"Transcription failed ({type(e).__name__})."), kind)
+    status = getattr(e, "status_code", None)
+    return TranscribeError(_FAILURES.get(kind, f"Transcription failed ({type(e).__name__})."), kind,
+                           status if isinstance(status, int) else None)
 
 
 def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: list,

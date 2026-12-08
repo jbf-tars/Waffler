@@ -2330,7 +2330,7 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     keep = settings.get("keep_audio", True)
     total, done = 0, 0
     settle_written(store, note_id, keep)
-    passed: set[str] = set()                   # parts refused on this pass: the rest go on without them
+    passed: dict[str, TranscribeError] = {}    # parts refused on this pass, and why: the rest go on without them
     refused: TranscribeError | None = None
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
@@ -2348,7 +2348,7 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
             if e.kind in _SERVICE_KINDS:
                 raise
             refused = e                        # this audio, perhaps: the rest of the meeting first
-            passed.add(_part_key(parts[0]))
+            passed[_part_key(parts[0])] = e
             continue
         except Exception:
             if _set_aside_unreadable(store, note_id, sources):
@@ -2368,19 +2368,28 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     # The service refused some parts (or answered speech in them with no
     # words, asked twice). While it writes down the rest of the meeting (this
     # pass, or lines already stored), such a part is the audio's problem: set
-    # aside at once with a line saying which stretch is missing, so the
-    # meeting is finished, notes and all, from what is there; "Try again"
-    # sends just that part again (retry_aside). It used to wait for three
-    # tries, minutes apart, with no notes. Every part refused is the
-    # service's (a wrong model in Settings, say): nothing is set aside, all of
-    # it waits.
+    # aside with a line saying which stretch is missing, so the meeting is
+    # finished, notes and all, from what is there; "Try again" sends just
+    # that part again (retry_aside). A clear answer about the audio (no words
+    # for speech, or the service's 4xx: it will not take it) is set aside at
+    # once; it used to wait for three tries, minutes apart, with no notes. A
+    # failure that says nothing about why waits for UNREADABLE_TRIES first,
+    # as before (it may be the network). Every part refused is the
+    # service's (a wrong model in Settings, say): nothing is set aside.
     works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
                                               (note_id,)).fetchone())
     if works:
         for part in _parts(waiting_files(note_id), part_seconds(settings)):
-            if _part_key(part) in passed:
-                _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
-                           plain=True)
+            key = _part_key(part)
+            why = passed.get(key)
+            if why is None:
+                continue
+            if why.kind != "empty" and not 400 <= (why.status or 0) < 500:
+                _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
+                if _refused_tries[(note_id, key)] < UNREADABLE_TRIES:
+                    continue
+            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks], plain=True)
+            _refused_tries.pop((note_id, key), None)
         if store.aside(note_id):
             store.update_note(note_id, touch=False, error=PART_SET_ASIDE)
     if waiting_files(note_id):
@@ -2424,6 +2433,7 @@ def retry_aside(store, note_id: str) -> int:
 UNREADABLE_TRIES = 3
 UNREADABLE = ".unreadable"
 _unreadable_tries: dict[str, int] = {}
+_refused_tries: dict[tuple[str, str], int] = {}
 
 
 def clock_text(seconds: float) -> str:
