@@ -557,3 +557,13 @@ def test_the_cost_line_says_what_a_key_costs_beside_the_transcript():
     line = lw.cloud_cost_line("groq")
     assert "Groq" in line and "transcript" in line
     assert "OpenAI" in lw.cloud_cost_line("openai")
+
+
+def test_a_window_that_says_its_last_sentence_again_is_shown_saying_it_once():
+    # Seen with the quick way on a benchmark meeting (a 2.5 s window).
+    assert lw._once("Sure, shall I start with right war? Sure, shall I start with right war?") == \
+        "Sure, shall I start with right war?"
+    assert lw._once("Sure. Shall I start with Brightwater, since that one has a deadline? Sure. Shall I start "
+                    "with Brightwater, since that") == "Sure. Shall I start with Brightwater, since that one has a deadline?"
+    for real in ("No. No. No.", "I think so. I think so, yes.", "Thanks. Thanks very much."):
+        assert lw._once(real) == real

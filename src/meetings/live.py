@@ -309,6 +309,25 @@ class _Load:
         return None
 
 
+def _once(text: str) -> str:
+    """Each sentence once. A short window sometimes ends with the model saying
+    its last sentence again ("Shall I start with Brightwater? Shall I start
+    with Brightwater?"), or starting to ("... a deadline? Sure. Shall I st"):
+    a sentence the same as the one before it goes, and so does a last one
+    that only begins it again. Only live words are put right this way."""
+    import re
+    toks = text.split()
+    norm = [re.sub(r"[^\w']", "", t.casefold()) for t in toks]
+    starts = [0] + [i + 1 for i, t in enumerate(toks[:-1]) if t[-1:] in ".!?"]
+    for r in starts[1:]:
+        tail = norm[r:]
+        if len(tail) < 3:
+            break
+        if any(norm[s:s + len(tail)] == tail for s in starts if s < r):
+            return " ".join(toks[:r])                     # from here it only says again what it said
+    return text
+
+
 def _pitched(audio: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Per window: voiced and pitched as a voice is, in runs of a syllable or
     more (transcribe.speech_seconds' test, given the voice meter's mask, so a
@@ -880,7 +899,7 @@ class LiveWords:
             segs = _vocab.correct(segs, s.vocab) if s.vocab else segs
         except Exception:  # noqa: BLE001
             pass
-        text = " ".join(" ".join(str(x.get("text") or "").split()) for x in segs).strip()
+        text = _once(" ".join(" ".join(str(x.get("text") or "").split()) for x in segs).strip())
         if T.invented(text, max(0.15, audioproc.voiced_seconds(audio))):
             return ""                                     # the window as a whole: a loop across segments
         return text

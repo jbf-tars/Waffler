@@ -289,10 +289,12 @@ TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 
 # Live words (Ct2Engine.transcribe_quick): the encoder is fed the window's
 # own seconds, at least QUICK_MIN_S, with QUICK_PAD_S of silence after the
-# words so the last one is finished; a decode that runs past
+# words, so the model hears that they ended (with 0.6 s it said the last
+# sentence again in 2 of 6 windows of a benchmark meeting; with 2 s, 1, which
+# live.py's own check then puts right); a decode that runs past
 # QUICK_TOKENS_PER_S of the window (more than speech can carry: a loop) stops.
-QUICK_MIN_S = 2.0
-QUICK_PAD_S = 0.6
+QUICK_MIN_S = 3.0
+QUICK_PAD_S = 2.0
 QUICK_TOKENS_PER_S = 8.0
 
 
