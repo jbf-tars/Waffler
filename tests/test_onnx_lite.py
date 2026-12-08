@@ -265,9 +265,11 @@ def test_without_a_model_the_built_in_measurement_is_used():
     assert s["backend"] == "spectral" and not s["model_present"] and s["problem"] == ""
 
 
-def test_a_model_in_the_models_folder_is_used_without_onnxruntime(no_onnxruntime):
+def test_a_model_in_the_models_folder_is_used_without_onnxruntime(no_onnxruntime, monkeypatch):
+    import hashlib
     data, _ = speaker_model(seed=4)
     path = _install(data)
+    monkeypatch.setattr(V, "MODEL_SHA256", hashlib.sha256(data).hexdigest())     # its digest is the pinned one
     assert path.parent.name == "voice" and path.parent.parent.name == "models"
     emb = V.default_embedder()
     assert isinstance(emb, V.OnnxEmbedder) and emb.engine == "numpy" and emb.name.startswith("model-")

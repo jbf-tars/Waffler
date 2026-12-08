@@ -19,16 +19,38 @@ onnxruntime's InferenceSession: `get_inputs()` and `run(None, feeds)`.
 """
 from __future__ import annotations
 
+import math
 import struct
 from pathlib import Path
 
 import numpy as np
 
 MAX_BYTES = 200 * 1024 * 1024
+# A broken or hostile file must not take the computer's memory, or a
+# processor for ever: a 270-byte graph once asked for 1.4 GB on every
+# voiceprint, and a 371-byte one ran for good (security review, 8 Dec 2026).
+# The app parses a model only once its SHA-256 is the pinned one
+# (voices.load_model); these limits hold for any file all the same. For
+# scale, WeSpeaker's ResNet34 on 8 s of speech (voices.MODEL_MAX_S) is a few
+# hundred operations, about 2 million numbers in its largest layer and about
+# 19 billion multiply-adds.
+MAX_ELEMENTS = 64 * 1024 * 1024        # numbers in any one tensor (256 MB of float32)
+MAX_WORK = 60_000_000_000              # multiply-adds, copies and numbers made in one run
+MAX_KERNEL = 256                       # a convolution's or pool's window (kh * kw); speaker models use 3x3
+MAX_NODES = 20_000                     # operations in one graph
+MAX_LISTED = 1_000_000                 # numbers written out one by one, not as raw bytes (shapes, constants)
+MAX_DIMS = 64                          # numpy's own limit on a tensor's rank
 
 
 class Unsupported(Exception):
     """The model uses something this runner does not do."""
+
+
+def _room(have: int, more: int) -> None:
+    """A tensor or attribute written out number by number may hold at most
+    MAX_LISTED: checked before the numbers are decoded into Python objects."""
+    if have + more > MAX_LISTED:
+        raise Unsupported("too many numbers written out")
 
 
 # ── protobuf ────────────────────────────────────────────────────────────────
@@ -100,23 +122,33 @@ def _tensor(buf) -> tuple[str, np.ndarray]:
     floats, int32s, int64s, doubles = [], [], [], []
     for f, w, v in _Reader(buf).fields():
         if f == 1:
+            if len(dims) + (len(v) if w == 2 else 1) > MAX_DIMS * 10:
+                raise Unsupported("too many dimensions")
             dims += _packed_varints(v) if w == 2 else [_signed(v)]
         elif f == 2:
             dtype = v
         elif f == 4:
+            _room(len(floats), len(v) // 4 if w == 2 else 1)
             floats += list(np.frombuffer(bytes(v), "<f4")) if w == 2 else [struct.unpack("<f", v)[0]]
         elif f == 5:
+            _room(len(int32s), len(v) if w == 2 else 1)
             int32s += _packed_varints(v) if w == 2 else [_signed(v)]
         elif f == 7:
+            _room(len(int64s), len(v) if w == 2 else 1)
             int64s += _packed_varints(v) if w == 2 else [_signed(v)]
         elif f == 8:
             name = _str(v)
         elif f == 9:
             raw = bytes(v)
         elif f == 10:
+            _room(len(doubles), len(v) // 8 if w == 2 else 1)
             doubles += list(np.frombuffer(bytes(v), "<f8")) if w == 2 else [struct.unpack("<d", v)[0]]
         elif f == 14 and v == 1:
             raise Unsupported("external data")
+    if len(dims) > MAX_DIMS:
+        raise Unsupported("too many dimensions")
+    if dims and _size(dims) > MAX_ELEMENTS:
+        raise Unsupported("a tensor too large")
     if dtype not in _DTYPES:
         raise Unsupported(f"tensor type {dtype}")
     dt = np.dtype(_DTYPES[dtype]).newbyteorder("<")
@@ -152,8 +184,10 @@ def _attribute(buf) -> tuple[str, object]:
         elif f == 6:
             val["g"] = True
         elif f == 7:
+            _room(len(floats), len(v) // 4 if w == 2 else 1)
             floats += list(np.frombuffer(bytes(v), "<f4")) if w == 2 else [struct.unpack("<f", v)[0]]
         elif f == 8:
+            _room(len(ints), len(v) if w == 2 else 1)
             ints += _packed_varints(v) if w == 2 else [_signed(v)]
     if "g" in val:
         raise Unsupported(f"graph attribute {name}")
@@ -212,6 +246,8 @@ def load(data: bytes) -> dict:
     nodes, init, inputs, outputs = [], {}, [], []
     for f, _, v in _Reader(graph).fields():
         if f == 1:
+            if len(nodes) >= MAX_NODES:
+                raise Unsupported("too many operations")
             nodes.append(_node(v))
         elif f == 5:
             name, arr = _tensor(v)
@@ -498,6 +534,123 @@ OPS = {"Identity", "Dropout", "Constant", "Conv", "BatchNormalization", "Relu", 
        "MaxPool", "AveragePool", "Pad"}
 
 
+# ── what a node would cost, before it runs ──────────────────────────────────
+
+def _size(shape) -> int:
+    n = 1
+    for d in shape:
+        d = int(d)
+        if d < 0:
+            raise Unsupported("a negative dimension")
+        n *= d
+    return n
+
+
+def _broadcast(*shapes) -> tuple:
+    try:
+        return tuple(np.broadcast_shapes(*shapes))
+    except ValueError:
+        raise Unsupported("shapes that do not broadcast") from None
+
+
+_ELEMENTWISE = {"Add", "Sub", "Mul", "Div", "Pow", "Equal", "Greater", "Less", "GreaterOrEqual", "LessOrEqual",
+                "And", "Or", "Where", "Clip"}
+
+
+def _pairs(values, n: int, default: int) -> list[int]:
+    out = [int(v) for v in (values or [])][-n:]
+    return [default] * (n - len(out)) + out
+
+
+def _window_cost(x_shape, kernel, pads, strides, dilations, out_channels, pool=False) -> tuple[int, int]:
+    """(largest tensor, work) of a convolution or pool over [N, C, H, W]:
+    for each place in the window, the shifted copy of the input, the product
+    with the weights and the sum into the output (_conv, _pool)."""
+    if len(x_shape) != 4:
+        return 0, 0                                  # the operation itself refuses this rank
+    n, c, h, w = (int(d) for d in x_shape)
+    kh, kw = (int(k) for k in kernel)
+    if kh < 1 or kw < 1 or kh * kw > MAX_KERNEL:
+        raise Unsupported("a window of this size")
+    p = _pairs(pads, 4, 0)
+    sh, sw = _pairs(strides, 2, 1)
+    dh, dw = _pairs(dilations, 2, 1)
+    if min(sh, sw, dh, dw) < 1:
+        raise Unsupported("a stride or dilation below one")
+    h, w = h + max(0, p[0]) + max(0, p[2]), w + max(0, p[1]) + max(0, p[3])
+    ho = max(0, (h - dh * (kh - 1) - 1) // sh + 1)
+    wo = max(0, (w - dw * (kw - 1) - 1) // sw + 1)
+    m = int(out_channels)
+    padded, out = n * c * h * w, n * m * ho * wo
+    per_place = 2 * c if pool else c * m + c + m
+    return max(padded, out), kh * kw * n * ho * wo * per_place
+
+
+def _cost(node: dict, args: list, opset: int) -> tuple[int, int]:
+    """(the largest tensor this node would make, how much work it is), for
+    the operations whose output can be far larger than their inputs. Worked
+    out from shapes only, before anything is allocated."""
+    op, a = node["op"], node["attrs"]
+    if op in _ELEMENTWISE:
+        out = _size(_broadcast(*[np.shape(v) for v in args if v is not None]))
+        return out, out
+    if op == "ConstantOfShape":
+        out = _size(np.asarray(args[0]).reshape(-1))
+        return out, out
+    if op == "Expand":
+        out = _size(_broadcast(np.shape(args[0]), tuple(int(s) for s in np.asarray(args[1]).reshape(-1))))
+        return out, out
+    if op == "Range":
+        start, limit, delta = (float(np.asarray(v).item()) for v in args[:3])
+        if delta == 0 or not all(math.isfinite(v) for v in (start, limit, delta)):
+            raise Unsupported("a range of this kind")
+        out = max(0, math.ceil((limit - start) / delta))
+        return out, out
+    if op == "Pad":
+        pads = [int(p) for p in (np.asarray(args[1]).reshape(-1) if opset >= 11 else a.get("pads") or [])]
+        shape, half = list(np.shape(args[0])), len(pads) // 2
+        grown = [shape[i] + pads[i] + pads[i + half] if i < half else shape[i] for i in range(len(shape))]
+        out = _size(max(0, d) for d in grown)
+        return out, out
+    if op == "Concat":
+        out = sum(int(np.size(v)) for v in args if v is not None)
+        return out, out
+    if op == "Gather":
+        shape = np.shape(args[0])
+        if not shape:
+            return 1, 1
+        ax = int(a.get("axis", 0)) % len(shape)
+        out = int(np.size(args[1])) * (_size(shape) // max(1, int(shape[ax])))
+        return out, out
+    if op in ("MatMul", "Gemm"):
+        xs, ys = tuple(np.shape(args[0])), tuple(np.shape(args[1]))
+        if op == "Gemm":
+            xs = xs[::-1] if a.get("transA") else xs
+            ys = ys[::-1] if a.get("transB") else ys
+        xs = (1,) + xs if len(xs) == 1 else xs
+        ys = ys + (1,) if len(ys) == 1 else ys
+        if len(xs) < 2 or len(ys) < 2:
+            return 0, 0
+        out = _size(_broadcast(xs[:-2], ys[:-2])) * int(xs[-2]) * int(ys[-1])
+        return out, out * int(xs[-1])
+    if op == "Conv":
+        x, w = np.shape(args[0]), np.shape(args[1])
+        if len(x) == 3 and len(w) == 3:                # one-dimensional: as _conv does it
+            p = _pairs(a.get("pads"), 2, 0)
+            return _window_cost((x[0], x[1], 1, x[2]), (1, w[2]), [0, p[0], 0, p[1]],
+                                [1] + _pairs(a.get("strides"), 1, 1), [1] + _pairs(a.get("dilations"), 1, 1), w[0])
+        if len(w) != 4:
+            return 0, 0
+        return _window_cost(x, w[2:], a.get("pads"), a.get("strides"), a.get("dilations"), w[0])
+    if op in ("MaxPool", "AveragePool"):
+        x = np.shape(args[0])
+        kernel = a.get("kernel_shape") or []
+        if len(x) != 4 or len(kernel) != 2:
+            return 0, 0
+        return _window_cost(x, kernel, a.get("pads"), a.get("strides"), None, x[1], pool=True)
+    return 0, 0
+
+
 class _Input:
     def __init__(self, name):
         self.name = name
@@ -525,11 +678,24 @@ class Session:
         missing = [n for n in self.model["inputs"] if n not in env]
         if missing:
             raise ValueError(f"missing input {missing[0]}")
+        left = MAX_WORK                              # this run's work, spent node by node
         for node in self.model["nodes"]:
             args = [env[i] if i else None for i in node["inputs"]]
+            biggest, work = _cost(node, args, self.model["opset"])
+            if biggest > MAX_ELEMENTS:
+                raise Unsupported(f"{node['op']} would make a tensor too large")
+            left -= work
+            if left < 0:
+                raise Unsupported("too much work for one run")
             outs = _run_node(node, args, self.model["opset"])
             for name, value in zip(node["outputs"], outs):
+                size = int(np.size(value))
+                if size > MAX_ELEMENTS:
+                    raise Unsupported(f"{node['op']} made a tensor too large")
+                left -= size
                 if name:
                     env[name] = value
+            if left < 0:
+                raise Unsupported("too much work for one run")
         names = output_names or self.model["outputs"]
         return [env[n] for n in names]

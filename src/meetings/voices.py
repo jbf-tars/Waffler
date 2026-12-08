@@ -23,9 +23,10 @@ prints of different kinds are never compared):
   a 256-number voiceprint. It runs with onnxruntime when that is installed,
   else with onnx_lite.py (numpy only; the app leaves onnxruntime out).
 
-`default_embedder()` picks the model when it is there and passes a quick
-self-test, else the fallback; it never raises. `backend_status()` says
-which, for the page and the logs.
+`default_embedder()` picks the model when it is there, its SHA-256 is the
+pinned one (MODEL_SHA256: with none pinned, no model file is used) and it
+passes a quick self-test, else the fallback; it never raises.
+`backend_status()` says which, for the page and the logs.
 
 Audio is 16 kHz mono float32, as everywhere in the meetings engine.
 Nothing here keeps or sends audio; a voiceprint cannot be turned back into
@@ -287,7 +288,9 @@ class OnnxEmbedder(Embedder):
 
 MODEL_DIR = "voice"                              # in the app's models folder (local_stt.models_dir)
 MODEL_FILE = "voxceleb_resnet34_LM.onnx"
-MODEL_SHA256 = ""                                # pinned by scripts/fetch_voice_model.py once fetched (see there)
+# Pinned by scripts/fetch_voice_model.py once fetched (see there). Until it is,
+# no model file is used at all (load_model): the fallback measurement is.
+MODEL_SHA256 = ""
 MODEL_MIN_BYTES, MODEL_MAX_BYTES = 1_000_000, 120_000_000
 LEGACY_FILE = "voice-model.onnx"                 # where an earlier build looked (meetings/models/)
 
@@ -356,15 +359,25 @@ def _self_test(emb) -> bool:
     return a is not None and b is not None and a.ndim == 1 and len(a) >= 16 and np.allclose(a, b, atol=1e-4)
 
 
-def load_model(path: Path):
+def load_model(path: Path, expected_sha256: str = "", allow_unpinned: bool = False):
     """An OnnxEmbedder for the model file at `path`: with onnxruntime when it
-    is installed, else onnx_lite. Raises when it cannot be used."""
+    is installed, else onnx_lite. Raises when it cannot be used.
+
+    The file's SHA-256 must be the pinned one (MODEL_SHA256, or
+    `expected_sha256` from the fetch script, which has just checked the
+    download), whatever the file is called, before a byte of it is parsed:
+    a model is code-like input (onnx_lite runs its graph), and the data folder
+    is not a place to trust a file from. With no digest pinned the model is
+    refused, unless `allow_unpinned` (a script run by hand on purpose)."""
     size = path.stat().st_size
     if not MODEL_MIN_BYTES <= size <= MODEL_MAX_BYTES:
         raise ValueError(f"model file size {size} out of range")
     digest = _sha256(path)
-    if MODEL_SHA256 and path.name == MODEL_FILE and digest != MODEL_SHA256:
+    want = str(expected_sha256 or MODEL_SHA256 or "").strip().lower()
+    if want and digest != want:
         raise ValueError("model file does not match the pinned SHA-256")
+    if not want and not allow_unpinned:
+        raise ValueError("no SHA-256 is pinned for the voice model (scripts/fetch_voice_model.py)")
     kind = "model-" + digest[:12]
     try:
         import onnxruntime  # noqa: PLC0415 - optional: the app leaves it out

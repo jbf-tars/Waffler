@@ -403,7 +403,9 @@ def test_the_reminder_is_a_tip_pill_with_show_and_show_opens_the_list(app):
 
 def test_the_connector_reads_promises_and_writes_nothing(app, monkeypatch):
     from src import claude_connector as cc
-    A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow.", "app": "Notes"})
+    entry = {"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow.", "app": "Notes"}
+    write_history([entry])                       # in the Journal, as a dictation is before it is read
+    A._scan_dictation(entry)
     data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}}), encoding="utf-8")
     before = data_file(S.FILE).read_bytes()
     reply = cc.call_tool("get_loose_ends", {})
@@ -418,7 +420,9 @@ def test_the_connector_reads_promises_and_writes_nothing(app, monkeypatch):
 
 def test_the_connector_respects_the_switches(app):
     from src import claude_connector as cc
-    A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."})
+    entry = {"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."}
+    write_history([entry])
+    A._scan_dictation(entry)
     settings = data_file("settings.json")
     settings.write_text(json.dumps({"claude_dictations": False, "loose_ends": {"on": True}}),
                         encoding="utf-8")

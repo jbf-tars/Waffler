@@ -56,6 +56,10 @@ def get_embedder(spec: str):
     from src.meetings import voices as V
     if spec == "model":
         emb = V.default_embedder()
+        if emb.name == V.SpectralEmbedder.name and V.model_path().is_file():
+            # Fetched but its digest not pinned yet (voices.MODEL_SHA256): the
+            # app will not use it, but measuring it by hand is the point here.
+            emb = V.load_model(V.model_path(), allow_unpinned=True)
         if emb.name == V.SpectralEmbedder.name:
             raise SystemExit("No voice model here (scripts/fetch_voice_model.py fetches it).")
         return emb

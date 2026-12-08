@@ -106,7 +106,10 @@ def fetch(first_fetch: bool = False, opener=_open, out=print) -> Path:
             raise SystemExit(f"The file's SHA-256 ({digest}) is not the pinned one: not installed.")
         from src.meetings import voices
         try:
-            voices.load_model(tmp)
+            # The digest just taken: the pinned one, or on a first fetch the
+            # one about to be printed for pinning (voices refuses a model
+            # whose digest is not pinned).
+            voices.load_model(tmp, expected_sha256=digest)
         except Exception as e:  # noqa: BLE001
             raise SystemExit(f"The file does not work as a voice model here ({type(e).__name__}: {e}).") from None
         tmp.replace(dest)
