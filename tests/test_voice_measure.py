@@ -107,3 +107,20 @@ def test_a_trained_model_also_hears_a_quiet_line():
             return [np.ones((1, 4)) * feeds["feats"].shape[1]]
     quiet = (SV.say(SV.speaker(3), 3.0, seed=5) * 10 ** (-26 / 20)).astype(np.float32)
     assert V.OnnxEmbedder(Session()).embed(quiet) is not None
+
+
+def test_one_voices_louder_and_quieter_lines_on_a_noisy_call_sound_alike():
+    """Over a steady background a louder line stands further above it than
+    a quieter one of the same person; both must still be measured on the
+    same kind of frames, or one person becomes two (round one's synthetic
+    sets: one voice's louder lines made a speaker of their own)."""
+    e = V.SpectralEmbedder()
+    for seed in (3, 5, 11, 7):
+        sp = SV.speaker(seed)
+        a, b = SV.say(sp, 4.0, seed=1), SV.say(sp, 4.0, seed=2)
+        rms = float(np.sqrt(np.mean(a[np.abs(a) > 0] ** 2)))
+        bg = rms / 10 ** (12 / 20)                                # 12 dB under the quieter lines
+        quiet = e.embed((a + _pink(len(a), 1) * bg).astype(np.float32))
+        quiet2 = e.embed((b + _pink(len(b), 3) * bg).astype(np.float32))
+        louder = e.embed((b * 10 ** (6 / 20) + _pink(len(b), 2) * bg).astype(np.float32))
+        assert float(quiet @ louder) > float(quiet @ quiet2) - 0.06, seed

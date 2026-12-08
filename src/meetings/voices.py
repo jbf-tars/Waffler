@@ -56,14 +56,20 @@ MIN_VOICED_S = 0.8     # less speech than this gives no voiceprint
 # whose loudness hardly varies is speech from end to end, or speech barely
 # above a loud background, and leaving out its quieter frames would leave
 # too little to measure (round one's synthetic sets, 8-15 dB below the
-# speech: diarisation error 8% -> 22% with the full margin always).
+# speech: diarisation error 8% -> 22% with the full margin always). The
+# margin starts only well above the range of ordinary lines: over a steady
+# background one person's louder lines stand further above it than their
+# quieter ones, and a margin that came and went between them measured the
+# two on different frames, so one person became two (round one's sets with
+# the margin from 10 dB: a person split in 3.3% of dev calls, against 1.7%
+# with none; from 13 dB, 1.7%).
 # Until December 2026 a fixed -55 dBFS floor did this: a quiet call side
 # then had too little "speech" to measure (in the accuracy benchmark's
 # quiet meetings 40 in 100 of the other side's words had no speaker), while
 # on a noisy call the noise between words passed and became part of "the
 # voice", so one person's lines with more pauses sounded like someone else.
 NOISE_MARGIN_DB = 6.0
-MARGIN_FROM_DB, MARGIN_FULL_DB = 10.0, 16.0
+MARGIN_FROM_DB, MARGIN_FULL_DB = 13.0, 20.0
 SILENT_DB = -90.0
 # The spectral measurement is taken as if each line's loud part were at this
 # loudness (log_mel's frame loudness; a normal call line is about here), so
