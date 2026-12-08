@@ -144,17 +144,47 @@ def _dct(n_in: int, n_out: int) -> np.ndarray:
 _DCT = _dct(40, 20)
 
 
-def _pitch(fr: np.ndarray) -> float:
-    """Median speaking pitch in Hz (autocorrelation over 70-400 Hz), or 0."""
+def _frame_pitch(fr: np.ndarray) -> np.ndarray:
+    """Each frame's pitch in Hz (autocorrelation over 70-400 Hz), 0 where
+    the frame has none."""
     if not len(fr):
-        return 0.0
+        return np.zeros(0)
     lo, hi = RATE // 400, RATE // 70
     spec = np.fft.rfft(fr, 2 * FRAME)
     ac = np.fft.irfft(np.abs(spec) ** 2)[:, :FRAME]
     peak = ac[:, lo:hi].max(axis=1)
     lag = ac[:, lo:hi].argmax(axis=1) + lo
     ok = peak > 0.3 * np.maximum(ac[:, 0], 1e-12)
-    return float(np.median(RATE / lag[ok])) if ok.sum() >= 5 else 0.0
+    return np.where(ok, RATE / lag, 0.0)
+
+
+def _pitch(fr: np.ndarray) -> float:
+    """Median speaking pitch in Hz, or 0 with fewer than five pitched frames."""
+    f0 = _frame_pitch(fr)
+    f0 = f0[f0 > 0]
+    return float(np.median(f0)) if len(f0) >= 5 else 0.0
+
+
+def _measures(cep: np.ndarray, f0: np.ndarray) -> np.ndarray:
+    """The spectral measurements of some voiced frames: their cepstra's
+    averages and spread, how fast they move, and the median pitch."""
+    delta = np.diff(cep, axis=0) if len(cep) > 1 else np.zeros_like(cep)
+    f0 = f0[f0 > 0]
+    hz = float(np.median(f0)) if len(f0) >= 5 else 0.0
+    pitch = np.array([math.log(hz / 150.0) * 8.0 if hz else 0.0], dtype=np.float32)
+    return np.concatenate([cep.mean(axis=0), cep.std(axis=0), delta.std(axis=0), pitch])
+
+
+# A line that holds two people (the transcriber's lines do not follow turns)
+# is found by `SpectralEmbedder.change`: the line's speech is split in two
+# at every CHANGE_STEP_S, each side with at least CHANGE_SIDE_S of speech,
+# and each side measured by itself; where the two sides sound least alike
+# is where one voice would hand over to the other. Measured on the accuracy
+# benchmark's lines (1,324 lines of one person, 36 of two, 3 s or longer):
+# two sides less alike than 0.4 (speakers.CHANGE_BAR) found 21 of the 36
+# and 10 of the 1,324.
+CHANGE_SIDE_S = 1.2
+CHANGE_STEP_S = 0.25
 
 
 class Embedder:
@@ -180,6 +210,13 @@ class Embedder:
         norm = float(np.linalg.norm(v))
         return v / norm if norm > 0 else None
 
+    def change(self, audio: np.ndarray):
+        """Where in the line one voice may hand over to another: (how alike
+        the two sides sound, seconds into the line, the share of the line's
+        speech before it), or None when it is not looked for or the line is
+        too short to hold two people. Not looked for by default."""
+        return None
+
 
 class SpectralEmbedder(Embedder):
     name = "spectral"
@@ -192,10 +229,37 @@ class SpectralEmbedder(Embedder):
             return None
         cep = mel[keep] @ _DCT.T                     # [frames, 20]
         cep = cep[:, 1:]                             # c0 is loudness, not voice
-        delta = np.diff(cep, axis=0) if len(cep) > 1 else np.zeros_like(cep)
-        f0 = _pitch(frames(audio)[keep])
-        pitch = np.array([math.log(f0 / 150.0) * 8.0 if f0 else 0.0], dtype=np.float32)
-        return np.concatenate([cep.mean(axis=0), cep.std(axis=0), delta.std(axis=0), pitch])
+        return _measures(cep, _frame_pitch(frames(audio)[keep]))
+
+    def change(self, audio: np.ndarray):
+        """The lowest-alike split of the line's speech into two sides of at
+        least CHANGE_SIDE_S each (CHANGE_STEP_S apart), each side measured
+        by itself: (cosine of the two sides' voiceprints, seconds into the
+        line, share of the speech before it), or None."""
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        mel, loud = log_mel(audio, level_db=LEVEL_DB)
+        keep = voiced(loud)
+        need = int(math.ceil(CHANGE_SIDE_S * RATE / HOP))
+        total = int(keep.sum())
+        if total < 2 * need:
+            return None
+        cep = (mel @ _DCT.T)[:, 1:]
+        f0 = _frame_pitch(frames(audio))
+        before = np.cumsum(keep)
+        step = max(1, int(round(CHANGE_STEP_S * RATE / HOP)))
+        best = None
+        for i in range(step, len(keep), step):
+            if before[i - 1] < need or total - before[i - 1] < need:
+                continue
+            a, b = keep[:i], keep[i:]
+            pa = self.print_of(_measures(cep[:i][a], f0[:i][a]))
+            pb = self.print_of(_measures(cep[i:][b], f0[i:][b]))
+            if pa is None or pb is None:
+                continue
+            alike = float(pa @ pb)
+            if best is None or alike < best[0]:
+                best = (alike, i * HOP / RATE, float(before[i - 1]) / total)
+        return best
 
     def embed(self, audio: np.ndarray):
         raw = self.raw(audio)
