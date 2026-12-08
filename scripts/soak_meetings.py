@@ -65,6 +65,50 @@ SIDE_HZ = (ME_HZ + CYCLE * STEP_HZ + THEM_HZ) / 2          # between the two sid
 
 # ── the child: the engine, with stand-ins and one fault ────────────────────────
 
+
+def _hard_kill(pid: int) -> None:
+    """End a process at once, as kill -9 does: no cleanup, no flushing.
+    Windows has no SIGKILL (seen on the Windows test machine 8 Dec 2026):
+    there it is TerminateProcess."""
+    if sys.platform != "win32":
+        os.kill(pid, signal.SIGKILL)
+        return
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    if pid == os.getpid():
+        k32.TerminateProcess(k32.GetCurrentProcess(), 137)
+        os._exit(137)
+    handle = k32.OpenProcess(0x0001, False, pid)              # PROCESS_TERMINATE
+    if not handle:
+        raise ProcessLookupError(pid)
+    try:
+        if not k32.TerminateProcess(handle, 137):
+            raise OSError(f"could not end process {pid}")
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _alive(pid: int) -> bool:
+    """Is this process still running? On Windows os.kill(pid, 0) would END
+    it (any signal but the two console events is TerminateProcess there), so
+    it asks for the process's exit code instead."""
+    if sys.platform != "win32":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(handle)
+
 def _isolate(run: Path) -> None:
     """Before anything of Waffler's is imported: a data folder, meetings folder
     and home of this run's own, no keys, no keychain."""
@@ -174,7 +218,7 @@ def _child(run: Path, spec: dict) -> int:
 
     def die():
         say(phase="dying")
-        os.kill(os.getpid(), signal.SIGKILL)
+        _hard_kill(os.getpid())
 
     die_at = spec.get("die") or {}
     counts: dict = {}
@@ -709,7 +753,7 @@ def _kill_recording(run: Run, at_s: float, sides=("mic",)) -> tuple[bool, str]:
     if not st:
         proc.kill()
         return False, "never reached the kill point"
-    os.kill(proc.pid, signal.SIGKILL)
+    _hard_kill(proc.pid)
     proc.wait()
     heard = run.status()["heard_s"]
     on_disk = len(list((run.meetings / "audio").glob("*/s*_*")))
@@ -803,7 +847,7 @@ def s_kill_twice(run: Run):
     finishes it, then started a third time."""
     proc = run.child({"length_s": 9999}, wait=False)
     st = run.wait_for(lambda s: s.get("phase") == "recording" and s.get("heard_s", 0) >= 90, timeout=60)
-    os.kill(proc.pid, signal.SIGKILL)
+    _hard_kill(proc.pid)
     proc.wait()
     heard = run.status()["heard_s"]
     run.child({"mode": "recover", "die": {"at": "transcribe", "n": 1}})    # the tail, or the last chunk
@@ -848,7 +892,7 @@ def s_kill_mic_helper(run: Run):
         proc.kill()
         return False, "the helper never started"
     first = int(pidfile.read_text())
-    os.kill(first, signal.SIGKILL)
+    _hard_kill(first)
     code = proc.wait(timeout=120)
     second = int(pidfile.read_text()) if pidfile.exists() else first
     note = run.note(st["note"])
@@ -872,18 +916,17 @@ def s_kill_app_leaves_no_helper(run: Run):
         proc.kill()
         return False, "the helper never started"
     pid = int(pidfile.read_text())
-    os.kill(proc.pid, signal.SIGKILL)
+    _hard_kill(proc.pid)
     proc.wait()
     end = time.time() + 5
     alive = True
     while time.time() < end and alive:
-        try:
-            os.kill(pid, 0)
+        if _alive(pid):
             time.sleep(0.05)
-        except OSError:
+        else:
             alive = False
     if alive:
-        os.kill(pid, signal.SIGKILL)               # ours: started by this run's child
+        _hard_kill(pid)               # ours: started by this run's child
     code = run.child({"mode": "recover"})
     ok, detail = check_meeting(run, st["note"], 20 - KILL_LOSS_S,
                                error_starts="Waffler closed while this was recording")
@@ -1033,7 +1076,7 @@ def s_disk_full_spill_then_kill(run: Run):
     if not st:
         proc.kill()
         return False, "never reached the kill point"
-    os.kill(proc.pid, signal.SIGKILL)
+    _hard_kill(proc.pid)
     proc.wait()
     spilled = len(_held_files(run))
     run.control(disk_full=False)
@@ -1132,7 +1175,7 @@ def s_disk_full_then_kill(run: Run):
     keeps everything that reached the disk, the tails included."""
     proc = run.child({"length_s": 9999, "events": [{"at": 40, "set": {"disk_full": True}}]}, wait=False)
     st = run.wait_for(lambda s: s.get("heard_s", 0) >= 80, timeout=60)
-    os.kill(proc.pid, signal.SIGKILL)
+    _hard_kill(proc.pid)
     proc.wait()
     run.control(disk_full=False)
     code = run.child({"mode": "recover"})
