@@ -128,6 +128,10 @@ class FakeTranscriber:
             corr = np.fft.irfft(np.fft.rfft(t, n) * np.conj(np.fft.rfft(q, n)), n)[:len(t)]
             k = int(np.argmax(corr))
             seg = t[k:k + len(q)]
+            # Measured where the piece has sound: a span silenced because a
+            # line in it was deleted is zeros, and must not count against it.
+            heard = np.abs(q) > 1e-6
+            seg = seg[:len(heard)] * heard[:len(seg)]
             score = float(corr[k] / (np.linalg.norm(q) * (np.linalg.norm(seg) + 1e-9) + 1e-9))
             if score > best[2]:
                 best = (name, k * DEC / RATE, score)
