@@ -267,25 +267,37 @@ def check_edit_delete(c: Client, nid: str, script: dict, run: Path) -> None:
     segs = note["segments"]
     fix = next(s for s in segs if "nine pounds now" in s["text"])
     gone = next(s for s in segs if "four thousand pounds" in s["text"])
+    # The whole script line goes: when a chunk cut ran through it (a sentence
+    # written down in each chunk, seen on Windows 8 Dec 2026), every piece of
+    # it, or the sentence left behind would be counted as one line too many.
+    line_text = next(ln["text"] for ln in script["lines"] if "four thousand pounds" in ln["text"])
+    same = sorted((s for s in segs if s["source"] == gone["source"]), key=lambda s: s["start_s"])
+    lo = hi = next(k for k, s in enumerate(same) if s["id"] == gone["id"])
+    while lo > 0 and " ".join(s["text"] for s in same[lo - 1:hi + 1]) in line_text:
+        lo -= 1
+    while hi + 1 < len(same) and " ".join(s["text"] for s in same[lo:hi + 2]) in line_text:
+        hi += 1
+    parts = same[lo:hi + 1]
     new_text = fix["text"].replace("nine pounds", "9 pounds")
     c.data("PATCH", f"/notes/{nid}/segments/{fix['id']}", {"text": new_text})
-    c.data("POST", f"/notes/{nid}/segments/delete", {"ids": [gone["id"]]})
+    c.data("POST", f"/notes/{nid}/segments/delete", {"ids": [p["id"] for p in parts]})
     note = c.data("GET", f"/notes/{nid}")
     texts = [s["text"] for s in note["segments"]]
     check("corrected line shows the new words", new_text in texts)
-    check("deleted line is gone", gone["text"] not in texts)
-    # The audio under the deleted line is silent now.
+    check("deleted line is gone", all(p["text"] not in texts for p in parts), f"{len(parts)} piece(s)")
+    # The audio under the deleted line is silent now (under each of its pieces).
     folder = run / "meetings" / "audio" / nid
     loud = 0.0
-    for f in folder.glob("s*_*.flac"):
-        start = int(f.name.split("_")[1]) / 1000
-        info = sf.info(str(f))
-        if start < gone["end_s"] and start + info.frames / info.samplerate > gone["start_s"]:
-            a, rate = sf.read(str(f), dtype="float32")
-            lo, hi = int((gone["start_s"] - start) * rate), int((gone["end_s"] - start) * rate)
-            part = a[max(0, lo):max(0, hi)]
-            if len(part):
-                loud = max(loud, float(np.max(np.abs(part))))
+    for piece in parts:
+        for f in folder.glob("s*_*.flac"):
+            start = int(f.name.split("_")[1]) / 1000
+            info = sf.info(str(f))
+            if start < piece["end_s"] and start + info.frames / info.samplerate > piece["start_s"]:
+                a, rate = sf.read(str(f), dtype="float32")
+                lo_i, hi_i = int((piece["start_s"] - start) * rate), int((piece["end_s"] - start) * rate)
+                part = a[max(0, lo_i):max(0, hi_i)]
+                if len(part):
+                    loud = max(loud, float(np.max(np.abs(part))))
     check("audio under the deleted line is silenced", loud < 1e-3, f"peak {loud:.4f}")
     links = note["links"]
     check("notes links still there after the edits", len(links) >= 5, f"{len(links)}")
@@ -297,7 +309,7 @@ def check_edit_delete(c: Client, nid: str, script: dict, run: Path) -> None:
     note = c.wait_note(nid, lambda n: n["status"] != "processing", timeout=300, every=0.5)
     raw = [s["text"] for s in note["segments"]]
     texts = whole_lines(note["segments"], script)
-    check("re-transcribe: deleted line stays gone", gone["text"] not in raw)
+    check("re-transcribe: deleted line stays gone", all(p["text"] not in raw for p in parts))
     check("re-transcribe: no line twice", len(texts) == len(set(texts)))
     check("re-transcribe: the rest is all there", len(texts) == len(script["lines"]) - 1,
           f"{len(texts)} of {len(script['lines']) - 1}")
