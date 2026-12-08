@@ -201,8 +201,14 @@ def plus_covers_live() -> bool:
 
 
 def _cloud_provider(settings: dict) -> str:
-    """The person's provider with a key, for live words with their key."""
+    """The person's provider with a key, for live words with their key. None
+    while meetings are written down on this computer (transcribe.uses_local):
+    the person chose to keep the audio here, so live words never send it
+    away, whatever "Live words with my key" says, and Settings does not offer
+    it (meetings_bridge._live_info)."""
     try:
+        if _transcribe().uses_local(settings):
+            return ""
         keys = _transcribe().keys
         preferred = settings.get("transcribe_provider")
         for p in ([preferred] if preferred in ("groq", "openai") else []) + ["groq", "openai"]:
