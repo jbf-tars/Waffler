@@ -847,6 +847,8 @@ class Check:
         # puts a headset in call mode) and never a virtual one.
         others = [m["name"] for m in mics if m.get("name") and m["name"] != used
                   and not m.get("bluetooth") and not m.get("virtual")][:MAX_OTHERS]
+        if not used:
+            others = []           # which one the default is is not known: never the same device twice
         other_srcs: dict = {}
         opening: dict = {}
         for name in others:
