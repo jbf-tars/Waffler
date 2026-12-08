@@ -144,9 +144,10 @@ HEARD_MATCH = 0.28            # how closely the sound heard back must match the 
 
 # ── the rest ─────────────────────────────────────────────────────────────────
 
-# A meeting's audio as kept: both sides as 16 kHz FLAC, measured at about
-# 70 MB an hour a side for speech. Planned at 150 MB an hour so the hours
-# said are never too many, with 500 MB left for the computer itself.
+# A meeting's audio as kept: both sides as 16 kHz FLAC, measured at 62 MB an
+# hour a side on synthetic speech (the accuracy benchmark's). Planned at 150 MB
+# an hour so the hours said are never too many, with 500 MB left for the
+# computer itself.
 BYTES_PER_HOUR = 150 * 1024 * 1024
 DISK_RESERVE = 500 * 1024 * 1024
 DISK_FAIL_H = 0.5
