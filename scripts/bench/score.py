@@ -66,8 +66,13 @@ def overlap(a0, a1, b0, b1) -> float:
 
 def lexicon(manifest: dict) -> dict:
     vocab = [v.lower() for v in manifest.get("vocab", [])]
+    # the everyday word as the normaliser writes it ("zero" is "0")
+    looks = {}
+    for k, v in manifest.get("lookalikes", {}).items():
+        norm = tn.normalise(k)
+        looks[norm[0] if norm else k.lower()] = v.lower()
     return {"vocab": set(vocab), "other": {n.lower() for n in manifest.get("other_names", [])},
-            "lookalikes": {k.lower(): v.lower() for k, v in manifest.get("lookalikes", {}).items()},
+            "lookalikes": looks,
             "uk": [w.lower() for w in manifest.get("uk_words", [])]}
 
 

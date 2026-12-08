@@ -137,7 +137,7 @@ def dictation_row(items: list[dict]) -> dict:
 
 
 def build(scores: dict, old: dict | None, new: dict | None, people: dict | None, fixes: str, notes: str,
-          experiments: list | None = None, headline: str = "") -> str:
+          experiments: list | None = None, headline: str = "", code: str = "") -> str:
     M, D = scores["meetings"], scores["dictation"]
     conds = by(M, "condition")
     clean = conds.get("clean", [])
@@ -154,7 +154,7 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
     out = []
     w = out.append
     w("# How accurate is Waffler? A benchmark on spoken audio\n")
-    w(f"Waffler checkout `{scores.get('repo_head', '')}`, on-device speech model `{scores.get('model', '')}` "
+    w(f"Waffler {code or 'checkout `' + str(scores.get('repo_head', '')) + '`'}, on-device speech model `{scores.get('model', '')}` "
       f"(faster-whisper engine), {len(M)} meeting recordings ({allm['minutes']} minutes) and {len(D)} dictations, "
       "all spoken by this Mac's own voices. No cloud service was used.\n")
     w("## The scorecard\n")
@@ -168,8 +168,8 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
     sc = []
     sc.append(f"- **Words wrong, clean audio:** about **{fmt(sz('m2'))}** in 100 in a 2-person call, **{fmt(sz('m4'))}** "
               f"in a 4-person call, **{fmt(sz('m8'))}** in an 8-person call (all sizes together: {fmt(cleanrow.get('wer'))}).")
-    sc.append(f"- **Your own voice comes out better than the other side:** {fmt(cleanrow.get('wer_me'))} in 100 wrong "
-              f"for you (microphone) against {fmt(cleanrow.get('wer_them'))} for everyone else (clean).")
+    sc.append(f"- **You and the others:** {fmt(cleanrow.get('wer_me'))} in 100 of your own words wrong (the "
+              f"microphone) and {fmt(cleanrow.get('wer_them'))} in 100 of everyone else's (clean).")
     if worst:
         w_txt = ", ".join(f"{COND_NAME.get(c, c)} {fmt(v)}" for c, v in worst[:4])
         sc.append(f"- **Hardest conditions** (words wrong in 100): {w_txt}.")
@@ -417,6 +417,7 @@ def main(argv=None) -> None:
     p.add_argument("--notes", default="")
     p.add_argument("--experiment", action="append", default=[], help="LABEL=SCORES.json, a proposed fix's scores")
     p.add_argument("--headline", default="", help="a short paragraph put at the top of the scorecard")
+    p.add_argument("--code", default="", help="how to name the code measured (default: the results' checkout)")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     load = lambda x: json.loads(Path(x).read_text()) if x and Path(x).exists() else None  # noqa: E731
@@ -425,7 +426,7 @@ def main(argv=None) -> None:
                  Path(a.fixes).read_text() if a.fixes and Path(a.fixes).exists() else "",
                  Path(a.notes).read_text() if a.notes and Path(a.notes).exists() else "",
                  [(k, v) for k, v in exps if v],
-                 Path(a.headline).read_text() if a.headline and Path(a.headline).exists() else "")
+                 Path(a.headline).read_text() if a.headline and Path(a.headline).exists() else "", a.code)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(text)
     print(f"wrote {a.out}")

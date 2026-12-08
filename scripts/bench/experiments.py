@@ -28,6 +28,10 @@ in the recorder's order. With no option it must give back the run itself
                     -55 dBFS, so a quiet call side gets no speaker)
   --speakers halves[:B]  a line whose two halves sound like different people
                     (cosine of their voiceprints below B, 0.5) is not measured
+  --speakers snr[:M]  only frames M dB (15) above the line's own noise floor
+                    are measured
+  --speakers relfloor[:M]  the -55 dBFS frame floor replaced by one M dB (6)
+                    above the line's own noise floor
   --speakers apart:X  two voices kept apart only at distance ratio X
                     (diarize.APART is 1.5)
 
@@ -252,6 +256,33 @@ def patch_speakers(spec: str) -> None:
                     return None
                 return f
             VO.SpectralEmbedder.features = features
+        elif part.startswith("relfloor"):
+            # the -55 dBFS floor replaced by one relative to the line: frames
+            # within 30 dB of its loudest and M dB above its own noise floor
+            # (a quiet line is measured; noise between words is not)
+            from src.meetings import voices as VO
+            margin = float(part.split(":", 1)[1]) if ":" in part else 6.0
+
+            def voiced(loud, _m=margin):
+                if not len(loud):
+                    return np.zeros(0, dtype=bool)
+                top = float(np.percentile(loud, 95))
+                floor = float(np.percentile(loud, 10))
+                return (loud > top - 30.0) & (loud > floor + _m) & (loud > -90.0)
+            VO.voiced = voiced
+        elif part.startswith("snr"):
+            # only frames well above the line's own noise floor are measured
+            # (noise between words otherwise becomes part of "the voice")
+            from src.meetings import voices as VO
+            margin = float(part.split(":", 1)[1]) if ":" in part else 15.0
+
+            def voiced(loud, _m=margin):
+                if not len(loud):
+                    return np.zeros(0, dtype=bool)
+                top = float(np.percentile(loud, 95))
+                floor = float(np.percentile(loud, 10))
+                return (loud > top - 30.0) & (loud > -55.0) & (loud > floor + _m)
+            VO.voiced = voiced
         elif part.startswith("apart:"):
             diarize.APART = float(part.split(":", 1)[1])
         else:
@@ -272,7 +303,7 @@ def rerun(res: dict, tracks: dict, guard: str, echo: str):
     vocab = V.words()
     by_start: dict[float, dict] = {}
     for a in res.get("asr", []):
-        by_start.setdefault(round(float(a["chunk_start"]), 3), {})[a["source"]] = a
+        by_start.setdefault(float(a["chunk_start"]), {})[a["source"]] = a      # exact: a rounded start moves every clip
     new_asr, new_echo = [], []
     for start in sorted(by_start):
         calls = by_start[start]
