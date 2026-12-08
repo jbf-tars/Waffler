@@ -69,10 +69,27 @@ def node(op, inputs, outputs, **attrs):
     return out + b"".join(_ld(5, attr(k, v)) for k, v in attrs.items())
 
 
+def _tensor_type(dims, elem=1):
+    """A TypeProto for a tensor (elem 1: float). Each dim is an int (fixed) or
+    a str (named, any size). onnxruntime 1.20 refuses a graph input without
+    one ("does not have type information", seen on Windows 8 Dec 2026); newer
+    ones, and Waffler's own reader, only need the name."""
+    shape = b"".join(_ld(1, _int(1, d) if isinstance(d, int) else _ld(2, d.encode())) for d in dims)
+    return _ld(1, _int(1, elem) + _ld(2, shape))
+
+
+def _value_info(spec) -> bytes:
+    """A graph input or output: a name, or (name, dims) for a typed tensor."""
+    if isinstance(spec, tuple):
+        name, dims = spec
+        return _ld(1, name.encode()) + _ld(2, _tensor_type(dims))
+    return _ld(1, spec.encode())
+
+
 def model(nodes, inits, inputs, outputs, opset=13):
     g = b"".join(_ld(1, n) for n in nodes) + _ld(2, b"g")
     g += b"".join(_ld(5, tensor(k, v)) for k, v in inits.items())
-    g += b"".join(_ld(11, _ld(1, i.encode())) for i in inputs)
+    g += b"".join(_ld(11, _value_info(i)) for i in inputs)
     g += b"".join(_ld(12, _ld(1, o.encode())) for o in outputs)
     return _int(1, 8) + _ld(8, _ld(1, b"") + _int(2, opset)) + _ld(7, g)
 
@@ -117,7 +134,7 @@ def speaker_model(seed=0, dim=16, opset=13):
     ]
     w["one_i"] = np.array(1, dtype=np.int64)
     inits = {k: v for k, v in w.items() if k not in ("two", "one")}
-    return model(nodes, inits, ["feats"], ["embs"], opset), w
+    return model(nodes, inits, [("feats", ["batch", "frames", 80])], ["embs"], opset), w
 
 
 def _conv_ref(x, w, b=None, stride=1, pad=0):
