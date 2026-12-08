@@ -1661,10 +1661,18 @@ def _seconds_since(iso, now: float) -> Optional[float]:
 _lock = threading.Lock()
 _current: Optional[Check] = None
 _opener: Optional[Callable[[str], None]] = None
+# A meeting says it records only once all its sources are open, which can
+# take seconds (each capture helper starting). From the moment one begins to
+# start (yield_to_meeting) no check starts for this long, so a check never
+# opens microphones as a meeting begins.
+MEETING_START_S = 15.0
+_meeting_at = 0.0
 
 
 def busy_reason(deps: Deps) -> str:
     """Why a check can't start now, or ""."""
+    if _meeting_at and time.monotonic() - _meeting_at < MEETING_START_S:
+        return BUSY_MEETING
     try:
         state = deps.controller.state() if deps.controller is not None else {}
         if (state or {}).get("recording"):
@@ -1711,9 +1719,15 @@ def cancel(wait_s: float = STOP_WAIT_S) -> dict:
 def yield_to_meeting(wait_s: float = 1.5) -> None:
     """A meeting is starting (src/meetings_ctl.py start): a running check
     stops, and its test sound has ended before the meeting's own sources
-    open, so the sound is never in the meeting. Never raises."""
+    open, so the sound is never in the meeting; and none starts while the
+    meeting's sources open (MEETING_START_S). Under the same lock as
+    start(), so a check starting at that moment either gives way here or
+    never starts. Never raises."""
+    global _meeting_at
     try:
-        check = _current
+        with _lock:
+            _meeting_at = time.monotonic()
+            check = _current
         if check is None or check.phase != "running":
             return
         check._cancel.set()

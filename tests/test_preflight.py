@@ -55,6 +55,7 @@ def _no_real_devices_or_network(monkeypatch):
     monkeypatch.setattr(pf, "_open_url", refuse("Settings pane"))
     monkeypatch.setattr(pf, "_current", None)
     monkeypatch.setattr(pf, "_opener", None)
+    monkeypatch.setattr(pf, "_meeting_at", 0.0)        # no meeting starting (another test may have started one)
     yield
     check = pf._current
     if check is not None and check.phase == "running":
