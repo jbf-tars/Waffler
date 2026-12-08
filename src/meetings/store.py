@@ -496,14 +496,18 @@ class Store:
 
     def wipe(self) -> None:
         """Delete every meeting, with no tombstones ("Delete all my data"):
-        notes, transcripts, sessions, uploads, the search index and all the
-        audio. The engine's settings (how far sync has got among them), the
+        notes, transcripts, sessions, uploads, the notes' links to their lines,
+        the search index and all the audio. The engine's settings (how far sync has got among them), the
         folders' names and the person's own templates stay, as Waffler's
         settings and snippets do. The file is then packed, so nothing deleted
         is left inside it."""
         with self._write:
+            # The notes' links (links.py) are made when first used: made here
+            # if missing, so a database that never had any wipes the same.
+            self.db.execute("CREATE TABLE IF NOT EXISTS note_links (note_id TEXT NOT NULL, line TEXT NOT NULL, "
+                            "segments TEXT NOT NULL, PRIMARY KEY(note_id, line))")
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "written_chunks", "rewrites", "notes"):
+                          "dropped_segments", "written_chunks", "rewrites", "note_links", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             try:                                       # the people known by voice go too (people_memory.py)
                 from . import people_memory

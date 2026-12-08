@@ -159,3 +159,20 @@ def test_the_window_says_that_meetings_go():
            "recordings, logs and which tips you've seen." in page
     assert "Deleted your Journal, meetings, usage, recordings and logs." in (ROOT / "ui" / "app.js").read_text(
         encoding="utf-8")
+
+
+def test_wiping_the_store_forgets_which_transcript_lines_the_notes_pointed_at(tmp_path):
+    """The notes' links (each notes line, kept by its own words, with the
+    transcript lines it came from: links.py's note_links) went only when a
+    meeting was next deleted by hand; Delete all my data left them in the
+    file (security review round two, S2-4)."""
+    from meetings import links
+    from meetings.store import Store as _Store
+    store = _Store(tmp_path / "meetings.db")
+    note = store.create_note()
+    links.save(store, note["id"], {"tomsendstherota": ["segment-1"]})
+    assert store.db.execute("SELECT count(*) FROM note_links").fetchone()[0] == 1
+    store.wipe()
+    assert store.db.execute("SELECT count(*) FROM note_links").fetchone()[0] == 0
+    fresh = _Store(tmp_path / "empty.db")               # a database that never had links wipes cleanly too
+    fresh.wipe()
