@@ -314,20 +314,33 @@ class _Load:
 def _once(text: str) -> str:
     """Each sentence once. A short window sometimes ends with the model saying
     its last sentence again ("Shall I start with Brightwater? Shall I start
-    with Brightwater?"), or starting to ("... a deadline? Sure. Shall I st"):
-    a sentence the same as the one before it goes, and so does a last one
-    that only begins it again. Only live words are put right this way."""
+    with Brightwater?"), or starting to ("... a deadline? Sure. Shall I st"),
+    with or without the full stops ("Test how we don't have that much
+    traffic yet Test how we don't have that much traffic yet Test how"): from
+    where it begins saying again what it said, it goes. Again means a
+    sentence from its start, or a whole run of three words or more repeated
+    straight after itself; a phrase said twice in a sentence ("I said no, and
+    then I said no") is left. Only live words are put right this way."""
     import re
     toks = text.split()
     norm = [re.sub(r"[^\w']", "", t.casefold()) for t in toks]
+    n = len(norm)
+    cut = n
     starts = [0] + [i + 1 for i, t in enumerate(toks[:-1]) if t[-1:] in ".!?"]
     for r in starts[1:]:
         tail = norm[r:]
         if len(tail) < 3:
             break
         if any(norm[s:s + len(tail)] == tail for s in starts if s < r):
-            return " ".join(toks[:r])                     # from here it only says again what it said
-    return text
+            cut = r                                       # a sentence said again from its start
+            break
+    for p in range(3, n // 2 + 1):                        # the end repeating the run of p words before it
+        r = n
+        while r - 1 >= p and norm[r - 1] == norm[r - 1 - p]:
+            r -= 1
+        if n - r >= p:
+            cut = min(cut, r)
+    return text if cut >= n else " ".join(toks[:cut])
 
 
 def _pitched(audio: np.ndarray, mask: np.ndarray) -> np.ndarray:

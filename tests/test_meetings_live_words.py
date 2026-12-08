@@ -568,7 +568,10 @@ def test_a_window_that_says_its_last_sentence_again_is_shown_saying_it_once():
         "Sure, shall I start with right war?"
     assert lw._once("Sure. Shall I start with Brightwater, since that one has a deadline? Sure. Shall I start "
                     "with Brightwater, since that") == "Sure. Shall I start with Brightwater, since that one has a deadline?"
-    for real in ("No. No. No.", "I think so. I think so, yes.", "Thanks. Thanks very much."):
+    assert lw._once("Test how we don't have that much traffic yet Test how we don't have that much traffic yet "
+                    "Test how") == "Test how we don't have that much traffic yet", "without the full stops too"
+    for real in ("No. No. No.", "I think so. I think so, yes.", "Thanks. Thanks very much.",
+                 "I said no, and then I said no.", "We can, we can do it on Friday.", "Bye bye."):
         assert lw._once(real) == real
 
 
