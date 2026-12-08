@@ -966,3 +966,9 @@ def test_asking_how_things_stand_never_starts_the_meetings_engine(monkeypatch):
     w.ctl._engine_or_reason = lambda: started.append(1) or (None, "")
     idle = pf.idle_view(w.deps)
     assert started == [] and idle["cost"] == "" and idle["phase"] == "idle"
+
+
+def test_with_no_default_known_no_other_microphone_is_opened(monkeypatch):
+    w = make(monkeypatch, mics=[{"name": "MacBook Pro Microphone"}, {"name": "Studio USB Mic"}])
+    run(w)
+    assert set(w.made) == set(), "the default could be either of them: none is opened beside it"
