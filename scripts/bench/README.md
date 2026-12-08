@@ -18,9 +18,20 @@ python scripts/bench/score.py                         # -> <results>/scores.json
 # the speaker code of another checkout, on exactly the same lines and audio:
 $PY scripts/bench/replay.py speakers --repo ../other-checkout --results <results> --out <replay-dir>
 python scripts/bench/score.py --results <replay-dir> --out <replay-dir>/scores.json
-$PY scripts/bench/replay.py people --repo . --results <results> --out people.json
-python scripts/bench/report.py --scores <results>/scores.json --old ... --new ... --people people.json --out accuracy.md
+$PY scripts/bench/replay.py people --repo . --results <results> --out people.json \
+    --learn clean --test phone,room_noise,speed_fast
+python scripts/bench/report.py --scores <results>/scores.json --old <old-replay>/scores.json \
+    --new <this-replay>/scores.json --people people.json \
+    --experiment "LABEL=<experiment results>/scores.json" ... \
+    --headline headline.md --fixes fixes.md --notes notes.md --out accuracy.md
 ```
+
+The 7 December 2026 report (`~/waffler-work/reports/accuracy.md`) compared
+one-app (`baf0e79`) with `806d10e`, ran `--experiment pack` on the clean, no
+Vocabulary, long silence, quiet, office noise and phone meetings, `fallback` on
+clean and phone, `words` on clean, and every `experiments.py` option on all 55
+meetings. A full run is about 50 minutes of speech to text on an M5 (one
+meeting at a time).
 
 Folders: audio goes to `$WAFFLER_BENCH_AUDIO` (default `~/waffler-work/bench-audio`),
 results next to it in `bench-results/<checkout>-full/`. Neither is in git.

@@ -116,6 +116,8 @@ def by(items, key):
 def dictation_row(items: list[dict]) -> dict:
     acc, raw = defaultdict(float), defaultdict(float)
     for d in items:
+        if not d["final"]["ref"]:
+            continue                         # the silence clip: counted below as "words typed for silence"
         for k, v in d["final"].items():
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 acc[k] += v
@@ -182,8 +184,9 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
     if echo_r:
         sc.append(f"- **No headphones:** {echo_r['leak']} of the other side's words ended up under \"Me\" "
                   f"(the echo filter removed the rest).")
-    sc.append(f"- **Made up inside real lines:** {allm['made_up']} extra words in runs of three or more "
-              "(nonsense phrases written next to real speech).")
+    sc.append(f"- **Made up inside real lines:** {noecho['made_up']} extra words in runs of three or more across every "
+              "recording without echo (with no headphones, the leftover echo adds "
+              f"{echo_r['made_up'] if echo_r else 0}).")
     sc.append(f"- **Real speech thrown away by the made-up-lines guard:** {allm['guard_lines']} lines "
               f"({allm['guard_real']} words); it also removed {allm['guard_madeup']} lines that really were made up.")
     sc.append(f"- **Names:** {fmt(cleanrow.get('vocab'))}% of names and product words in the Vocabulary spelt right "
@@ -196,17 +199,35 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
               f"of people found in {cleanrow.get('count_right')} meetings.")
     if old and new:
         o, n = meeting_row(old["meetings"]), meeting_row(new["meetings"])
+        small_o = meeting_row([m for m in old["meetings"] if m["scenario"] in ("m2", "m3")])
+        small_n = meeting_row([m for m in new["meetings"] if m["scenario"] in ("m2", "m3")])
+        big_o = meeting_row([m for m in old["meetings"] if m["scenario"] in ("m6", "m8")])
+        big_n = meeting_row([m for m in new["meetings"] if m["scenario"] in ("m6", "m8")])
         sc.append(f"- **Speaker work since 806d10e, same lines and audio:** words under the wrong person "
                   f"{fmt(o['spk_wrong'])} -> {fmt(n['spk_wrong'])} in 100; right number of people "
-                  f"{o['count_right']} -> {n['count_right']} meetings.")
+                  f"{o['count_right']} -> {n['count_right']} meetings. The gain is in bigger calls (6 and 8 people: "
+                  f"{fmt(big_o['spk_wrong'])} -> {fmt(big_n['spk_wrong'])}); 2 and 3 people went "
+                  f"{fmt(small_o['spk_wrong'])} -> {fmt(small_n['spk_wrong'])}, because one person is now sometimes "
+                  f"split in two when there is noise.")
+    if people:
+        pt = people["totals"]
+        sc.append(f"- **Recognising people from earlier meetings:** with the built-in voice measurement it named or "
+                  f"suggested nobody ({pt['named']} names and {pt['offered']} suggestions for {pt['speakers']} speakers, "
+                  f"{pt['known']} of them people it had been told about), as designed: its scores for the same person "
+                  f"and for different people overlap too much to tell them apart across meetings.")
     if dclean:
+        named = sum(dictation_row(v)["lookalike_named"] for v in dc.values())
+        chances = sum(dictation_row(v)["lookalike_n"] for v in dc.values())
         sc.append(f"- **Dictation:** {fmt(dclean['wer'])} words in 100 wrong on clean speech "
-                  f"({fmt(dnovocab.get('wer'))} with no Vocabulary); everyday words turned into names: "
-                  f"{dclean['lookalike_named']} of {dclean['lookalike_n']}; silence typed as words: "
+                  f"({fmt(dnovocab.get('wer'))} with no Vocabulary); everyday words typed as a Vocabulary name: "
+                  f"{named} of {chances} over every condition (\"zero\" as \"Xero\"); silence typed as words: "
                   f"{sum(dictation_row(v)['silence_words'] for v in dc.values())}.")
     if asr_per_min:
+        short = [d["seconds"] for d in dc.get("clean", []) if d["final"]["ref"] and d["length_s"] < 20]
         sc.append(f"- **Speed and memory (this Mac, M5):** about {asr_per_min} seconds of computer time per minute "
-                  f"of meeting, peak memory about {rss / 1000:.1f} GB.")
+                  f"of meeting (the wait after you press stop is the last chunk plus regrouping, about 3 seconds); "
+                  f"a 5 to 15 second dictation about {sorted(short)[len(short) // 2]:.1f} seconds; peak memory about "
+                  f"{rss / 1000:.1f} GB with the model loaded.")
     w("\n".join(sc) + "\n")
     w("_Caveats: the speech model here is Whisper `small.en` through Waffler's faster-whisper engine, because the "
       "model Waffler normally uses on Apple Silicon (whisper.cpp large-v3-turbo) is not on this Mac and nothing was "
@@ -330,7 +351,8 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
         rows.append([COND_NAME.get(c, c), r["wer"], r["wer_before_vocab"], r["vocab"], r["other"], r["numbers"],
                      f"{r['lookalike_named']}/{r['lookalike_n']}", r["made_up"], r["silence_words"], r["empty"],
                      r["end_r"], r["q_r"], r["comma_r"], r["uk"], r["secs"]])
-    w(table(rows, ["condition", "WER %", "WER before Vocabulary step %", "Vocab names %", "other names %",
+    w(table(rows, ["condition", "WER %", "WER of the model's own words (before Waffler's filters and Vocabulary step) %",
+                   "Vocab names %", "other names %",
                    "numbers %", "our/coffee/zero turned into names", "made-up phrase words",
                    "words typed for silence", "spoken clips that came back empty", "sentence ends kept %",
                    "question marks kept %", "commas kept %", "UK spelling %", "seconds per minute"]) + "\n")
@@ -402,8 +424,9 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
       "- Scoring: `scripts/bench/score.py`, `textnorm.py` (case, punctuation, numbers written either way, UK/US "
       "spelling and fillers do not count as errors). \"Words where nobody spoke\" are lines whose time does not "
       "touch any speech on that side (0.25 s allowance). \"Made-up phrase words\" are runs of three or more extra "
-      "words in the alignment. \"Words under the wrong person\" give each line's words to the real speaker it "
-      "overlaps most, after matching Waffler's speakers to real people one to one.\n")
+      "words in the alignment. \"Words under the wrong person\": Waffler's speakers are matched to real people one "
+      "to one; a line's words are shared among the real speakers it overlaps, by time, and the share that is not "
+      "the matched person's counts as wrong (so a line holding two people is partly wrong).\n")
     return "\n".join(out)
 
 
