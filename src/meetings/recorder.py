@@ -1142,7 +1142,21 @@ class Recorder:
         # "Part 2 of 5". One meeting at a time.
         self.progress: dict[str, str] = {}
         self._parts_lock = threading.Lock()
+        # Live words (live.py), given by the Service: told of the audio, the
+        # cuts and the chunks written down, never waited on (_live).
+        self.live = None
         Recorder._open.add(self)
+
+    def _live(self, what: str, *args) -> None:
+        """Tell live words (live.py) something. Never raises, never waits:
+        what it does with it is on its own thread."""
+        live = self.live
+        if live is None:
+            return
+        try:
+            getattr(live, what)(*args)
+        except Exception:  # noqa: BLE001
+            pass
 
     def close(self, timeout: float = 10.0) -> None:
         """Stop this recorder's threads: a recording is stopped (its audio
@@ -1317,6 +1331,7 @@ class Recorder:
         self._session_id = session["id"]
         self._state = RecState(recording=True, note_id=note_id, session_n=session["n"],
                                started=time.monotonic(), offset_s=session["offset_s"])
+        self._live("begin", note_id, session["n"], session["offset_s"], [s.name for s in self._sources])
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True, name="natter-record")
         self._thread.start()
@@ -1352,6 +1367,7 @@ class Recorder:
     def _stop_recording(self) -> dict:
         note_id = self._state.note_id
         session_id = self._session_id
+        self._live("end")                              # live words go at once
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=10)
@@ -1617,6 +1633,9 @@ class Recorder:
                 if drift is not None:
                     new = self._keep_on_clock(src, drift, new)
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
+                if self.live is not None:              # live words: where this audio ends on the meeting's clock
+                    self._live("feed", src.name, new,
+                               self._state.offset_s + (self._consumed + self._end(src.name)) / RATE)
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
                 if src.name == "mic":
                     self._watch_for_zeros(new)
@@ -1918,6 +1937,7 @@ class Recorder:
             if cut:
                 audio[name] = part
         start_s = self._state.offset_s + self._consumed / RATE
+        self._live("cut", {name: starts[name] + take[name] / RATE for name in names}, start_s + n / RATE)
         files, unsaved = save_chunks(self._state.note_id, self._state.session_n, starts, audio)
         for name in names:
             self._buffers[name] = self._buffers[name][take[name]:]
@@ -2125,6 +2145,10 @@ class Recorder:
         speakers.label_chunk(self.store, job.note_id, per_source,         # who said each line
                              {n: [(job.start_of(n), a)] for n, a in heard.items()}, settings)
         self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs], done)
+        if self.live is not None:                      # live words give way to these lines
+            stems = {n: _stem(p) for n, p in job.files.items()} | held
+            self._live("written", {n: job.start_of(n) + len(a) / RATE for n, a in heard.items()
+                                   if stems.get(n) in done})
         for name, path in job.files.items():
             if _stem(path) in done and path.exists():
                 _written(path, keep)

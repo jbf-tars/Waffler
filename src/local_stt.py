@@ -704,12 +704,14 @@ def model_status(stored=None) -> dict:
 
 class _Gate:
     """One caller at a time. A waiting dictation (foreground) goes before a
-    waiting piece of a meeting (background)."""
+    waiting piece of a meeting (background), and both before live words
+    (acquire_idle), which never wait at all."""
 
     def __init__(self):
         self._cond = threading.Condition()
         self._busy = False
         self._foreground_waiting = 0
+        self._background_waiting = 0
 
     def acquire(self, background: bool = False, blocking: bool = True) -> bool:
         with self._cond:
@@ -718,14 +720,28 @@ class _Gate:
                     return False
                 self._busy = True
                 return True
-            if not background:
+            if background:
+                self._background_waiting += 1
+            else:
                 self._foreground_waiting += 1
             try:
                 while self._busy or (background and self._foreground_waiting):
                     self._cond.wait()
             finally:
-                if not background:
+                if background:
+                    self._background_waiting -= 1
+                else:
                     self._foreground_waiting -= 1
+            self._busy = True
+            return True
+
+    def acquire_idle(self) -> bool:
+        """The model, only when it is free and nobody is waiting for it (a
+        dictation, a piece of a meeting): live words (transcribe_live). Never
+        waits; False when that is not so."""
+        with self._cond:
+            if self._busy or self._foreground_waiting or self._background_waiting:
+                return False
             self._busy = True
             return True
 
@@ -959,6 +975,58 @@ def transcribe_segments(audio, language: Optional[str] = None, prompt: Optional[
         _last.update(transcribe_s=round(time.perf_counter() - t1, 3),
                      device=getattr(_engine, "device", None), unloaded="")
         return segments
+    finally:
+        _last_used = _now()
+        _gate.release()
+        _arm_idle_timer()
+
+
+LIVE_BUSY = "The speech model is busy."
+LIVE_COLD = "The speech model isn't loaded yet."
+
+
+def loaded() -> bool:
+    """Is the model in use held in memory now? Loads nothing."""
+    try:
+        return _engine is not None and _engine_key == selected_model()
+    except Exception:               # noqa: BLE001
+        return False
+
+
+def transcribe_live(audio, language: Optional[str] = None) -> list:
+    """Live words (src/meetings/live.py): a few seconds of a meeting being
+    recorded → Whisper segments, as transcribe_segments gives them, only when
+    the model is already in memory, free this moment, and nobody (a
+    dictation, a piece of the meeting being written down) waits for it.
+    Otherwise LocalSTTError kind 'busy' (or 'cold': not loaded; loading is
+    never done here, so a live window never holds the model up for seconds).
+    The engine's quick way is used when it has one (`transcribe_quick`:
+    words only, the encoder fed just these seconds); else its usual one.
+    Nothing it says is kept as "the last transcription" (model_status)."""
+    global _last_used
+    samples = _as_samples(audio)
+    if not is_available():
+        raise LocalSTTError(NOT_INSTALLED, "unavailable")
+    name = selected_model()
+    if not _is_ready(name):
+        raise LocalSTTError(NOT_DOWNLOADED, "not_downloaded")
+    if len(samples) == 0:
+        return []
+    language = None if language in (None, "", "auto") else str(language)
+    if not _gate.acquire_idle():
+        raise LocalSTTError(LIVE_BUSY, "busy")
+    try:
+        if _engine is None or _engine_key != name:
+            raise LocalSTTError(LIVE_COLD, "cold")
+        quick = getattr(_engine, "transcribe_quick", None)
+        try:
+            if callable(quick):
+                return quick(samples, language)
+            return _engine.transcribe(samples, language, None)
+        except LocalSTTError:
+            raise
+        except Exception as e:      # noqa: BLE001
+            raise LocalSTTError(TRANSCRIBE_FAILED, "failed") from e
     finally:
         _last_used = _now()
         _gate.release()
