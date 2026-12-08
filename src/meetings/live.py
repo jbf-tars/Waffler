@@ -73,6 +73,7 @@ DUTY = {"cpu": 0.25, "gpu": 0.4, "cloud": 1.0}   # most of each window live word
 NEAR_CUT_S = 1.2              # the recorder cuts a chunk this soon: the model is left for it
 CHUNK_EVERY_S = 28.0          # recorder.CHUNK_MAX_S: a cut is due this far past the last
 BEHIND_S = 5.0                # speech waiting longer than this to be written: "catching up"
+UNSEEN_S = 5.0                # nobody has asked for them this long (the page asks 4 times a second): none written
 CHECK_EVERY_S = 3.0           # settings and the computer's state are looked at this often
 LATE_FEED_S = 1.5             # the recording's own loop this late (it ticks every 0.2 s): live words rest
 LATE_REST_S = 20.0
@@ -387,6 +388,7 @@ class LiveWords:
         self._checked = 0.0
         self._fed_at = 0.0
         self._late_until = 0.0
+        self._seen_at = 0.0                          # when the page last asked (state)
         self._load = _Load()
         self._load_high = False
         self._saver = False
@@ -415,6 +417,7 @@ class LiveWords:
                 self._fails = 0
                 self._fed_at = 0.0
                 self._late_until = 0.0
+                self._seen_at = self._clock()             # the page opening with the meeting has a moment to ask
                 self.stats = {"decodes": 0, "skipped": 0, "decode_s": 0.0, "shown": 0, "dropped": 0}
             if engine:
                 self._ensure_thread()
@@ -513,6 +516,7 @@ class LiveWords:
                 s = self._session
                 if s is None:
                     return {}
+                self._seen_at = self._clock()             # someone is looking: live words are worth making
                 if not s.engine:
                     st = s.why or "setup"
                 elif s.pause:
@@ -566,6 +570,9 @@ class LiveWords:
                 return
             self._prune(s, now)
         if s.pause or not s.engine:
+            return
+        if now - self._seen_at > UNSEEN_S:
+            s.behind = False                              # nobody looking: nothing worked out at all
             return
         jobs = [j for j in (self._plan(s, side) for side in list(s.sides.values())) if j is not None]
         behind = self._behind(s)
@@ -633,7 +640,12 @@ class LiveWords:
 
     def _may_decode(self, s: _Session, now: float) -> bool:
         """The meeting first: never while one of its pieces waits for the
-        same model or is about to be cut, and within DUTY of the time."""
+        same model or is about to be cut, and within DUTY of the time. And
+        only while someone looks: with the Meetings page closed (a meeting
+        started from the shortcut, Waffler in the background) nobody asks
+        for them, and none are made."""
+        if now - self._seen_at > UNSEEN_S:
+            return False
         if s.engine in ("local", "test") and self._final_local:
             if self._pending():
                 return False

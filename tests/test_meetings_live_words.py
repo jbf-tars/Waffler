@@ -89,8 +89,9 @@ def _play(live, clock, tracks: dict, block=0.2, on_block=None):
             if len(part):
                 live.feed(name, part, min(t, len(a) / R))
         live.step()
+        st = live.state()                                    # the page asks, as it does 4 times a second
         if on_block is not None:
-            on_block(t, live.state())
+            on_block(t, st)
     return t
 
 
@@ -175,6 +176,7 @@ def test_an_utterance_is_split_where_the_recorder_cut():
         if abs(t - 3.0) < 1e-6:
             live.cut({"mic": 3.0, "system": 3.0}, 3.0)
         live.step()
+        live.state()                                         # the page asks
     first, *rest = _lines(live)
     assert first["end_s"] <= 3.05 and not first["open"], "the part before the cut is a line of its own"
     assert rest and all(ln["start_s"] >= 2.95 for ln in rest), "what follows begins at the cut"
@@ -428,7 +430,8 @@ def _stepped_meeting(monkeypatch, with_live: bool) -> list:
     svc.live._run_thread = False                             # turned here, between the recorder's ticks
     try:
         note = svc.start_recording()
-        run_stepped(svc.recorder, clock, 95.0, at=[(k * 0.4, svc.live.step) for k in range(1, 238)])
+        run_stepped(svc.recorder, clock, 95.0, at=[(k * 0.4, lambda: (svc.live.state(), svc.live.step()))
+                                                   for k in range(1, 238)])
         svc.stop_recording()
         assert wait_for(lambda: svc.store.get_note(note["id"])["status"] != "processing", timeout=20)
         if with_live:
@@ -601,6 +604,7 @@ def test_a_split_waits_for_the_model_so_no_word_before_the_cut_is_lost_and_what_
         if abs(t - 6.0) < 1e-6:
             busy["on"] = False
         live.step()
+        live.state()                                         # the page asks
     lines = _lines(live)
     assert lines[0]["start_s"] < 3.0 and not lines[0]["open"] and abs(lines[0]["end_s"] - 3.0) < 0.05
     assert any(abs(c - 3.0) < 0.3 for c in backend.calls), "once the model was free, written down to the cut"
@@ -622,6 +626,8 @@ def test_a_line_ended_at_a_pause_waits_for_its_last_words_while_the_model_is_bus
         live.feed("mic", talk[i:i + int(0.2 * R)], t)
         busy["on"] = 1.9 < t < 5.6                           # a chunk on the model from just before the pause
         live.step()
+        live.state()                                         # the page asks
+        live.state()                                         # the page asks
     (line,) = _lines(live)
     assert not line["open"] and line["end_s"] >= 1.9, "its last decode ran once the model was free"
     assert backend.calls[-1] >= 1.8, "over the whole utterance"
@@ -658,6 +664,7 @@ def test_a_cut_behind_the_last_decode_is_written_down_again_to_the_cut_so_no_wor
             assert max(backend.calls) > 3.2, "a decode already went past where the cut will be"
             live.cut({"mic": 3.0, "system": 3.0}, 3.0)       # the recorder's cut, behind it
         live.step()
+        live.state()                                         # the page asks
     first = _lines(live)[0]
     assert abs(first["end_s"] - 3.0) < 0.05 and not first["open"], "the line ends at the cut"
     assert any(abs(c - 3.0) < 0.3 for c in backend.calls), "written down again, to the cut"
@@ -682,6 +689,23 @@ def test_a_split_the_transcript_has_already_taken_is_not_written_down_again():
             live.written({"mic": 3.0, "system": 3.0})       # ... written down, and the model free
             busy["on"] = False
         live.step()
+        live.state()                                         # the page asks
     old = next(ln for ln in live._session.lines if ln.id == before["id"])
     assert old.text == before["text"], "the transcript had its stretch: no decode was spent on it"
     assert any(ln["start_s"] >= 2.95 for ln in _lines(live)), "the words after the cut went on at once"
+
+
+def test_with_nobody_looking_none_are_made_and_they_come_back_when_someone_looks():
+    backend = _say(_varied)
+    live, clock = _live(backend=backend)
+    talk = speech(30.0)
+    for i in range(0, len(talk), int(0.2 * R)):
+        t = (i + int(0.2 * R)) / R
+        clock.advance(0.2)
+        live.feed("mic", talk[i:i + int(0.2 * R)], t)
+        live.feed("system", _silence(0.2), t)
+        live.step()                                          # the Meetings page closed: nobody asks
+    made = len(backend.calls)
+    assert made <= 8, "only in the first moments, before anyone could ask"
+    _play(live, clock, {"mic": speech(3.0), "system": _silence(3.0)})
+    assert len(backend.calls) > made and _lines(live), "the page open again: words again"
