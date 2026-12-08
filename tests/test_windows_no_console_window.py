@@ -99,6 +99,8 @@ NOT_A_CONSOLE_ON_WINDOWS = {
     ("app.py", "open_practice_editor", "/usr/bin/open"): "Mac only",
     ("app.py", "open_licences", "/usr/bin/open"): "Mac only",
     ("app.py", "open_licences", "os.startfile"): "hands the file to its viewer",
+    ("src/preflight.py", "_open_url", "/usr/bin/open"): "Mac only (a System Settings pane)",
+    ("src/preflight.py", "_open_url", "os.startfile"): "hands an ms-settings: link to Windows Settings",
     ("app.py", "open_practice_editor", "notepad.exe"): "Notepad is a windowed program",
     ("app.py", "open_accessibility_settings", "open"): "Mac only",
     ("app.py", "open_input_monitoring_settings", "open"): "Mac only",
