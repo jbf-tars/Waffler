@@ -339,6 +339,12 @@ def paste_failed_message(reason: str, platform: str):
     if reason == "clipboard_error":
         return ("Couldn't copy to the clipboard",
                 "Your text is saved in the Journal. Copy it from there.")
+    if reason == "clipboard_changed":
+        # Something else was copied just as the words were about to go in
+        # (security review round two, S2-7): nothing was typed.
+        return ("Not pasted",
+                "Something else was copied just then, so nothing was typed. "
+                "Your text is in the Journal.")
     return ("Couldn't paste", f"Your text is on the clipboard. Click a text box and press {keys}.")
 
 
@@ -355,11 +361,47 @@ def dictation_moved_on_message(platform: str, copied: bool):
             "They're in the Journal.")
 
 
-def superseded_kept_message():
+def stopped_listening_message(platform: str, copied=None):
+    """(heading, body) when Waffler stopped a take itself because nothing was
+    said for a long while (src/take_guard.py): its key-up was probably missed,
+    or hands-free was left on. Its words, if any, were not typed: they are on
+    the clipboard when ``copied``, and in the Journal either way. ``copied``
+    None: there were no words."""
+    heading = "Stopped listening"
+    if copied is None:
+        return heading, "Nothing was said for a while, so Waffler stopped listening."
+    if copied:
+        return heading, ("Nothing was said for a while, so Waffler stopped. Your words are on "
+                         f"the clipboard and in the Journal: press {paste_keys(platform)} "
+                         "where you want them.")
+    return heading, ("Nothing was said for a while, so Waffler stopped. Your words are in "
+                     "the Journal.")
+
+
+def superseded_kept_message(why: str = ""):
     """(heading, body) for a dictation that was not pasted because a newer
-    one started before its words were ready. They are in the Journal."""
-    return ("An earlier dictation wasn't pasted",
-            "You started a new one before it was ready, so its words are in the Journal.")
+    one started before its words were ready. They are in the Journal.
+
+    Since round two of the dictation audit such a dictation is pasted in its
+    turn (src/paste_order.py), so this is said only when it could not be:
+    ``why`` is "moved_on" (another app or window was in front by then),
+    "newer_first" (it was ready only after the newer one went in),
+    "waited" (the newer take ran on for minutes), "failed" (the paste did not
+    go in), "stopped" (Waffler stopped it after a long silence), or "" (the
+    words were never meant to be typed: auto-paste off)."""
+    heading = "An earlier dictation wasn't pasted"
+    bodies = {
+        "moved_on": "Another app was in front by the time it could go in, so its words "
+                    "are in the Journal.",
+        "newer_first": "It was ready only after your next one went in, so its words are "
+                       "in the Journal.",
+        "waited": "Your next dictation went on for a long time, so its words are in the "
+                  "Journal.",
+        "failed": "It couldn't be pasted, so its words are in the Journal.",
+        "stopped": "Waffler stopped it after a long silence, so its words are in the Journal.",
+    }
+    return heading, bodies.get(why, "You started a new one before it was ready, so its words "
+                                    "are in the Journal.")
 
 
 def paste_timed_out_message(platform: str):

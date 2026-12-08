@@ -49,20 +49,27 @@ import mic_ranking  # noqa: E402
 import mic_supervisor  # noqa: E402
 import net_health  # noqa: E402
 import notifier  # noqa: E402
+import paste_order  # noqa: E402
+import provider_link  # noqa: E402
 import pasteboard  # noqa: E402
 import pipeline_watchdog as pw  # noqa: E402
 import privacy_data  # noqa: E402
 import quiet_mic  # noqa: E402
 import recent_audio  # noqa: E402
 import snippets  # noqa: E402
+import spelling  # noqa: E402
 import style_layer  # noqa: E402
 import sounds  # noqa: E402
+import take_guard  # noqa: E402
 import take_limit  # noqa: E402
 import take_marker  # noqa: E402
+import take_spool  # noqa: E402
 import text_context  # noqa: E402
 import transform_action  # noqa: E402
 import transforms  # noqa: E402
 import tray_state  # noqa: E402
+import transcribe_parts  # noqa: E402
+import transcribe_whisper  # noqa: E402
 import unsent  # noqa: E402
 import user_messages  # noqa: E402
 import wedge_recovery  # noqa: E402
@@ -149,12 +156,25 @@ PIPELINE_METHODS = (
     # The pill between dictations and its hover menu (src/idle_pill.py).
     "apply_pill_settings", "_pill_menu_items", "_on_pill_event", "_run_pill_action",
     "_pill_paste_last", "_open_microphone_settings", "_hide_idle_pill", "_save_pill_position",
+    # The take kept on disk while it records (src/take_spool.py): round two of
+    # the dictation audit, December 2026.
+    "_start_take_spool", "_take_spool_for", "_discard_take_spool", "_delete_spooled_takes",
+    # Dictations pasted in the order they were said (src/paste_order.py).
+    "_turns", "_type_in_turn", "_paste_later", "_target_gone", "_mark_paste_label",
+    # A take whose key-up was missed, or left running in silence (src/take_guard.py).
+    "_new_take_guard", "_end_runaway_take", "_say_stopped_listening",
+    # The providers connected while the person speaks (src/provider_link.py).
+    "_warm_connections",
+    # A long take sent for text in parts while it records (src/transcribe_parts.py).
+    "_start_take_parts", "_take_parts_for", "_drop_take_parts",
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
                "append_history_safely", "_words_kept_message", "_MIN_TAP_SPEECH_S",
                "_own_window_in_front",       # is the app in front Waffler itself? (a transform's and a command's hook)
-               "_history_retention_day", "_history_keep_days", "_retain_history")
+               "_history_retention_day", "_history_keep_days", "_retain_history",
+               # Start-up: takes cut short by a crash (src/take_marker.py, src/take_spool.py).
+               "_recover_interrupted_takes", "_recover_spooled_takes")
 
 
 def _module_defs(ns):
@@ -394,9 +414,13 @@ class FakeClipboard:
         self.copies.append(text)
         return self.copy_ok
 
-    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None):
+    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None,
+                   guard=None):
         self.paste_calls.append({"text": text, "window": window_handle, "restore": restore,
-                                 "settle_delay": settle_delay, "ticket": ticket})
+                                 "settle_delay": settle_delay, "ticket": ticket, "guard": guard})
+        if guard is not None and not guard():
+            # What the real one does: asked right before the keystroke, and no.
+            return pasteboard.PasteOutcome(pasteboard.FAILED, "target_gone")
         if not self.copy_ok:
             return pasteboard.PasteOutcome(pasteboard.FAILED, "clipboard_error")
         self.copies.append(text)
@@ -510,13 +534,17 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         cleanup_skipped_message=user_messages.cleanup_skipped_message,
         limit_reached_message=user_messages.limit_reached_message,
         _recent_audio=recent_audio, _cleanup_pause=cleanup_pause, _privacy=privacy_data,
-        _snippets=snippets, _style_layer=style_layer, _languages=languages,
+        _snippets=snippets, _style_layer=style_layer, _languages=languages, _spelling=spelling,
         _set_cleanup_pause=page.pauses.append,
-        _pasteboard=pasteboard, _mac_perms=mac_permissions,
+        _pasteboard=pasteboard, _paste_order=paste_order, _provider_link=provider_link,
+        _mac_perms=mac_permissions,
         _notifier=notifier, _pill=pill, _sound_cues=sounds, _hold_hint=hold_hint,
         hold_hint_message=user_messages.hold_hint_message,
         _history_ids=history_ids, _history_meta=history_meta, _history_ops=history_ops,
-        _take_marker=take_marker, _take_limit=take_limit, _double_tap=double_tap,
+        _take_marker=take_marker, _take_spool=take_spool, _take_limit=take_limit,
+        _take_guard=take_guard, _transcribe_parts=transcribe_parts,
+        _transcribe_whisper=transcribe_whisper,
+        _double_tap=double_tap,
         _mic_supervisor=mic_supervisor, _mic_ranking=mic_ranking, _mic_hotplug=mic_hotplug,
         _text_context=text_context,
         _device_monitor=None,           # app.py's module global: the watcher of the default input
@@ -559,6 +587,12 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
     p._hands_free_press_id = 0
     p._precheck = types.SimpleNamespace(check=lambda need_accessibility=True: None)
     p._processing_lock = threading.Lock()
+    p._take_spools = {}
+    p._spool_lock = threading.Lock()
+    p._paste_turns = paste_order.PasteOrder()
+    p._take_parts = {}
+    p._take_sessions = {}
+    p._stop_reasons = {}
     p._processing_cancelled = threading.Event()
     p._processing_id = 1
     p._current_press_id = 1

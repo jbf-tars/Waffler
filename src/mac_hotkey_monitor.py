@@ -167,6 +167,33 @@ _SPACE_KEYCODE = 49
 _EXT_FN_KEYCODES = {105, 107, 113}
 
 
+# ── The keys' physical state (a missed key-up, src/take_guard.py) ────────
+# The event tap only hears changes. When one is lost (the system switches the
+# tap off for a moment, secure input, a sleep) the hotkey seems held for ever.
+# These read what the keyboard's state is now, as the paste's modifier wait
+# does (mac_input.modifier_flags), so a take can be ended when its key is up.
+
+
+def physical_flags() -> Optional[int]:
+    """The modifier flags held right now (Fn included), or None when they
+    cannot be read."""
+    try:
+        from Quartz import CGEventSourceFlagsState, kCGEventSourceStateHIDSystemState
+        return int(CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState))
+    except Exception:
+        return None
+
+
+def physical_key_down(keycode: int) -> Optional[bool]:
+    """Is the key with this virtual keycode down right now? None when it
+    cannot be read."""
+    try:
+        from Quartz import CGEventSourceKeyState, kCGEventSourceStateHIDSystemState
+        return bool(CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, int(keycode)))
+    except Exception:
+        return None
+
+
 def _fire(callback: Optional[Callable[[], None]]) -> None:
     """Run a callback in a daemon thread so the event-tap thread keeps
     pumping events even if the callback blocks (paste, transcription, etc).
@@ -327,6 +354,33 @@ class FnHandler:
             + (" — two quick taps" if self._double_tapped else "")
         )
         _fire(self._on_release)
+
+    def physically_down(self, flags_reader=None, key_reader=None) -> Optional[bool]:
+        """Is Fn held right now, by the keyboard's own state rather than the
+        events: the Fn flag, or an external keyboard's Fn keycode (F13-F15).
+        None when the state cannot be read. For src/take_guard.py."""
+        flags = (flags_reader or physical_flags)()
+        if flags is None:
+            return None
+        if int(flags) & _FN_FLAG:
+            return True
+        read = key_reader or physical_key_down
+        for code in sorted(_EXT_FN_KEYCODES):
+            if read(code):
+                return True
+        return False
+
+    def forget_press(self) -> None:
+        """The key is up but its key-up was never heard (src/take_guard.py):
+        go back to "not pressed" without firing anything, so the next press
+        is a press again. A key-up that turns up late then finds nothing to
+        release."""
+        with self._state_lock:
+            self._cancel_release("the key-up was missed; the key is up")
+            self._pressed = False
+            self._double_tapped = False
+            self._dips = 0
+        _diag_log(f"[HOTKEY/{self._id}] Fn press forgotten (its key-up was missed)")
 
     def take_double_tap(self) -> bool:
         """Was the press that just ended two quick taps? True once, then False."""
@@ -526,6 +580,32 @@ class GenericHotkeyHandler:
     @property
     def _hotkey_active(self) -> bool:
         return self._active
+
+    def physically_down(self, flags_reader=None, key_reader=None) -> Optional[bool]:
+        """Is the whole combination held right now, by the keyboard's own
+        state? None when it cannot be read. For src/take_guard.py."""
+        flags = (flags_reader or physical_flags)()
+        if flags is None:
+            return None
+        for mod in self._modifiers:
+            if not int(flags) & MODIFIER_FLAGS[mod]:
+                return False
+        read = key_reader or physical_key_down
+        for key in self._regular_keys:
+            down = read(self._codes[key])
+            if down is None:
+                return None
+            if not down:
+                return False
+        return True
+
+    def forget_press(self) -> None:
+        """The combination is up but its key-up was never heard: go back to
+        "not active" without firing anything, so the next press is a press."""
+        self._pressed_modifiers = set()
+        self._pressed_regular = set()
+        self._active = False
+        _diag_log(f"[HOTKEY/{self._id}] press forgotten (its key-up was missed)")
 
     def _check_state(self) -> bool:
         mods_ok = all(m in self._pressed_modifiers for m in self._modifiers)

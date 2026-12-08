@@ -65,6 +65,17 @@ try:
 except ImportError:
     pass
 
+# Each client keeps an idle connection open long enough to still be there when
+# the key comes up, and is connected at key-down (src/provider_link.py).
+try:
+    import provider_link as _link
+except ImportError:  # imported as src.style_openai
+    from src import provider_link as _link
+try:
+    import openai as _openai_mod
+except Exception:  # noqa: BLE001
+    _openai_mod = None
+
 
 # Per-provider cap on a single cleanup call.
 #
@@ -662,7 +673,8 @@ class OpenAIStyler:
         # 30 s timeout + no SDK-level retries so a hung provider fails over
         # to the next in the order fast (see _STYLE_TIMEOUT_S).
         self.client = (
-            OpenAI(api_key=api_key, timeout=_STYLE_TIMEOUT_S, max_retries=0)
+            OpenAI(api_key=api_key, timeout=_STYLE_TIMEOUT_S, max_retries=0,
+                   **_link.client_kwargs(_openai_mod))
             if api_key else None
         )
         self._groq_client = None
@@ -696,6 +708,7 @@ class OpenAIStyler:
                     base_url="https://api.cerebras.ai/v1",
                     timeout=_STYLE_TIMEOUT_S,
                     max_retries=0,
+                    **_link.client_kwargs(_openai_mod),
                 )
                 self._use_cerebras = True
                 import os as _os
@@ -707,7 +720,8 @@ class OpenAIStyler:
         # Priority 2: Groq for styling if available
         if groq_api_key and _groq_mod:
             self._groq_client = _groq_mod.Groq(
-                api_key=groq_api_key, timeout=_STYLE_TIMEOUT_S, max_retries=0
+                api_key=groq_api_key, timeout=_STYLE_TIMEOUT_S, max_retries=0,
+                **_link.client_kwargs(_groq_mod)
             )
             self._use_groq = True
             # llama-3.3-70b-versatile was retired from this account's Groq
@@ -1865,7 +1879,8 @@ Transcript: {transcript}"""
         old one earned; an empty one leaves Groq out."""
         key = (key or "").strip()
         self.groq_api_key = key
-        self._groq_client = (_groq_mod.Groq(api_key=key, timeout=_STYLE_TIMEOUT_S, max_retries=0)
+        self._groq_client = (_groq_mod.Groq(api_key=key, timeout=_STYLE_TIMEOUT_S, max_retries=0,
+                                            **_link.client_kwargs(_groq_mod))
                              if key and _groq_mod else None)
         self._use_groq = self._groq_client is not None
         self._groq_skip_until = 0.0
@@ -1880,11 +1895,45 @@ Transcript: {transcript}"""
         key = (key or "").strip()
         self.cerebras_api_key = key
         self._cerebras_client = (OpenAI(api_key=key, base_url="https://api.cerebras.ai/v1",
-                                        timeout=_STYLE_TIMEOUT_S, max_retries=0) if key else None)
+                                        timeout=_STYLE_TIMEOUT_S, max_retries=0,
+                                        **_link.client_kwargs(_openai_mod)) if key else None)
         self._use_cerebras = self._cerebras_client is not None
         self._cerebras_skip_until = 0.0
         if self._use_cerebras and not getattr(self, "_cerebras_model", None):
             self._cerebras_model = _os.getenv("CEREBRAS_MODEL", "").strip() or "gpt-oss-120b"
+
+    def warm_connection(self) -> str:
+        """Connect to the provider the clean-up would ask first, while the
+        take is still being recorded, so its request leaves without a new
+        connection (src/provider_link.py): the first in the person's order
+        that has a key and is not paused. Nothing when the model on this
+        computer does the clean-up, or within provider_link.WARM_MIN_GAP_S of
+        the last attempt. Returns the provider connected ("" for none). Never
+        raises; the caller runs it on a thread of its own."""
+        try:
+            if self._local_cleanup():
+                return ""
+            for name in getattr(self, "_provider_order", None) or ():
+                if not self._provider_ready(name) or self._cooldown_failure(name) is not None:
+                    continue
+                if name == "groq":
+                    client, model = self._groq_client, getattr(self, "_groq_model", "")
+                elif name == "cerebras":
+                    client, model = self._cerebras_client, getattr(self, "_cerebras_model", "")
+                else:
+                    client, model = self.client, self.model
+                if client is None or not model:
+                    return ""
+                gate = self.__dict__.setdefault("_warm_gate", _link.WarmGate())
+                if not gate.due(name):
+                    return ""
+                answered = _link.warm(client, model)
+                _log_line(f"[net] clean-up: connected to {name} ahead of the take"
+                          + ("" if answered else " (no answer)"))
+                return name
+            return ""
+        except Exception:  # noqa: BLE001 - a warm-up must never cost anything
+            return ""
 
     def _provider_ready(self, name: str) -> bool:
         """Is there a key (and, for Groq and Cerebras, a client) for ``name``?"""

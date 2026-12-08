@@ -278,6 +278,28 @@ class WindowsHotkeyListener:
     def join(self):
         pass
 
+    # ── A missed key-up (src/take_guard.py) ───────────────────────────
+
+    def key_is_down(self):
+        """The keys' physical state, for ending a take whose key-up was lost:
+        never known here (None), so on Windows only silence ends such a take.
+        GetAsyncKeyState cannot see a Win or Alt key-down this hook suppressed
+        (see _clear_key_states), and it reads every key as up while an app
+        running as administrator is in front: trusting it would end takes
+        that are still being held."""
+        return None
+
+    def is_hands_free(self) -> bool:
+        """Is the take locked on (Space, or a double tap)?"""
+        return self._state == _State.STICKY
+
+    def release_was_missed(self, key_up: bool = True):
+        """The app ended the take itself because its key-up never came
+        (src/take_guard.py): forget the take and the keys, as reset_state
+        does, so the next press of the combination starts a new one."""
+        _log("the take was ended for a missed key-up")
+        self.reset_state()
+
     @property
     def is_combo_active(self):
         """Return True when all configured hotkey keys are held."""

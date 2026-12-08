@@ -461,6 +461,44 @@ class SmartHotkeyListener:
         same). The rest of the time Esc belongs to the app in front."""
         self._processing = bool(processing)
 
+    # ── A missed key-up (src/take_guard.py) ───────────────────────────
+
+    def key_is_down(self):
+        """Is the hotkey physically held right now? True, False, or None when
+        the keyboard's state cannot be read. Read from the keyboard, not the
+        events, so a lost key-up can be noticed."""
+        handler = self._fn_handler if self._fn_handler is not None else self._hotkey_handler
+        if handler is None:
+            return None
+        try:
+            return handler.physically_down()
+        except Exception:
+            return None
+
+    def is_hands_free(self) -> bool:
+        """Is the take locked on (Space, or a double tap)? Its key is up on purpose."""
+        return bool(self._sticky)
+
+    def release_was_missed(self, key_up: bool = True):
+        """The app has ended the take itself because its key-up never came
+        (src/take_guard.py). The listener's idea of the take is put back, as
+        reset_state does; with ``key_up`` (the key reads as up, or cannot be
+        read) the key handler forgets its press too, or the next press of the
+        key would look like the same press still going and start nothing.
+        Not when the key reads as held: its key-up will still come, and a
+        flicker of the Fn flag before then must not start a take."""
+        _diag_log(f"[HOTKEY/{self._id}] the take was ended for a missed key-up "
+                  f"(key {'up' if key_up else 'held'})")
+        self.reset_state()
+        if key_up:
+            handler = self._fn_handler if self._fn_handler is not None else self._hotkey_handler
+            forget = getattr(handler, "forget_press", None)
+            if forget is not None:
+                try:
+                    forget()
+                except Exception:
+                    pass
+
     def reset_state(self):
         """Reset internal state — called when recording is stopped externally
         (e.g. manual stop button in the UI)."""

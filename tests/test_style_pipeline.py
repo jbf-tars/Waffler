@@ -562,12 +562,14 @@ def test_a_superseded_dictation_does_not_read_the_field(tmp_path, screen):
     p = pipe(tmp_path, MAIL, LONG, styler=Plain(BODY, hang=hang), email_signature=SIG)
     worker = run_process(p)
     assert hang.entered.wait(5)               # in the clean-up
-    p._processing_id = 2                      # a newer recording has started
+    p._processing_id = 2                      # a newer take has started (and is being processed)
     hang.release.set()
     worker.join(5)
     assert screen["field"].calls == []
-    assert history(p)[-1]["styled"] == BODY, "kept for the Journal, with no signature, and not pasted"
-    assert p.clipboard.pastes == []
+    assert history(p)[-1]["styled"] == BODY, "kept for the Journal, with no signature"
+    # Since round two of the dictation audit it goes in, in its turn, before
+    # the newer take's words (src/paste_order.py), still with no signature.
+    assert p.clipboard.pastes == [BODY]
 
 
 def test_the_signature_goes_on_after_the_style_and_is_never_styled(tmp_path, screen):

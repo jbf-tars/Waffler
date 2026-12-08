@@ -456,6 +456,15 @@ class AudioRecorder:
         # session number and only finalises if it still holds it; every stop()
         # only touches shared state if it still owns the session it began with.
         self._session = 0
+        # Takes overtaken while still capturing: a newer take began before the
+        # take's stop ran (or during its post-roll). Its audio so far is handed
+        # here, ``{its session: its chunks}`` (the last few), for its stop to
+        # collect (``stop(session=...)``), so the newer take never wipes it. And the
+        # last chunk the previous take captured, so a take that starts straight
+        # after it does not take that take's end again from the pre-roll (it
+        # was typed twice). Round two of the dictation audit, December 2026.
+        self._handover = {}
+        self._last_take_tail = None
         # Capture health for THIS recording. PortAudio reports overruns via the
         # callback's `status`, and the callback swallows every exception so it
         # can never crash the audio thread. Both were invisible, so a recording
@@ -1018,14 +1027,50 @@ class AudioRecorder:
 
     def start(self):
         """Begin recording; see ``_start``. Counted while it runs (its cold-start
-        warm-up waits outside the lock), so ``rebuild_if_idle`` can see it."""
+        warm-up waits outside the lock), so ``rebuild_if_idle`` can see it.
+        Returns the take's session when it is recording (for ``stop``), else
+        None."""
         with self._stream_lock:
             self._starting += 1
         try:
-            self._start()
+            return self._start()
         finally:
             with self._stream_lock:
                 self._starting -= 1
+
+    def _hand_over_running_take(self) -> None:
+        """A new take is claiming the recorder. If the previous one is still
+        capturing (its stop has not run yet, or is sleeping through its
+        post-roll), keep its audio for that stop. Call with ``_stream_lock``
+        held, before the session moves on."""
+        with self._lock:
+            if self.is_recording and self._buffer:
+                self._handover[self._session] = list(self._buffer)
+                self._last_take_tail = self._buffer[-1]
+                while len(self._handover) > 4:          # never collected: the oldest goes
+                    self._handover.pop(min(self._handover))
+
+    def _preroll_after_last_take(self) -> list:
+        """The pre-roll for a take starting now, without what the previous take
+        already captured (it overlaps when the key goes down again within half
+        a second of coming up)."""
+        pre = list(self._preroll)
+        tail = self._last_take_tail
+        if tail is not None:
+            for i in range(len(pre) - 1, -1, -1):
+                if pre[i] is tail:
+                    return pre[i + 1:]
+        return pre
+
+    def _take_handover(self, session) -> bytes:
+        """The audio handed over for take ``session`` when a newer take began
+        (see _hand_over_running_take), as WAV bytes, once; b"" when none."""
+        with self._lock:
+            chunks = self._handover.pop(session, None)
+        if not chunks:
+            return b""
+        self._say("[audio] a newer take began before this one's stop: its own audio is kept")
+        return self._to_wav_bytes(np.concatenate(chunks, axis=0))
 
     def _stale_reason(self):
         """Why the stream that is open is not the one to record on: a sentence
@@ -1075,7 +1120,9 @@ class AudioRecorder:
         pre-roll.
         """
         with self._stream_lock:
-            # Claim this recording. Anything older is now superseded.
+            # Claim this recording. Anything older is now superseded; a take
+            # still capturing keeps its audio for its own stop.
+            self._hand_over_running_take()
             self._session += 1
             my_session = self._session
             self._capture_overflows = 0
@@ -1112,10 +1159,10 @@ class AudioRecorder:
                 # is_recording flips under _lock so the callback's check and
                 # this assignment cannot interleave.
                 with self._lock:
-                    self._buffer = list(self._preroll)
+                    self._buffer = self._preroll_after_last_take()
                     self._take_started_at = time.monotonic()
                     self.is_recording = True
-                return
+                return my_session
 
         # ── Cold-start warm-up — deliberately OUTSIDE _stream_lock ──────────
         # A freshly (re)built stream hands back zero-filled buffers for a
@@ -1147,19 +1194,20 @@ class AudioRecorder:
             # stream down during the warm-up, abort rather than record on a
             # dead stream — the user can simply press again.
             if self._stream is None:
-                return
+                return None
             # Someone stopped, cancelled or started a newer recording while we
             # waited. Finalising now would resurrect a recording the user has
             # already ended, so drop this one instead.
             if self._session != my_session:
                 self._say("[audio] cold-start superseded during warm-up — not starting")
-                return
+                return None
             # Splice pre-roll into the recording buffer FIRST so the first
             # syllable isn't lost.
             with self._lock:
-                self._buffer = list(self._preroll)
+                self._buffer = self._preroll_after_last_take()
                 self._take_started_at = time.monotonic()
                 self.is_recording = True
+        return my_session
 
     def reopen_stream(self) -> bool:
         """Open the input stream again in the middle of a take, keeping what
@@ -1199,8 +1247,13 @@ class AudioRecorder:
             finally:
                 self._reopening = False
 
-    def stop(self) -> bytes:
+    def stop(self, session=None) -> bytes:
         """Stop the *recording* (not the stream) and return WAV bytes.
+
+        ``session``: the take to stop (what ``start`` returned). A take a newer
+        one has already overtaken gets its own audio back, handed over when
+        the newer one began, and the newer take is left alone. Without it,
+        the take recording when this is called is stopped, as before.
 
         The stream keeps running so the next ``start()`` is instant. The
         post-roll trick: we sleep BEFORE flipping ``is_recording=False``
@@ -1222,6 +1275,9 @@ class AudioRecorder:
         finally:
             if locked:
                 self._stream_lock.release()
+        if session is not None and session != my_session:
+            # Overtaken before its stop: a newer take is recording now.
+            return self._take_handover(session)
 
         # The post-roll runs BEFORE we take ownership, so a press landing in
         # this window starts a new recording. That is why the session check
@@ -1236,8 +1292,12 @@ class AudioRecorder:
             self._note_wedge("waiting for the stream lock to stop", _STOP_LOCK_WAIT_S)
         try:
             if locked and self._session != my_session:
-                self._say("[audio] stop superseded by a newer recording — leaving it alone")
-                return b""
+                # A newer take began during the post-roll: it is left alone,
+                # and this take's own audio was handed over when it began.
+                handed = self._take_handover(my_session)
+                if not handed:
+                    self._say("[audio] stop superseded by a newer recording — leaving it alone")
+                return handed
             # Invalidate: no in-flight start() for this session may finalise.
             self._session += 1
             self._mark_active()                      # idle is counted from the end of a take
@@ -1256,6 +1316,8 @@ class AudioRecorder:
                 self.is_recording = False
                 buf_snapshot = list(self._buffer)
                 self._buffer = []
+                if buf_snapshot:
+                    self._last_take_tail = buf_snapshot[-1]
             finally:
                 self._lock.release()
         finally:
@@ -1275,6 +1337,26 @@ class AudioRecorder:
         rms = np.sqrt(np.mean(self.recording.astype(np.float32) ** 2))
         print(f"Recording stopped ({duration:.2f}s, RMS: {rms:.0f})")
         return self._to_wav_bytes(self.recording)
+
+    def take_chunks(self, start: int = 0, timeout: float = None):
+        """What the take being recorded holds from chunk ``start`` on, with
+        the take's session: ``(session, chunks)``. Read from the buffer alone
+        (no stream, no PortAudio, no ``_stream_lock``), for the copy of the
+        take kept on disk while it records (src/take_spool.py). The chunks
+        are the arrays the callback appended; nothing is copied or emptied.
+
+        None when no take is being recorded, or when the buffer's lock (the
+        callback's) was not let go in ``timeout`` seconds. A session other
+        than the one first read means a newer take: the caller stops."""
+        wait = _SALVAGE_LOCK_WAIT_S if timeout is None else timeout
+        if not self._lock.acquire(timeout=wait):
+            return None
+        try:
+            if not self.is_recording:
+                return None
+            return self._session, self._buffer[max(0, int(start)):]
+        finally:
+            self._lock.release()
 
     def salvage_wav(self, timeout: float = None):
         """What this take has recorded so far, as WAV bytes, read from the
@@ -1538,6 +1620,9 @@ class AudioRecorder:
         and a brand-new InputStream, which reliably re-acquires the device.
         """
         with self._stream_lock:
+            # A take still capturing (not expected here) keeps its audio for
+            # its own stop, as when a newer take begins.
+            self._hand_over_running_take()
             # Invalidate any in-flight start(): the stream it warmed up against
             # is being destroyed, so it must not finalise onto the new one.
             self._session += 1

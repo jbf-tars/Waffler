@@ -85,7 +85,10 @@ def test_old_stop_does_not_disable_the_next_recording(monkeypatch):
     assert int(r._buffer[0][0][0]) == 200, "A's stop stole B's audio"
 
 
-def test_superseded_stop_returns_empty_rather_than_another_recording(monkeypatch):
+def test_superseded_stop_returns_its_own_audio_never_another_recordings(monkeypatch):
+    """Round two of the dictation audit: it used to return nothing, and the
+    take's words were lost. It now gets its own audio, handed over when the
+    newer take began, and never the newer take's."""
     r = _warm_recorder()
     r.start()
     r._buffer = [_chunk(100)]
@@ -96,7 +99,12 @@ def test_superseded_stop_returns_empty_rather_than_another_recording(monkeypatch
 
     monkeypatch.setattr(audio_mod.time, "sleep", _sleep_then_start_b)
     out = r.stop()
-    assert out == b"", "a superseded stop must not return the newer recording's audio"
+    import io, wave
+    with wave.open(io.BytesIO(out), "rb") as w:
+        frames = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    assert len(frames) == 1024 and set(frames.tolist()) == {100}, \
+        "a superseded stop returns its own audio, not the newer recording's"
+    assert int(r._buffer[0][0][0]) == 200 and r.is_recording, "and leaves the newer one alone"
 
 
 # ── 2. A stopped recording must not be resurrected by a slow warm-up ────────

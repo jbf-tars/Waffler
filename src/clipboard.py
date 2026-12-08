@@ -55,15 +55,19 @@ class ClipboardManager:
 
     @staticmethod
     def paste_text(text: str, window_handle=None, restore: bool = True,
-                   settle_delay=None, ticket=None) -> "pasteboard.PasteOutcome":
+                   settle_delay=None, ticket=None, guard=None) -> "pasteboard.PasteOutcome":
         """Put ``text`` into the focused app and report ``pasted`` /
         ``unverified`` / ``failed``. With ``restore`` (macOS) the user's
         previous clipboard, every type of it, is put back afterwards; on
         ``failed`` the text is left on the clipboard instead. ``ticket`` lets
         the caller stop waiting without a late restore (see
-        ``pasteboard.PasteTicket``)."""
+        ``pasteboard.PasteTicket``). ``guard()`` is asked right before the
+        keystroke whether the words may still go in."""
+        if guard is None:
+            return pasteboard.paste_text(text, window_handle=window_handle, restore=restore,
+                                         settle_delay=settle_delay, ticket=ticket)
         return pasteboard.paste_text(text, window_handle=window_handle, restore=restore,
-                                     settle_delay=settle_delay, ticket=ticket)
+                                     settle_delay=settle_delay, ticket=ticket, guard=guard)
 
     @staticmethod
     def paste_in_progress() -> bool:
