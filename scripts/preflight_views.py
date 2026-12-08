@@ -153,6 +153,37 @@ def run(mic, system, others=None, mics=None):
     return pf._current.view()
 
 
+def meetings_page() -> dict:
+    """The Meetings tab's own start-up answers, from Waffler's real bridge
+    (src/meetings_bridge.py) on the empty throwaway data folder: its empty
+    state. A made-up Groq key is marked as set, so the page offers to record."""
+    try:
+        from src import meetings_bridge
+        from src.meetings.service import Service
+        from src.meetings.store import Store as SrcStore
+        from src.meetings_ctl import MeetingsController
+    except ImportError:
+        return {}
+    ctl = MeetingsController()
+    ctl._service = Service(store=SrcStore(), source_factory=lambda s: [],
+                           transcribe_backend=lambda *a: [])
+    out = {}
+    for path in ("/app", "/state", "/notes?q=&folder=", "/people", "/folders", "/known-people", "/devices"):
+        reply = meetings_bridge.handle(ctl, "GET", path, None, waffler_theme="dark")
+        out[path.split("?")[0]] = reply.get("body") if isinstance(reply, dict) else None
+    app = out.get("/app") or {}
+    keys_ = app.get("keys") or {}
+    keys_.setdefault("groq", {"set": True, "hint": "", "source": "waffler"})["set"] = True
+    app["keys"] = keys_
+    if isinstance(app.get("local"), dict):
+        app["local"]["speech"] = True
+    try:
+        ctl._service.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def main(out_path):
     tail = np.zeros(int(1.4 * RATE), dtype=np.float32)
     views = {}
@@ -184,6 +215,7 @@ def main(out_path):
                 last={"at": time.time() - 9 * 60, "kind": "ready", "fails": 0, "warns": 0, "ago": "9 minutes ago"},
                 offer={"available": True, "on": False, "calendar_on": True}, busy="")
     views["idle"] = idle
+    views["meetings"] = meetings_page()
     Path(out_path).write_text(json.dumps(views, indent=1, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({k: (v.get("verdict") or {}).get("title", v.get("phase")) for k, v in views.items()}))
 

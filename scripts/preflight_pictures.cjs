@@ -14,6 +14,7 @@
 //   4-listening-*.png    while it listens, the level moving
 //   5-settings-row-*.png Settings, General, Meetings
 //   0-start-*.png        the first page
+//   6-meetings-check-first-*.png  the Meetings tab's empty state, with Check first
 // Waffler itself is not started, nothing is installed. Needs Node and the
 // Playwright that `npx playwright` leaves in ~/.npm/_npx (as scripts/e2e does).
 const fs = require("fs");
@@ -87,10 +88,13 @@ function bridge({ theme, views, scenario }) {
     notice_reminder: true, recognise_voices: true, mic_device: "" }, system_audio_supported: true,
     notice: { text: "", default: "I'm taking notes with Waffler, which records this call so I don't miss anything. Let me know if you'd rather I didn't.", max: 400 },
     voices: { backend: "none" } } };
+  const page = views.meetings || {};
   const meetings = (method, p) => {
-    if (p === "/app") return app;
-    if (p === "/devices") return { status: 200, body: { microphones: [{ id: 1, name: "MacBook Pro Microphone", default: true }, { id: 2, name: "Studio USB Mic" }], system_audio_supported: true } };
-    if (p === "/known-people") return { status: 200, body: [] };
+    const bare = String(p).split("?")[0];
+    if (bare === "/app") return scenario === "meetings" && page["/app"] ? { status: 200, body: page["/app"] } : app;
+    if (bare === "/devices") return { status: 200, body: { microphones: [{ id: 1, name: "MacBook Pro Microphone", default: true }, { id: 2, name: "Studio USB Mic" }], system_audio_supported: true } };
+    if (bare in page && page[bare] !== null) return { status: 200, body: page[bare] };
+    if (bare === "/known-people" || bare === "/notes" || bare === "/people" || bare === "/folders") return { status: 200, body: [] };
     return { status: 200, body: {} };
   };
   const answers = {
@@ -143,8 +147,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         const p = await page(scenario, theme);
         await p.evaluate(() => window.wafflerPreflightOpen("settings"));
         await sleep(scenario === "listening" ? 2600 : 700);
+        await p.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });   // as after a click
         await p.mouse.move(5, 5);
         await p.screenshot({ path: path.join(OUT, `${name}-${suffix}.png`) });
+        await p.close();
+      }
+      {
+        const p = await page("meetings", theme);
+        await p.evaluate(() => showPage("meetings"));
+        await sleep(1800);
+        await p.mouse.move(5, 5);
+        await p.screenshot({ path: path.join(OUT, `6-meetings-check-first-${suffix}.png`) });
         await p.close();
       }
       {
