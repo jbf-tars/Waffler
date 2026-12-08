@@ -329,7 +329,9 @@ def test_live_words_with_a_key_send_little_note_where_it_went_and_rest_when_told
     talk = np.concatenate([np.concatenate([speech(4.0), _silence(1.0)])] * 12)       # a minute of talking
     _play(live, clock, {"mic": talk})
     assert 0 < len(sent) <= lw.CLOUD_PER_MIN, len(sent)
-    assert noted == [("n1", route.HEARD, ("groq",))], "where it went: the provider heard some of it, said once"
+    # Where it went: the provider heard some of it, said once (its own step,
+    # so "Transcribe again" never forgets it: tests/test_integration_live_words_privacy.py).
+    assert noted == [("n1", route.LIVE, ("groq",))], "where it went: the provider heard some of it, said once"
 
     class TooMany(Exception):
         status_code = 429

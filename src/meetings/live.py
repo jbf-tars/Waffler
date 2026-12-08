@@ -982,7 +982,7 @@ class LiveWords:
             s.route_noted = True
             try:
                 from . import route
-                route.note(self.store, s.key[0], route.HEARD, provider)
+                route.note(self.store, s.key[0], route.LIVE, provider)    # kept through "Transcribe again"
             except Exception:  # noqa: BLE001
                 pass
         return list(raw or [])

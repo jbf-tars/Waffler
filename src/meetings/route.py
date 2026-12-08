@@ -34,6 +34,9 @@ TABLE = ("CREATE TABLE IF NOT EXISTS note_route ("
 
 # The steps, and the ways each can have.
 HEARD = "heard"            # who wrote the words down: one of HEARD_WAYS
+LIVE = "live"              # who wrote live words while it recorded (live.py): one of HEARD_WAYS.
+                           # Kept apart, so "Transcribe again" (which forgets HEARD) never
+                           # forgets audio that went somewhere while the meeting recorded.
 WRITTEN = "written"        # who wrote the notes now shown: one of WRITERS
 EDITED = "edited"          # the person changed the notes by hand ("you")
 HERE = "here"              # audio arrived on this computer (recorded or imported here)
@@ -186,7 +189,7 @@ def facts(store, note_id: str) -> dict:
     except Exception:  # noqa: BLE001
         return out
     for step, way in rows:
-        if step == HEARD and way in HEARD_WAYS and way not in out["heard"]:
+        if step in (HEARD, LIVE) and way in HEARD_WAYS and way not in out["heard"]:
             out["heard"].append(way)
         elif step == WRITTEN and way in WRITERS:
             out["written"] = way

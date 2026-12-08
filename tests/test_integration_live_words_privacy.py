@@ -61,6 +61,46 @@ def test_with_the_model_here_live_words_are_made_here_as_before(monkeypatch):
     assert lw.choose({"live_words": True, "live_words_cloud": True, "transcribe_provider": "local"}) == ("local", "")
 
 
+def test_where_it_went_still_names_the_live_words_provider_after_transcribe_again(monkeypatch, tmp_path):
+    """Live words with a key note that the provider heard some of the meeting
+    (where it went). "Transcribe again" forgot every "heard" fact before the
+    new lines said who heard them, so a meeting written down by Waffler Plus,
+    with live words sent to Groq while it recorded, then said only "Heard by
+    Waffler Plus". What went to Groq while it recorded still went."""
+    import numpy as np
+    from _meeting_fakes import FakeClock, speech
+    from meetings import route
+    from meetings.store import Store
+    from test_meetings_live_words import _play, _silence
+    sent = []
+
+    def provider(audio, key, base_url, model, language, prompt=""):
+        sent.append(len(audio))
+        return [{"start": 0.0, "end": len(audio) / 16000, "text": "Words from the provider.", "avg_logprob": -0.2,
+                 "no_speech_prob": 0.02}]
+    monkeypatch.setattr(mt, "_call_openai_compatible", provider)
+    store = Store(tmp_path / "m.db")
+    try:
+        store.set_settings({"live_words": True, "live_words_cloud": True, "transcribe_provider": "groq"})
+        nid = store.create_note(title="A meeting")["id"]
+        clock = FakeClock(1000.0)
+        live = lw.LiveWords(store, clock=clock, run=False)
+        live.begin(nid, 1, 0.0, ["mic"])
+        assert live.state()["engine"] == "cloud"
+        _play(live, clock, {"mic": np.concatenate([speech(4.0), _silence(1.0)] * 3)})
+        live.end()
+        assert sent and route.facts(store, nid)["heard"] == ["groq"]
+        store.chunks_written(nid, [])                          # the transcript, by Waffler Plus
+        route.heard_by("plus")
+        store.add_chunk_lines(nid, [{"source": "mic", "start_s": 0.0, "end_s": 3.0, "text": "Hello."}], ["c1"])
+        store.replace_transcript(nid, rewriting=True)          # Transcribe again, by Plus once more
+        route.heard_by("plus")
+        store.add_segments(nid, [{"source": "mic", "start_s": 0.0, "end_s": 3.0, "text": "Hello there."}])
+        assert set(route.facts(store, nid)["heard"]) == {"groq", "plus"}, route.facts(store, nid)
+    finally:
+        store.close()
+
+
 def test_settings_do_not_offer_the_key_when_meetings_stay_on_this_computer():
     info = meetings_bridge._live_info({"live_words": True, "transcribe_provider": "local"})
     assert info["provider"] == "" and info["cost"] == ""
