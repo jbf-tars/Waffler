@@ -122,6 +122,35 @@ def said_index(script: dict) -> dict:
     return {line["text"]: line for line in script["lines"]}
 
 
+def whole_lines(segments: list[dict], script: dict) -> list[str]:
+    """The transcript's lines in the order said, with a script line that a
+    chunk cut ran through (a sentence or more written down in each chunk)
+    joined back, so each line said can be found whole and counted once."""
+    lines = [line["text"] for line in script["lines"]]
+    out = []
+    for source in sorted({s["source"] for s in segments}):
+        buf = None
+        for seg in sorted((s for s in segments if s["source"] == source), key=lambda s: s["start_s"]):
+            text = seg["text"]
+            if buf is not None:
+                joined = buf[1] + " " + text
+                if any(t == joined or t.startswith(joined + " ") for t in lines):
+                    buf = (buf[0], joined)
+                    if joined in lines:
+                        out.append(buf)
+                        buf = None
+                    continue
+                out.append(buf)
+                buf = None
+            if text not in lines and any(t.startswith(text + " ") for t in lines):
+                buf = (seg["start_s"], text)
+            else:
+                out.append((seg["start_s"], text))
+        if buf is not None:
+            out.append(buf)
+    return [t for _, t in sorted(out)]
+
+
 def check_record_and_finish(c: Client, script: dict, speed: float) -> str:
     print("1  record, finish, notes", flush=True)
     nid = record(c, script["length_s"] + 1, speed)
@@ -131,7 +160,7 @@ def check_record_and_finish(c: Client, script: dict, speed: float) -> str:
     check("no warnings during a clean recording", not state["warnings"], str(state["warnings"]))
     c.data("POST", "/record/stop", {})
     note = c.wait_note(nid, lambda n: n["status"] != "processing", timeout=300)
-    texts = [s["text"] for s in note["segments"]]
+    texts = whole_lines(note["segments"], script)
     want = [line["text"] for line in script["lines"]]
     check("status is ready, no error", note["status"] == "ready" and not note["error"],
           f"{note['status']} {note['error']!r}")
@@ -266,8 +295,9 @@ def check_edit_delete(c: Client, nid: str, script: dict, run: Path) -> None:
     # Written down again from the audio: the deleted words must not come back.
     c.data("POST", f"/notes/{nid}/retranscribe", {})
     note = c.wait_note(nid, lambda n: n["status"] != "processing", timeout=300, every=0.5)
-    texts = [s["text"] for s in note["segments"]]
-    check("re-transcribe: deleted line stays gone", gone["text"] not in texts)
+    raw = [s["text"] for s in note["segments"]]
+    texts = whole_lines(note["segments"], script)
+    check("re-transcribe: deleted line stays gone", gone["text"] not in raw)
     check("re-transcribe: no line twice", len(texts) == len(set(texts)))
     check("re-transcribe: the rest is all there", len(texts) == len(script["lines"]) - 1,
           f"{len(texts)} of {len(script['lines']) - 1}")
@@ -289,7 +319,7 @@ def check_restart(server: Server, script: dict, speed: float, how: str) -> None:
           f"{len(on_disk)} files")
     server.start()
     note = c.wait_note(nid, lambda n: n["status"] == "ready", timeout=300)
-    texts = [s["text"] for s in note["segments"]]
+    texts = whole_lines(note["segments"], script)
     by = said_index(script)
     # What was heard in the last few seconds before a kill may be lost (the
     # tail is saved every 5 s of the clock, so more of the meeting at --speed).

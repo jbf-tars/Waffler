@@ -63,6 +63,9 @@ sys.path.insert(0, str(REPO))
 import numpy as np  # noqa: E402
 import soundfile as sf  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import standin  # noqa: E402
+
 T_IMPORT = time.time()
 from src import meetings_bridge, meetings_ctl  # noqa: E402
 from src.meetings import export_md  # noqa: E402
@@ -110,6 +113,7 @@ class FakeTranscriber:
         self.fail_next = 0
         self.fail_always = False
         self.calls = 0
+        self.spans = {}                       # each line's sentences, timed (standin.sentence_spans)
         self.lock = threading.Lock()
 
     def locate(self, audio: np.ndarray):
@@ -143,16 +147,23 @@ class FakeTranscriber:
         length = len(audio) / RATE
         out = []
         for line in SCRIPT["lines"]:
-            if line["track"] != track:
+            if line["track"] != track or line["end_s"] <= off or line["start_s"] >= off + length:
                 continue
-            mid = (line["start_s"] + line["end_s"]) / 2
-            if not (off <= mid < off + length):
+            # The sentences that begin in this piece (standin.py): a line a
+            # chunk cut runs through, at a pause inside it, is written down
+            # in both pieces, a part in each, as a model would.
+            key = (line["track"], line["start_s"])
+            if key not in self.spans:
+                self.spans[key] = standin.sentence_spans(line["text"], line["start_s"], line["end_s"],
+                                                         self.tracks[track], RATE)
+            got = standin.pick(self.spans[key], off, length)
+            if got is None:
                 continue
-            a, b = max(0.0, line["start_s"] - off), min(length, line["end_s"] - off)
-            under = audio[int(a * RATE):int(b * RATE)]
+            text, a, b = got
+            under = audio[int(max(0.0, a) * RATE):int(b * RATE)]
             if len(under) == 0 or np.mean(np.abs(under) > 0.01) < 0.15:
                 continue                       # silenced (a deleted line): nothing is heard there
-            out.append({"start": a, "end": b, "text": line["text"], "avg_logprob": -0.2,
+            out.append({"start": max(0.0, a), "end": b, "text": text, "avg_logprob": -0.2,
                         "no_speech_prob": 0.01})
         log(f"transcribe: {track} at {off:.1f}s for {length:.1f}s: {len(out)} lines (score {score:.2f})")
         return out
