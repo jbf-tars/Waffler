@@ -993,7 +993,7 @@ def loaded() -> bool:
         return False
 
 
-def transcribe_live(audio, language: Optional[str] = None) -> list:
+def transcribe_live(audio, language: Optional[str] = None, times: bool = False) -> list:
     """Live words (src/meetings/live.py): a few seconds of a meeting being
     recorded → Whisper segments, as transcribe_segments gives them, only when
     the model is already in memory, free this moment, and nobody (a
@@ -1001,7 +1001,8 @@ def transcribe_live(audio, language: Optional[str] = None) -> list:
     Otherwise LocalSTTError kind 'busy' (or 'cold': not loaded; loading is
     never done here, so a live window never holds the model up for seconds).
     The engine's quick way is used when it has one (`transcribe_quick`:
-    words only, the encoder fed just these seconds); else its usual one.
+    words only, the encoder fed just these seconds; `times` splits it into
+    its lines); else its usual one.
     Nothing it says is kept as "the last transcription" (model_status)."""
     global _last_used
     samples = _as_samples(audio)
@@ -1021,7 +1022,10 @@ def transcribe_live(audio, language: Optional[str] = None) -> list:
         quick = getattr(_engine, "transcribe_quick", None)
         try:
             if callable(quick):
-                return quick(samples, language)
+                try:
+                    return quick(samples, language, times=times)     # times: split into its lines
+                except TypeError:
+                    return quick(samples, language)
             return _engine.transcribe(samples, language, None)
         except LocalSTTError:
             raise

@@ -772,3 +772,34 @@ def test_a_new_turn_does_not_sit_out_the_rest_that_paces_the_other_sides_line():
             seen["mic"] = t
     _play(live, clock, {"mic": np.concatenate([_silence(5.0), speech(6.0)]), "system": speech(11.0)}, on_block=watch)
     assert seen["mic"] - 5.0 <= 1.3, seen                    # it waited out their rest: about 2 s
+
+
+def test_a_turn_of_me_that_also_holds_their_echo_shows_only_what_i_said():
+    them_words = "The train was cancelled at Crewe so I got home at half past eleven."
+
+    def decode(audio, language):
+        secs = len(audio) / R
+        if secs > 5.0 and decode.mic(audio):             # Me's window: my words, then their echo
+            return [{"start": 0.0, "end": 2.0, "text": "Morning, how was the trip?", "avg_logprob": -0.2,
+                     "no_speech_prob": 0.02},
+                    {"start": 2.4, "end": secs, "text": them_words, "avg_logprob": -0.4, "no_speech_prob": 0.05}]
+        return [{"start": 0.0, "end": secs, "text": them_words if not decode.mic(audio) else "Morning, how was the trip?",
+                 "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+    me_part = speech(2.0)
+    them = np.concatenate([_silence(2.4), speech(4.0), _silence(1.6)])
+    me = np.concatenate([me_part, _silence(0.4), 0.3 * speech(4.0), _silence(1.6)])  # their words through the speakers
+    decode.mic = lambda audio: float(np.abs(audio[:1000]).mean()) > 0.02    # starts with my voice (theirs with a pad of quiet)
+    live, clock = _live(backend=decode)
+    _play(live, clock, {"mic": me, "system": them})
+    mine = [ln["text"] for ln in _lines(live) if ln["source"] == "mic"]
+    assert mine and all("Crewe" not in t for t in mine), mine
+    assert any("Morning" in t for t in mine)
+
+
+def test_a_quick_window_with_times_splits_into_its_lines_as_faster_whisper_does():
+    from src import local_stt_ct2 as C
+    TS, EOT = 50364, 50257                                   # Whisper's first time token and end of text
+    seq = [TS + 0, 11, 12, TS + 120, TS + 120, 13, 14, TS + 250, EOT]
+    assert C._by_times(seq, TS, EOT, 6.0) == [(0.0, 2.4, [11, 12]), (2.4, 5.0, [13, 14])]
+    assert C._by_times([11, 12, EOT], TS, EOT, 3.0) == [(0.0, 3.0, [11, 12])], "no times: one line to the end"
+    assert C._by_times([TS + 0, 11, TS + 900], TS, EOT, 4.0) == [(0.0, 4.0, [11])], "never past the window"

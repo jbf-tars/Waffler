@@ -298,11 +298,14 @@ QUICK_PAD_S = 2.0
 QUICK_TOKENS_PER_S = 8.0
 
 
-def _quick(model, audio: np.ndarray, language) -> list[dict]:
+def _quick(model, audio: np.ndarray, language, times: bool = False) -> list[dict]:
     """One draft decode with the encoder fed only `audio`'s seconds
     (CTranslate2 takes a shorter input; Whisper's positions simply end
-    sooner, as whisper.cpp's audio_ctx does). Raises when the library or the
-    model cannot do it, for the caller's usual way."""
+    sooner, as whisper.cpp's audio_ctx does). `times`: with Whisper's time
+    tokens, split into its lines (about 40% slower; asked for when a
+    microphone window may hold the other side's echo, which is then taken out
+    line by line); without, one line. Raises when the library or the model
+    cannot do it, for the caller's usual way."""
     import ctranslate2
     from faster_whisper.tokenizer import Tokenizer
     rate = 16000
@@ -319,16 +322,47 @@ def _quick(model, audio: np.ndarray, language) -> list[dict]:
     feats = np.ascontiguousarray(feats[None, :, :frames], dtype=np.float32)
     encoded = model.model.encode(ctranslate2.StorageView.from_array(feats), to_cpu=False)
     tk = Tokenizer(model.hf_tokenizer, multilingual, task="transcribe", language=language if multilingual else None)
-    prompt = list(tk.sot_sequence) + [tk.no_timestamps]
-    budget = int(min(220.0, 16.0 + QUICK_TOKENS_PER_S * seconds))
+    prompt = list(tk.sot_sequence) + ([] if times else [tk.no_timestamps])
+    budget = int(min(240.0, 20.0 + QUICK_TOKENS_PER_S * seconds))
     res = model.model.generate(encoded, [prompt], beam_size=1, max_length=len(prompt) + budget,
                                return_scores=True, return_no_speech_prob=True, suppress_blank=True,
                                suppress_tokens=[-1])[0]
-    ids = [t for t in res.sequences_ids[0] if t < tk.eot]
-    n_tok = len(ids)
+    seq = res.sequences_ids[0]
+    words = [t for t in seq if t < tk.eot]
     score = float(res.scores[0]) if res.scores else 0.0
-    return [{"start": 0.0, "end": round(seconds, 3), "text": tk.decode(ids),
-             "avg_logprob": score * n_tok / (n_tok + 1), "no_speech_prob": float(res.no_speech_prob)}]
+    avg = score * len(seq) / (len(seq) + 1)
+    out = []
+    for start, end, ids in _by_times(seq, tk.timestamp_begin, tk.eot, seconds):
+        text = tk.decode(ids)
+        if text.strip():
+            out.append({"start": start, "end": end, "text": text, "avg_logprob": avg,
+                        "no_speech_prob": float(res.no_speech_prob)})
+    if not out and words:                       # no times came back: the window as one line
+        out = [{"start": 0.0, "end": round(seconds, 3), "text": tk.decode(words), "avg_logprob": avg,
+                "no_speech_prob": float(res.no_speech_prob)}]
+    return out
+
+
+def _by_times(seq, ts_begin: int, eot: int, seconds: float) -> list:
+    """Whisper's answer split at its time tokens, as faster-whisper splits it:
+    [(start s, end s, word tokens)]. Two time tokens together end one line
+    and start the next; a line left open at the end runs to the window's end."""
+    out, ids, start = [], [], None
+    for tok in seq:
+        if tok >= ts_begin:
+            t = min(seconds, (tok - ts_begin) * 0.02)
+            if start is not None and ids:
+                out.append((start, max(start, t), ids))
+                ids, start = [], None
+            else:
+                start = t
+        elif tok < eot:
+            if start is None:
+                start = out[-1][1] if out else 0.0
+            ids.append(tok)
+    if ids:
+        out.append((start or 0.0, round(seconds, 3), ids))
+    return out
 
 
 class Ct2Engine:
@@ -392,7 +426,7 @@ class Ct2Engine:
                 device, compute_type = _plan(self._name)    # now the CPU's choice
         return self._run(device, compute_type, audio, language, prompt)
 
-    def transcribe_quick(self, audio, language) -> list[dict]:
+    def transcribe_quick(self, audio, language, times: bool = False) -> list[dict]:
         """Live words (src/meetings/live.py, through local_stt.transcribe_live):
         a few seconds of a meeting, words only, as a draft shown until the
         meeting's own transcript replaces it. Greedy, no times, and the
@@ -408,7 +442,7 @@ class Ct2Engine:
         (device, _compute), model = next(iter(self._models.items()))
         audio = np.ascontiguousarray(audio, dtype=np.float32)
         try:
-            out = _quick(model, audio, language)
+            out = _quick(model, audio, language, times)
         except Exception:                   # noqa: BLE001 - the usual way, greedy
             segments, _info = model.transcribe(
                 audio, language=language or None, vad_filter=False, beam_size=1, temperature=0.0,
