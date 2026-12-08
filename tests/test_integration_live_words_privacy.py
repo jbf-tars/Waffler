@@ -42,6 +42,10 @@ def setup(monkeypatch):
         monkeypatch.setattr(t.keys, "get_key", lambda p: "made-up" if p == "groq" else "")
         monkeypatch.setattr(t, "_local_model_ready", lambda: False)
     monkeypatch.setattr(local_stt, "mode_is_local", lambda: False)
+    # This computer's own load and power never decide a test (live words rest
+    # under load and in Low Power Mode), as in tests/test_meetings_live_words.py.
+    monkeypatch.setattr(lw, "battery_saver", lambda: False)
+    monkeypatch.setattr(lw._Load, "read", lambda self: 0.1)
 
 
 def test_live_words_never_use_a_key_when_meetings_stay_on_this_computer():
