@@ -264,3 +264,37 @@ def test_a_long_run_on_line_of_openers_is_read_quickly():
     started = time.monotonic()
     LE.find("let me " * 9000, datetime(2026, 12, 7, 10), "en", "meeting")
     assert time.monotonic() - started < 2.0                      # was about 40 s
+
+
+# ── "Delete all my data" ─────────────────────────────────────────────────────
+
+def test_delete_all_my_data_leaves_nothing_of_a_meeting_in_the_database(_isolated_data_dir):
+    import privacy_data
+    from meetings import links, people, people_memory, route, speakers
+    from meetings.store import Store
+    store = Store(Path(_isolated_data_dir) / "meetings" / "meetings.db")
+    nid = store.create_note(title="Board")["id"]
+    store.add_segments(nid, [{"id": "a1", "session_n": 1, "source": "mic", "start_s": 0, "end_s": 3,
+                              "text": "I will send the plan to Sam"}])
+    links.save(store, nid, {"iwillsendtheplantosam": ["a1"]})
+    people.add_person(store, nid, "Sam Hill", "sam@example.com")
+    route.note(store, nid, route.HEARD, "groq")
+    speakers.ensure(store)
+    speakers._hint(store, nid, "s1", "Sam", "said", "Thanks Sam", "a1")
+    people_memory.ensure(store)
+    store.db.execute("INSERT INTO people_known(id, name, emails, me, created_at, updated_at) "
+                     "VALUES('p1', 'Sam', '[]', 0, 'x', 'x')")
+    store.close()
+    assert privacy_data._delete_meetings(Path(_isolated_data_dir))
+    store = Store(Path(_isolated_data_dir) / "meetings" / "meetings.db")
+    full = {}
+    for (table,) in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        n = store.db.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+        if n:
+            full[table] = n
+    store.close()
+    # Kept by design (settings and templates stay, as Waffler's own do), and
+    # the search index's own bookkeeping rows.
+    allowed = {"settings", "folders", "templates", "people_meta", "notes_fts_data", "notes_fts_config",
+               "segments_fts_data", "segments_fts_config", "sqlite_sequence"}
+    assert set(full) <= allowed, full

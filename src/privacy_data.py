@@ -235,6 +235,19 @@ def _meetings_store(path: Path):
     return Store(path)
 
 
+def _forget_note_links(store) -> None:
+    """Store.wipe empties every table that holds a meeting but one: where each
+    line of a meeting's notes came from (src/meetings/links.py, note_links),
+    kept under the line's own words. It goes too (the store's secure_delete
+    overwrites the rows), not only when one meeting is next deleted by hand."""
+    try:
+        from src.meetings import links
+    except ImportError:
+        from meetings import links
+    if links.forget_orphans(store):
+        store._settle()                    # through to the file now, as Store.wipe's own deletes are
+
+
 def _delete_meetings(d: Path) -> bool:
     """Delete every meeting kept in the data folder ``d``: notes, transcripts
     and audio. The database is emptied and packed in place (Store.wipe), so a
@@ -250,8 +263,10 @@ def _delete_meetings(d: Path) -> bool:
             store = _meetings_store(folder / MEETINGS_DB)
             try:
                 store.wipe()
+                _forget_note_links(store)
                 emptied = not store.db.execute(
-                    "SELECT (SELECT count(*) FROM notes) + (SELECT count(*) FROM segments)").fetchone()[0]
+                    "SELECT (SELECT count(*) FROM notes) + (SELECT count(*) FROM segments)"
+                    " + (SELECT count(*) FROM note_links)").fetchone()[0]
             finally:
                 store.close()
         except Exception:  # noqa: BLE001 - not a database any more, or not one this version reads
