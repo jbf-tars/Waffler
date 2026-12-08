@@ -803,3 +803,49 @@ def test_a_quick_window_with_times_splits_into_its_lines_as_faster_whisper_does(
     assert C._by_times(seq, TS, EOT, 6.0) == [(0.0, 2.4, [11, 12]), (2.4, 5.0, [13, 14])]
     assert C._by_times([11, 12, EOT], TS, EOT, 3.0) == [(0.0, 3.0, [11, 12])], "no times: one line to the end"
     assert C._by_times([TS + 0, 11, TS + 900], TS, EOT, 4.0) == [(0.0, 4.0, [11])], "never past the window"
+
+
+def test_an_echo_line_written_before_their_draft_had_those_words_goes_once_it_does():
+    words = "We move the launch to the twenty eighth of March."
+    calls = {"system": 0}
+
+    def decode(audio, language):
+        mine = float(np.abs(audio[:1000]).mean()) < 0.05      # the echo is quieter than their own side
+        if not mine:
+            calls["system"] += 1
+            if calls["system"] <= 2:                         # their first decodes come back with nothing
+                return []
+        return [{"start": 0.0, "end": len(audio) / R, "text": words, "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+    live, clock = _live(backend=decode)
+    them = np.concatenate([speech(4.0), _silence(2.0)])
+    shown_as_me = {"n": 0}
+
+    def watch(t, st):
+        shown_as_me["n"] += sum(1 for ln in st["lines"] if ln["source"] == "mic")
+    _play(live, clock, {"mic": 0.2 * them, "system": them}, on_block=watch)
+    assert [ln["source"] for ln in _lines(live)] == ["system"], _lines(live)
+
+
+def test_my_line_loses_its_echo_half_once_their_draft_has_those_words():
+    them_words = "The train was cancelled at Crewe so I got home at half past eleven."
+    calls = {"system": 0}
+
+    def decode(audio, language):
+        secs = len(audio) / R
+        if float(np.abs(audio[:1000]).mean()) <= 0.02:      # theirs (it begins with a pad of quiet)
+            calls["system"] += 1
+            if calls["system"] <= 3:                         # their first decodes come back with nothing
+                return []
+            return [{"start": 0.0, "end": secs, "text": them_words, "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+        if secs > 5.0:                                       # mine: my words, then their echo
+            return [{"start": 0.0, "end": 2.0, "text": "Morning, how was the trip?", "avg_logprob": -0.2,
+                     "no_speech_prob": 0.02},
+                    {"start": 2.4, "end": secs, "text": them_words, "avg_logprob": -0.4, "no_speech_prob": 0.05}]
+        return [{"start": 0.0, "end": secs, "text": "Morning, how was the trip?", "avg_logprob": -0.2,
+                 "no_speech_prob": 0.02}]
+    them = np.concatenate([_silence(2.4), speech(4.0), _silence(2.6)])
+    me = np.concatenate([speech(2.0), _silence(0.4), 0.3 * speech(4.0), _silence(2.6)])
+    live, clock = _live(backend=decode)
+    _play(live, clock, {"mic": me, "system": them})
+    mine = [ln["text"] for ln in _lines(live) if ln["source"] == "mic"]
+    assert mine and all("Crewe" not in t for t in mine) and any("Morning" in t for t in mine), mine

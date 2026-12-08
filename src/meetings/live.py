@@ -103,6 +103,7 @@ class _Line:
     open: bool = True
     covered_at: float | None = None      # when the transcript's lines took its stretch
     echo: bool = False                   # the other side's words, heard by the microphone
+    segs: list = field(default_factory=list)   # its lines, on the meeting's clock (the echo filter's input)
 
     def page(self) -> dict:
         return {"id": self.id, "source": self.source, "start_s": round(float(self.start_s), 2),
@@ -342,6 +343,25 @@ def _once(text: str) -> str:
         if n - r >= p:
             cut = min(cut, r)
     return text if cut >= n else " ".join(toks[:cut])
+
+
+def _joined(segs: list) -> str:
+    """A line's words, each sentence once (_once)."""
+    return _once(" ".join(" ".join(str(x.get("text") or "").split()) for x in segs).strip())
+
+
+def _mine(segs: list, them: list, start: float, audio: np.ndarray) -> str:
+    """The words of a line of Me (its timed lines `segs`) that are not the
+    other side's echo: the transcript's echo filter against their drafts
+    near it (`them`) and their audio from `start`. Never raises."""
+    try:
+        from .recorder import drop_echo
+        a, b = segs[0]["start_s"], segs[-1]["end_s"]
+        near = [t for t in them if t["start_s"] <= b + 3 and t["end_s"] >= a - 3]
+        kept = drop_echo(segs, near, audio if len(audio) >= RATE else None, start) if near else segs
+        return _joined(kept)
+    except Exception:  # noqa: BLE001
+        return _joined(segs)
 
 
 def _pitched(audio: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -868,19 +888,21 @@ class LiveWords:
         self._typical = 0.7 * self._typical + 0.3 * took
         self.stats["decodes"] += 1
         self.stats["decode_s"] += took
-        text = self._words(s, raw, audio, job.side, a)
+        segs = self._words(s, raw, audio, a)
         with self._lock:
             if self._session is not s:
                 return                                    # stopped meanwhile: nothing of it is kept
             side.decoded_to = max(side.decoded_to, job.end_s)
             if side.u_start is None or abs(side.u_start - job.start_s) > 1e-6:
                 return                                    # that utterance was left meanwhile
-            if text:
+            if segs:
                 if side.line is None:
                     s.count += 1
                     side.line = _Line(f"{s.key[1]}-{job.side[:1]}{s.count}", job.side, job.start_s, job.end_s)
                     s.lines.append(side.line)
-                side.line.text = text
+                side.line.segs = segs
+                if job.side != "mic":                     # Me's words are shown once the echo is taken out (_echo)
+                    side.line.text = _joined(segs)
                 side.line.end_s = job.end_s if job.closing else max(side.line.end_s, job.end_s)
                 if side.written > side.line.start_s + 0.1 and side.line.covered_at is None:
                     side.line.covered_at = self._clock()
@@ -889,7 +911,7 @@ class LiveWords:
                 self.stats["dropped"] += 1                # nothing real in it: what was shown stays
             if job.closing:
                 self._finish(side, getattr(job, "next_from", job.end_s))
-            self._echo(s)
+        self._echo(s)
 
     def _them_voiced(self, s: _Session, a: float, b: float) -> float:
         """Seconds of the other side's voice in [a, b): what makes a window
@@ -954,78 +976,55 @@ class LiveWords:
                 pass
         return list(raw or [])
 
-    def _words(self, s: _Session, raw: list, audio: np.ndarray, source: str = "", at: float = 0.0) -> str:
-        """The window's words through the transcript's guard and the
-        Vocabulary's corrections; "" when nothing real was said. A window of
-        the microphone (`at`: where it begins on the meeting's clock) loses
-        the segments that are the other side's words heard through the
-        speakers, by the transcript's echo filter segment by segment as the
-        transcript applies it: without headphones a turn of Me also holds the
-        echo around it."""
+    def _words(self, s: _Session, raw: list, audio: np.ndarray, at: float = 0.0) -> list:
+        """The window's lines through the transcript's guard and the
+        Vocabulary's corrections, on the meeting's clock (`at`: where the
+        window begins); [] when nothing real was said."""
         T = _transcribe()
         try:
             segs = T.clean_segments(raw, audio)
         except Exception:  # noqa: BLE001
-            return ""
-        if segs and source == "mic":
-            segs = self._without_echo(s, segs, at)
+            return []
         if not segs:
-            return ""
+            return []
         try:
             from . import vocab as _vocab
             segs = _vocab.correct(segs, s.vocab) if s.vocab else segs
         except Exception:  # noqa: BLE001
             pass
-        text = _once(" ".join(" ".join(str(x.get("text") or "").split()) for x in segs).strip())
-        if T.invented(text, max(0.15, audioproc.voiced_seconds(audio))):
-            return ""                                     # the window as a whole: a loop across segments
-        return text
-
-    def _without_echo(self, s: _Session, segs: list, at: float) -> list:
-        """A microphone window's segments less those the echo filter takes
-        for the other side's words (recorder.drop_echo, against their live
-        lines near it and their audio). Never raises."""
-        try:
-            from .recorder import drop_echo
-            mine = [{"start_s": at + x["start_s"], "end_s": at + x["end_s"], "text": x["text"],
-                     "logprob": x.get("logprob", 0.0)} for x in segs]
-            a, b = mine[0]["start_s"], mine[-1]["end_s"]
-            with self._lock:
-                them = [{"start_s": ln.start_s, "end_s": ln.end_s, "text": ln.text} for ln in s.lines
-                        if ln.source == "system" and ln.text and ln.start_s <= b + 3 and ln.end_s >= a - 3]
-                side = s.sides.get("system")
-                start, audio = side.audio(a - 3.0, b + 1.0) if side is not None else (a, np.zeros(0, np.float32))
-            if not them:
-                return segs
-            kept = drop_echo(mine, them, audio if len(audio) >= RATE else None, start)
-            keep = {(round(k["start_s"], 3), k["text"]) for k in kept}
-            return [x for x, m in zip(segs, mine) if (round(m["start_s"], 3), m["text"]) in keep]
-        except Exception:  # noqa: BLE001
-            return segs
+        if T.invented(_joined(segs), max(0.15, audioproc.voiced_seconds(audio))):
+            return []                                     # the window as a whole: a loop across its lines
+        return [{"start_s": at + float(x["start_s"]), "end_s": at + float(x["end_s"]),
+                 "text": " ".join(str(x.get("text") or "").split()), "logprob": float(x.get("logprob", 0.0) or 0.0)}
+                for x in segs]
 
     def _echo(self, s: _Session) -> None:
-        """Holds the lock. Without headphones the microphone hears the other
-        side: a line of Me that is their words, said while they were heard,
-        is not shown (recorder.drop_echo, the transcript's own rule)."""
+        """Without headphones the microphone hears the other side, and a turn
+        of Me can hold their echo around my words. Each line of Me is shown
+        without its own lines that are their words said while they were heard
+        (recorder.drop_echo, as the transcript applies it, line by line),
+        worked out again whenever their drafts change; a line of Me with
+        nothing left is not shown. What it needs is copied under the lock and
+        worked out outside it, so the recorder never waits on it."""
         try:
-            from .recorder import drop_echo
-            them = [{"start_s": ln.start_s, "end_s": ln.end_s, "text": ln.text}
-                    for ln in s.lines if ln.source == "system" and ln.text]
-            sys_side = s.sides.get("system")
-            for ln in s.lines:
-                if ln.source != "mic" or not ln.text or ln.covered_at is not None:
-                    continue
-                near = [t for t in them if t["start_s"] <= ln.end_s + 3 and t["end_s"] >= ln.start_s - 3]
-                if not near:
-                    ln.echo = False
-                    continue
-                audio, at = None, 0.0
-                if sys_side is not None:
-                    at, audio = sys_side.audio(ln.start_s - 3.0, ln.end_s + 1.0)
-                    if len(audio) < RATE:
-                        audio = None
-                me = {"start_s": ln.start_s, "end_s": ln.end_s, "text": ln.text, "logprob": 0.0}
-                ln.echo = not drop_echo([me], near, audio, at)
+            with self._lock:
+                if self._session is not s:
+                    return
+                them = [{"start_s": ln.start_s, "end_s": ln.end_s, "text": ln.text}
+                        for ln in s.lines if ln.source == "system" and ln.text]
+                todo = [(ln, list(ln.segs)) for ln in s.lines
+                        if ln.source == "mic" and ln.segs and ln.covered_at is None]
+                side = s.sides.get("system")
+                clips = {}
+                for ln, segs in todo:
+                    a, b = segs[0]["start_s"], segs[-1]["end_s"]
+                    clips[ln.id] = side.audio(a - 3.0, b + 1.0) if side is not None else (a, np.zeros(0, np.float32))
+            shown = {ln.id: _mine(segs, them, *clips[ln.id]) for ln, segs in todo}
+            with self._lock:
+                for ln, segs in todo:
+                    if ln.segs == segs:                   # not written down again meanwhile
+                        ln.text = shown[ln.id]
+                        ln.echo = not ln.text
         except Exception:  # noqa: BLE001
             pass
 
