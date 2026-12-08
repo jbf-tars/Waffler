@@ -298,3 +298,20 @@ def test_delete_all_my_data_leaves_nothing_of_a_meeting_in_the_database(_isolate
     allowed = {"settings", "folders", "templates", "people_meta", "notes_fts_data", "notes_fts_config",
                "segments_fts_data", "segments_fts_config", "sqlite_sequence"}
     assert set(full) <= allowed, full
+
+
+# ── Let them know: the note pasted into another app ─────────────────────────
+
+def test_the_note_keeps_no_control_or_direction_characters(machine, ctl):
+    raw = "I'm recording\x1b[201~\x0f\x03\x7f‮ enil⁦ ok fine\r\nthanks\x00"
+    kept = MN.clean(raw)
+    assert all(unicodedata.category(c) != "Cc" for c in kept)
+    assert not set(kept) & set("‪‫‬‭‮⁦⁧⁨⁩‎‏")
+    assert kept.startswith("I'm recording[201~") and "\n" not in kept
+    r = call(ctl, "PUT", "/settings", {"recording_notice": raw})
+    assert r["status"] == 200
+    assert call(ctl, "GET", "/app")["body"]["notice"]["text"] == kept
+    pasted = []
+    MN.let_them_know(raw, platform="darwin", front_pid=lambda: 42, own_pid=1, focus_kind=lambda: "text",
+                     paste=lambda w: pasted.append(w) or True, copy=lambda w: True)
+    assert pasted == [kept]

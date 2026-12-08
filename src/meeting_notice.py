@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import sys
+import unicodedata
 
 DEFAULT_NOTICE = ("I'm taking notes with Waffler, which records this call so I don't miss anything. "
                   "Let me know if you'd rather I didn't.")
@@ -33,14 +34,22 @@ MAX_CHARS = 400
 
 PASTED, COPIED, FAILED = "pasted", "copied", "failed"
 
+# Characters that are not words to a reader and may be keys to the app they
+# land in: control characters (a terminal takes Escape or Ctrl-O pasted in as
+# keys; Escape-[201~ ends a shell's safe paste early) and the marks that turn
+# text round so others read it in another order than it was written.
+_BIDI_CONTROLS = set("‪‫‬‭‮⁦⁧⁨⁩‎‏؜")
+
 
 def clean(text) -> str:
-    """The person's words as they are kept: one paragraph, spaces tidied, at
-    most MAX_CHARS characters. "" for anything that is not text."""
+    """The person's words as they are kept: one paragraph, spaces tidied, no
+    control or text-direction characters (above), at most MAX_CHARS
+    characters. "" for anything that is not text."""
     if not isinstance(text, str):
         return ""
-    words = " ".join(text.replace("\u0000", " ").split())
-    return words[:MAX_CHARS].strip()
+    words = " ".join(text.split())                   # line breaks, tabs and the like: one space
+    words = "".join(c for c in words if c not in _BIDI_CONTROLS and unicodedata.category(c) != "Cc")
+    return " ".join(words.split())[:MAX_CHARS].strip()
 
 
 def text(settings) -> str:
