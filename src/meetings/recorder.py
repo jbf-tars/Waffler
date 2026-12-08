@@ -97,10 +97,13 @@ def _fill_gap(src, data: np.ndarray) -> np.ndarray:
     """Computer sound (SystemSource, MacSystemSource): silence where nothing
     played, so this source stays in step with the microphone. A gap longer
     than MAX_FILL_S (Waffler could not run: the computer slept) is filled
-    only that far and the rest is let go, never allocated."""
+    only that far and the rest is let go, never allocated. Samples the
+    recorder doubled (+) or dropped (-) to keep a device's clock in step
+    (`clock_fix`, 16 kHz samples: _Drift) count as heard, so a slow device
+    is never filled twice."""
     src._received += len(data)
     expected = int((time.monotonic() - src._t0) * src._rate)
-    missing = expected - src._received
+    missing = expected - src._received - int(round(getattr(src, "clock_fix", 0) * src._rate / RATE))
     if missing > src._rate * MAX_FILL_S:
         skipped = missing - int(src._rate * MAX_FILL_S)
         src._received += skipped                 # not heard and not filled: the computer was away
@@ -145,6 +148,90 @@ def _own_pause(audio: np.ndarray, at: int, lo: int, hi: int) -> int:
         return min(hi, max(lo, c * w + w // 2))
     except Exception:  # noqa: BLE001
         return at
+
+
+# ── keeping each source on the computer's clock ─────────────────────────────
+# Every device keeps time with a crystal of its own, a little fast or slow
+# (100 parts in a million is common: a second in three hours). Counting its
+# samples as the meeting's clock put the two sides' lines a second apart at
+# the end of a long meeting, a quick answer before its question. So each
+# source is kept on the computer's own clock, which every source shares
+# (time.monotonic): its lead on that clock (where its audio ends, against
+# where the clock says the meeting is) is taken every DRIFT_WINDOW_S, at its
+# highest in the window, which jitter in delivery cannot raise; once it has
+# moved DRIFT_DEADBAND_S from where it settled (DRIFT_SETTLE_S after it
+# opened), a sample in every few hundred is dropped or doubled (DRIFT_FIX at
+# most: no one hears it and no word changes) until it is back. A lead that
+# moves faster than any device clock runs off (DRIFT_MAX_PPM, with
+# DRIFT_SLACK_S for jitter) is a jump, not a clock: a gap filled with
+# silence, a stall, a moment of audio lost, a test's own fast source. It is
+# taken as the new normal and nothing is fixed.
+DRIFT_SETTLE_S = 10.0
+DRIFT_WINDOW_S = 5.0
+DRIFT_DEADBAND_S = 0.02
+DRIFT_DONE_S = 0.002
+DRIFT_MAX_PPM = 1000.0
+DRIFT_SLACK_S = 0.05
+DRIFT_FIX = 0.002
+
+
+class _Drift:
+    """One source's lead on the computer's clock, and what is owed to keep
+    it where it settled."""
+
+    def __init__(self, now: float):
+        self.since = now                  # when it opened (or opened again)
+        self.base: float | None = None    # the lead it settled at, seconds
+        self.top: float | None = None     # this window's highest lead
+        self.window_end = now + DRIFT_WINDOW_S
+        self.last = 0.0                   # its clock's drift at the last window, seconds
+        self.last_at = now
+        self.owed = 0.0                   # samples still to drop (+) or double (-)
+        self.carry = 0.0
+        self.fixed = 0                    # samples doubled (+) or dropped (-) since `base`
+        self.fixing = False
+
+    def note(self, lead_s: float, now: float) -> None:
+        """Where the source's audio ends against the clock, now (seconds)."""
+        self.top = lead_s if self.top is None else max(self.top, lead_s)
+        if now < self.window_end:
+            return
+        top, self.top = self.top, None
+        self.window_end = now + DRIFT_WINDOW_S
+        if self.base is None:
+            if now - self.since >= DRIFT_SETTLE_S:
+                self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+            return
+        drift = top - self.base - self.fixed / RATE        # the device's clock against the computer's
+        if abs(drift - self.last) > DRIFT_MAX_PPM * 1e-6 * (now - self.last_at) + DRIFT_SLACK_S:
+            self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+            self.owed, self.fixing, self.carry = 0.0, False, 0.0
+            return
+        self.last, self.last_at = drift, now
+        off = top - self.base                              # where it is now, what was fixed included
+        if abs(off) >= DRIFT_DEADBAND_S or (self.fixing and abs(off) > DRIFT_DONE_S):
+            self.owed, self.fixing = off * RATE, True
+        else:
+            self.owed, self.fixing, self.carry = 0.0, False, 0.0
+
+    def fix(self, block: np.ndarray) -> tuple[np.ndarray, int]:
+        """`block` with what is owed taken from it: a sample dropped (ahead)
+        or doubled (behind) here and there, never more than DRIFT_FIX of it.
+        Returns (the block, samples doubled (+) or dropped (-))."""
+        if not self.owed or len(block) < 2:
+            return block, 0
+        cap = DRIFT_FIX * len(block)
+        want = self.carry + max(-cap, min(cap, self.owed))
+        k = int(want)                                      # whole samples; the rest carried on
+        self.carry = want - k
+        if not k:
+            return block, 0
+        self.owed -= k
+        self.fixed -= k
+        at = ((np.arange(abs(k)) + 0.5) * len(block) / abs(k)).astype(np.int64).clip(0, len(block) - 1)
+        if k > 0:
+            return np.delete(block, at), -k
+        return np.insert(block, at, block[at]), -k
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -383,6 +470,7 @@ class SystemSource(Source):
                                      stream_callback=self._callback)
         self._t0 = time.monotonic()
         self._received = 0
+        self.clock_fix = 0                                # the recorder's clock keeping (_Drift), from now
         self._output = str(dev.get("name") or "")         # "Speakers (...) [Loopback]"
         self._checked_at = time.monotonic()
 
@@ -538,6 +626,7 @@ class MacSystemSource(Source):
         self._resampler = _Resampler(rate)
         self._t0 = time.monotonic()
         self._received = 0
+        self.clock_fix = 0                       # the recorder's clock keeping (_Drift), from now
         self._reader = threading.Thread(target=self._read, daemon=True, name="natter-sysaudio")
         self._reader.start()
 
@@ -796,6 +885,7 @@ class Recorder:
         # shared cut. Its audio ends at _end(name) on the same count.
         self._lead: dict[str, int] = {}
         self._origin = 0.0                # monotonic time of the session's first sample
+        self._drift: dict[str, _Drift] = {}    # each source kept on the computer's clock
         self._session_id = ""
         self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
         self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
@@ -984,6 +1074,7 @@ class Recorder:
                          for i, s in enumerate(sources) if i in opened}
         self._lead = {name: 0 for name in self._buffers}
         self._origin = first
+        self._drift = {s.name: _Drift(opened[i]) for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
         now = time.monotonic()
         self._last_heard = {s.name: now for s in self._sources}
@@ -1204,14 +1295,36 @@ class Recorder:
                 new = src.pull()
             except Exception:
                 new = np.zeros(0, dtype=np.float32)
+            drift = self._drift.get(src.name)
             if len(new):
                 self._last_heard[src.name] = time.monotonic()
+                if drift is not None:
+                    new = self._keep_on_clock(src, drift, new)
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
                 if src.name == "mic":
                     self._watch_for_zeros(new)
             else:
                 self._state.levels[src.name] = self._state.levels.get(src.name, 0.0) * 0.6
+            if drift is not None and self._origin:
+                now = time.monotonic()
+                drift.note((self._consumed + self._end(src.name)) / RATE - (now - self._origin), now)
+
+    @staticmethod
+    def _keep_on_clock(src: Source, drift: "_Drift", new: np.ndarray) -> np.ndarray:
+        """`new` with a sample dropped or doubled here and there when this
+        source's clock has run off the computer's (_Drift). Never raises:
+        the audio as it came, when anything goes wrong."""
+        try:
+            fixed, k = drift.fix(new)
+            if k:
+                try:
+                    src.clock_fix = getattr(src, "clock_fix", 0) + k     # computer sound: counted as heard
+                except Exception:  # noqa: BLE001
+                    pass
+            return fixed
+        except Exception:  # noqa: BLE001
+            return new
 
     def _watch_for_zeros(self, new: np.ndarray) -> None:
         """A microphone sending exact zeros for SILENT_MIC_S (muted, or its
@@ -1329,6 +1442,11 @@ class Recorder:
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
+                self._drift[name] = _Drift(now)          # its clock afresh: it may be another device now
+                try:
+                    src.clock_fix = 0
+                except Exception:  # noqa: BLE001
+                    pass
                 if down.get("warning") in self.warnings:   # it failed to open at the start
                     self.warnings.remove(down["warning"])
                 if down["told"] or note:                     # a quick silent reconnect says nothing
