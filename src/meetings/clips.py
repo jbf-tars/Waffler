@@ -39,9 +39,17 @@ def _folder(note_id: str) -> Path:
     return data_dir() / "audio" / safe_note_id(note_id)
 
 
-def chunks(note_id: str) -> list[tuple[str, float, float, Path]]:
+# A chunk is never longer than this (recorder.CHUNK_MAX_S is 28 s): a file
+# that starts earlier than this before a stretch cannot reach into it, so a
+# long meeting's hundreds of files are not all opened for one moment.
+_REACH_S = 120.0
+
+
+def chunks(note_id: str, start_s: float | None = None,
+           end_s: float | None = None) -> list[tuple[str, float, float, Path]]:
     """[(source, start_s, end_s, file)] for the meeting's kept audio, in
-    order. A file that cannot be read is left out."""
+    order; with a stretch given, only the files that may reach into it. A
+    file that cannot be read is left out."""
     try:
         folder = _folder(note_id)
     except ValueError:
@@ -54,20 +62,31 @@ def chunks(note_id: str) -> list[tuple[str, float, float, Path]]:
         m = _CHUNK.match(f.name)
         if not m:
             continue
+        start = int(m.group(2)) / 1000.0
+        if (end_s is not None and start >= end_s) or (start_s is not None and start < start_s - _REACH_S):
+            continue
         try:
             info = sf.info(str(f))
             length = info.frames / float(info.samplerate or RATE)
         except Exception:  # noqa: BLE001
             continue
-        start = int(m.group(2)) / 1000.0
         out.append((m.group(3), start, start + length, f))
     return sorted(out, key=lambda c: (c[1], c[0]))
+
+
+def any_kept(note_id: str) -> bool:
+    """Is any of the meeting's audio kept here? Opens no file."""
+    try:
+        folder = _folder(note_id)
+    except ValueError:
+        return False
+    return folder.is_dir() and any(_CHUNK.match(f.name) for f in folder.glob("s*_*.flac"))
 
 
 def heard(note_id: str, start_s: float, end_s: float, found: list | None = None) -> dict:
     """{"mic": bool, "system": bool}: does each side have kept audio in this
     stretch? (A side with none was silent there, or was not recorded.)"""
-    found = chunks(note_id) if found is None else found
+    found = chunks(note_id, start_s, end_s) if found is None else found
     return {s: any(src == s and b > start_s and a < end_s for src, a, b, _ in found) for s in SOURCES}
 
 
@@ -90,7 +109,7 @@ def clip(note_id: str, source: str, start_s: float, end_s: float,
     n = int(round((end_s - start_s) * RATE))
     out = np.zeros(n, dtype=np.float32)
     took = False
-    for src, a, b, path in (chunks(note_id) if found is None else found):
+    for src, a, b, path in (chunks(note_id, start_s, end_s) if found is None else found):
         if src != source or b <= start_s or a >= end_s:
             continue
         try:

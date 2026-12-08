@@ -548,3 +548,23 @@ def test_the_settings_keep_the_note_tidy_and_the_switches_true_or_false(machine,
     assert call(ctl, "GET", "/app")["body"]["notice"]["text"] == "Recording this call."
     assert call(ctl, "PUT", "/settings", {"notice_reminder": "yes"})["status"] == 400
     assert call(ctl, "PUT", "/settings", {"notice_explained": True})["body"]["notice_explained"] is True
+
+
+def test_only_the_files_near_the_moment_are_opened(machine, ctl, monkeypatch):
+    nid = ctl._svc().store.create_note()["id"]
+    for k in range(30):                                      # ten minutes of chunks
+        _chunk(nid, k * 20.0, "mic", np.full(RATE * 20, 0.2, dtype=np.float32))
+    opened = []
+    real = sf.info
+    monkeypatch.setattr(sf, "info", lambda path, *a, **k: opened.append(path) or real(path, *a, **k))
+    assert clips.any_kept(nid) and not opened
+    near = clips.chunks(nid, 300.0, 310.0)
+    assert {round(c[1]) for c in near} >= {300} and len(opened) <= 8
+    assert clips.clip(nid, "mic", 300.0, 310.0) is not None
+
+
+def test_a_thread_that_only_answers_questions_holds_a_few_marks():
+    for _ in range(500):
+        route.written_by("groq")
+        route.heard_by("local")
+    assert len(route._local.marks["written"]) <= 8 and len(route._local.marks["heard"]) <= 8

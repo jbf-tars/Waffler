@@ -553,9 +553,9 @@ def _clip(svc, note_or_404, note_id: str, query: dict) -> dict:
         raise _Reply(400, "Choose a moment to play.")
     clips = _engine("clips")
     end = min(end, start + clips.MAX_CLIP_S)
-    found = clips.chunks(note_id)
-    if not found:
+    if not clips.any_kept(note_id):
         raise _Reply(404, CLIP_GONE)
+    found = clips.chunks(note_id, start, end)
     audio = clips.clip(note_id, source, start, end, found=found)
     return {"audio": base64.b64encode(clips.wav(audio)).decode("ascii") if audio is not None else "",
             "mime": "audio/wav", "start_s": round(start, 3), "end_s": round(end, 3), "source": source,

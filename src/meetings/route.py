@@ -63,11 +63,17 @@ def _marks() -> dict:
 
 # ── marks, on the thread doing the work ─────────────────────────────────────
 
+# A thread that answers questions for months (Ask) marks every answer and
+# never keeps them: only the last few marks are held.
+_KEEP_MARKS = 8
+
+
 def heard_by(way: str) -> None:
     """transcribe.py: this thread's last chunk was written down by `way`."""
     try:
         if way in HEARD_WAYS:
-            _marks()["heard"].append(way)
+            m = _marks()
+            m["heard"] = (m["heard"] + [way])[-_KEEP_MARKS:]
     except Exception:  # noqa: BLE001
         pass
 
@@ -76,7 +82,8 @@ def written_by(way: str) -> None:
     """llm.complete: this thread's last request was answered by `way`."""
     try:
         if way in WRITERS:
-            _marks()["written"].append(way)
+            m = _marks()
+            m["written"] = (m["written"] + [way])[-_KEEP_MARKS:]
     except Exception:  # noqa: BLE001
         pass
 

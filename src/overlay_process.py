@@ -2458,8 +2458,12 @@ def _meet_tell_x():
 
 
 def _draw_meters(x, mid):
-    """The two meters, their tops at mid - (MEET_METER_H + gap/2)."""
-    h, g, w = MEET_METER_H, MEET_METER_GAP, MEET_METER_W
+    """The two meters, their tops at mid - (MEET_METER_H + gap/2). After an
+    hour the time is longer: they get shorter, never under Tell them."""
+    h, g = MEET_METER_H, MEET_METER_GAP
+    w = min(MEET_METER_W, _meet_tell_x() - 10 - x)
+    if w < 14:
+        return
     for i, (side, ink) in enumerate((("mic", "#F4F0EA"), ("system", "#E8C267"))):
         y = mid - h - g / 2.0 if i == 0 else mid + g / 2.0
         state = _meet_hear["states"].get(side, "ok")
