@@ -24,6 +24,7 @@ import re
 import time
 
 from . import keys
+from . import route as _route
 from . import vocab as _vocab
 from .transcribe import GROQ_BASE_URL, SERVICE_FAULTS, _account, _log, plus_resting, rest_plus, uses_plus
 
@@ -393,24 +394,31 @@ def complete(system: str, messages: list[dict], settings: dict, max_tokens: int 
     provider = resolve_provider(settings)
     if provider == "plus":
         try:
-            return _plus_complete(system, messages, max_tokens, effort,
-                                  can_fall_back=_has_own_writer(settings))
+            reply = _plus_complete(system, messages, max_tokens, effort,
+                                   can_fall_back=_has_own_writer(settings))
+            _route.written_by("plus")           # who answered: where it went (route.py)
+            return reply
         except LLMError as e:
             if e.kind != "plus_down" or not fall_back or not _has_own_writer(settings):
                 raise
             provider = _own_provider(settings)
             _log(f"[meetings] Waffler Plus failed on its side: written with {provider}")
     if provider == "local":
-        return _local_complete(system, messages, max_tokens, background, on_text)
+        reply = _local_complete(system, messages, max_tokens, background, on_text)
+        _route.written_by("local")
+        return reply
     model = resolve_model(provider, settings)
     last: Exception | None = None
     for attempt in range(4):
         try:
             if provider == "anthropic":
-                return _anthropic_complete(system, messages, model, max_tokens)
-            return _openai_complete(provider, settings, system, messages, model,
-                                    min(max_tokens, 8000), effort=effort, on_text=on_text,
-                                    **({} if temperature is None else {"temperature": temperature}))
+                reply = _anthropic_complete(system, messages, model, max_tokens)
+            else:
+                reply = _openai_complete(provider, settings, system, messages, model,
+                                         min(max_tokens, 8000), effort=effort, on_text=on_text,
+                                         **({} if temperature is None else {"temperature": temperature}))
+            _route.written_by(provider)
+            return reply
         except LLMError:
             raise
         except Exception as e:  # noqa: BLE001

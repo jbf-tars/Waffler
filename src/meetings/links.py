@@ -216,10 +216,12 @@ def write_linked_notes(store, note_id: str, my_notes: str, template_prompt: str,
     """llm.write_notes, from the numbered transcript: (title, notes with the
     numbers taken out). The links are kept (save) once the notes are
     written; a failure raises as write_notes does and keeps the old links."""
-    from . import speakers                 # a guessed name reads "Speaker 2 (maybe Sarah)" to the writer
+    from . import route, speakers          # a guessed name reads "Speaker 2 (maybe Sarah)" to the writer
     text, turns = numbered_transcript(speakers.for_writer(store, note_id, store.segments(note_id)))
+    route.begin_notes()                    # who writes these notes is kept (route.py)
     title, notes = llm.write_notes(text, my_notes, template_prompt, settings, backend=backend,
                                    when=when, cite=bool(turns))
+    route.keep_written(store, note_id)
     if not turns:
         return title, notes
     clean, found = split_links(notes, turns)

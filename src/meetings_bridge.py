@@ -105,6 +105,49 @@ def _mic_shown(chosen):
     return _microphones(chosen)[2] if isinstance(chosen, str) and chosen else ""
 
 
+def _notice():
+    """src/meeting_notice.py, however the app was imported."""
+    try:
+        import meeting_notice
+    except ImportError:
+        from src import meeting_notice
+    return meeting_notice
+
+
+def _account_scope() -> str:
+    """Which account this computer is signed in to, for "synced" (route.py):
+    the scope only, never the token. "" when signed out. Never raises."""
+    try:
+        try:
+            from src import account
+        except ImportError:
+            import account
+        cred = account.sync_credentials()
+        return str(cred.get("scope") or "") if cred else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _system_supported() -> bool:
+    try:
+        try:
+            from src.meetings.recorder import SystemSource
+        except ImportError:
+            from meetings.recorder import SystemSource
+        return bool(SystemSource.supported())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _seconds(query: dict, name: str):
+    """A time in the query, as seconds, or None."""
+    try:
+        v = float(query.get(name, ""))
+    except (TypeError, ValueError):
+        return None
+    return v if 0 <= v < 86_400 * 2 else None
+
+
 def handle(ctl, method: str, path: str, body=None, waffler_theme: str = "") -> dict:
     """One call from the page. `ctl` is the MeetingsController."""
     try:
@@ -159,10 +202,19 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             note["brief"] = _engine("briefs").brief(store, note["people"], leave_out=note_id)
         # Who spoke: "Speaker 1", names, suggestions, and the people invited.
         note.update(_engine("speakers").for_page(store, note_id))
+        # Where it went: who heard it, who wrote the notes, whether the audio
+        # is here, whether it went to the account (route.py). Only facts kept.
+        note["route"] = _engine("route").for_page(store, note, note["has_audio"], _account_scope())
         return note
 
     def state() -> dict:
-        return svc.state()
+        # Is it hearing both sides? Read from the recorder's state, which is
+        # not changed (hearing.py); the meeting bar reads the same memory.
+        s = dict(svc.state())
+        if s.get("recording"):
+            supported = True if "system" in (s.get("sources") or []) else _system_supported()
+            s["hearing"] = _engine("hearing").read(s, store.settings(), supported)
+        return s
 
     # ── app ─────────────────────────────────────────────────────────────────
     if seg == ["app"] and method == "GET":
@@ -191,7 +243,11 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "default_template": _engine("note_templates").default_id(store),
                 "folders": store.folders(), "state": state(),
                 # Which voiceprint tells speakers apart and recognises people (voices.py).
-                "voices": _engine("voices").backend_status()}
+                "voices": _engine("voices").backend_status(),
+                # Let them know: the note for the others on a call, the person's
+                # words or Waffler's (src/meeting_notice.py).
+                "notice": {"text": _notice().text(settings), "default": _notice().DEFAULT_NOTICE,
+                           "max": _notice().MAX_CHARS}}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -200,6 +256,11 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         except ImportError:
             from meetings.store import DEFAULT_SETTINGS
         allowed = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS and k != "theme"}
+        if "recording_notice" in allowed:              # one paragraph, tidied, at most 400 characters
+            allowed["recording_notice"] = _notice().clean(allowed["recording_notice"])
+        for switch in ("notice_reminder", "notice_explained"):
+            if switch in allowed and not isinstance(allowed[switch], bool):
+                raise _Reply(400, "That setting can only be on or off.")
         if "mic_device" in allowed:
             # The page sends a microphone's number (_mic_id); its name is kept.
             # A number from a list the page had before is left as it was.
@@ -263,6 +324,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             if body.get("clear_folder"):
                 with store._write:
                     store.db.execute("UPDATE notes SET folder_id=NULL WHERE id=?", (note_id,))
+            if "summary" in fields:
+                # The notes were changed by hand: where it went says so (route.py).
+                rt = _engine("route")
+                rt.note(store, note_id, rt.EDITED, "you")
             ctl._on_change()
             return full(note_id)
         if method == "DELETE":
@@ -303,8 +368,14 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         note_id, what = seg[1], seg[2]
         if what == "audio" and method == "DELETE":
             note_or_404(note_id)
+            had = svc.has_audio(note_id)
             svc.delete_audio(note_id)
+            if had:                                  # where it went: deleted by the person (route.py)
+                rt = _engine("route")
+                rt.note(store, note_id, rt.AUDIO, "deleted")
             return full(note_id)
+        if what == "clip" and method == "GET":
+            return _clip(svc, note_or_404, note_id, query)
         if what == "enhance" and method == "POST":
             note_or_404(note_id)
             try:
@@ -459,6 +530,36 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         return nt.listing(store)["templates"]
 
     raise _Reply(404, "Not found.")
+
+
+CLIP_BUSY = "You can play a moment once the recording ends."
+CLIP_GONE = "This meeting's audio isn't on this computer."
+
+
+def _clip(svc, note_or_404, note_id: str, query: dict) -> dict:
+    """GET /notes/<id>/clip?start=<s>&end=<s>&source=mic|system: that stretch
+    of one side's kept audio, as a WAV for the page to play (clips.py).
+    {"audio": base64 or "" when that side was silent there, "mime",
+    "start_s", "end_s", "source", "heard": {"mic", "system"}}.
+
+    Never while a meeting records: the computer's own sound is being
+    recorded, so a moment played aloud would end up in the meeting."""
+    note_or_404(note_id)
+    if (svc.state() or {}).get("recording"):
+        raise _Reply(409, CLIP_BUSY)
+    source = str(query.get("source") or "")
+    start, end = _seconds(query, "start"), _seconds(query, "end")
+    if source not in ("mic", "system") or start is None or end is None or end <= start:
+        raise _Reply(400, "Choose a moment to play.")
+    clips = _engine("clips")
+    end = min(end, start + clips.MAX_CLIP_S)
+    found = clips.chunks(note_id)
+    if not found:
+        raise _Reply(404, CLIP_GONE)
+    audio = clips.clip(note_id, source, start, end, found=found)
+    return {"audio": base64.b64encode(clips.wav(audio)).decode("ascii") if audio is not None else "",
+            "mime": "audio/wav", "start_s": round(start, 3), "end_s": round(end, 3), "source": source,
+            "heard": clips.heard(note_id, start, end, found=found)}
 
 
 def _lines(svc, seg, method, body, note_or_404, full):

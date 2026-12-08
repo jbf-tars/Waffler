@@ -23,7 +23,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import line_edits, speakers
+from . import line_edits, route, speakers
 from .paths import data_dir, remove_audio
 
 SCHEMA = """
@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS retries (
   note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, created_at TEXT NOT NULL);
+-- Where a meeting's words went (route.py): which engine heard it, who wrote
+-- its notes, whether its audio arrived here and was kept. Kept from 7 Dec
+-- 2026 on, on this computer only, never synced; older meetings have none.
+CREATE TABLE IF NOT EXISTS note_route (
+  note_id TEXT NOT NULL, step TEXT NOT NULL, way TEXT NOT NULL, at TEXT NOT NULL,
+  PRIMARY KEY(note_id, step, way));
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
   note_id UNINDEXED, title, my_notes, summary, tokenize='porter unicode61');
 CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
@@ -130,6 +136,13 @@ DEFAULT_SETTINGS = {
     "split_call_voices": True,     # speakers.py: the other side of a call as Speaker 1, 2, ...
     "split_room_voices": False,    # ... and several people at this computer's microphone
     "recognise_voices": True,      # people_memory.py: learn named voices, recognise them in later meetings
+    # Let them know (Waffler's src/meeting_notice.py): the person's own words
+    # for the note that tells the others ("" for Waffler's), whether "Tell
+    # them you're recording?" is offered when a meeting of a call starts, and
+    # whether the page has explained it once, on the first meeting.
+    "recording_notice": "",
+    "notice_reminder": True,
+    "notice_explained": False,
 }
 
 
@@ -405,7 +418,7 @@ class Store:
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
         for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments",
-                      "written_chunks"):
+                      "written_chunks", "note_route"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -473,7 +486,7 @@ class Store:
         is left inside it."""
         with self._write:
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "written_chunks", "notes"):
+                          "dropped_segments", "written_chunks", "note_route", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             try:                                       # the people known by voice go too (people_memory.py)
                 from . import people_memory
@@ -537,6 +550,12 @@ class Store:
             sid = new_id()
             self.db.execute("INSERT INTO sessions(id,note_id,n,offset_s,started_at) VALUES(?,?,?,?,?)",
                             (sid, note_id, n, offset, now_iso()))
+        # Where it went (route.py): this meeting's audio arrives on this
+        # computer now (a recording, or a file imported here), kept or not
+        # as Keep the audio says at this moment.
+        route.note(self, note_id, route.HERE, "recorded")
+        route.note(self, note_id, route.KEEP, "on" if self.settings().get("keep_audio", True) else "off",
+                   replace=True)
         return {"id": sid, "note_id": note_id, "n": n, "offset_s": offset}
 
     def end_session(self, session_id: str, note_id: str, duration_s: float) -> None:
@@ -560,6 +579,7 @@ class Store:
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
+        route.forget(self, note_id, route.HEARD)       # the new lines say who heard them (route.py)
 
     def _drop_lines(self, note_id: str) -> None:
         """Call with _write held."""
@@ -622,11 +642,18 @@ class Store:
                     out.append({**s, "id": sid, "text": text})
             if out and touch:
                 self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+        if not self.db.in_transaction:                 # (add_chunk_lines keeps it once its lines are in)
+            route.keep_heard(self, note_id)            # who wrote these lines down (route.py)
         return out
 
     def chunks_written(self, note_id: str, names) -> set[str]:
         """Which of these chunks (recorder.chunk_name) already have their
-        lines stored."""
+        lines stored. A job for this meeting starts with this question, so
+        where it went (route.py) starts afresh for it on this thread."""
+        route.begin_job(note_id)
+        return self._chunks_written(note_id, names)
+
+    def _chunks_written(self, note_id: str, names) -> set[str]:
         names = [n for n in names if isinstance(n, str)]
         if not names:
             return set()
@@ -641,7 +668,7 @@ class Store:
         marking the files leaves nothing twice."""
         chunks = [c for c in dict.fromkeys(chunks or []) if isinstance(c, str)]
         with self._write:
-            if chunks and len(self.chunks_written(note_id, chunks)) == len(chunks):
+            if chunks and len(self._chunks_written(note_id, chunks)) == len(chunks):
                 return []
             own = not self.db.in_transaction
             if own:
@@ -657,6 +684,8 @@ class Store:
                 if own:
                     self.db.execute("ROLLBACK")
                 raise
+        if self._is_live(note_id):
+            route.keep_heard(self, note_id)            # who wrote these lines down (route.py)
         return out
 
     def retext_segments(self, note_id: str, changes: list[tuple[str, str, str]],

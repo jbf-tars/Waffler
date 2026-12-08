@@ -28,7 +28,7 @@ import zlib
 
 import numpy as np
 
-from . import keys, vocab as _vocab
+from . import keys, route as _route, vocab as _vocab
 # window_rms is not used in this file: dictation reaches it through this
 # module (src/transcribe_whisper.py, m.window_rms). Do not remove it.
 from .audioproc import RATE, to_flac, voiced_between, voiced_mask, window_rms  # noqa: F401
@@ -398,9 +398,11 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
         raise TranscribeError(str(answer.get("error") or acct.FAILED), "plus")
     # Whisper's no_speech_prob comes too, when the service sends it: the same
     # rules then judge a line as they do a provider's answer with a key.
-    return clean_segments([{"start": g["start_s"], "end": g["end_s"], "text": g["text"],
+    segs = clean_segments([{"start": g["start_s"], "end": g["end_s"], "text": g["text"],
                             "no_speech_prob": g.get("no_speech_prob")}
                            for g in answer["segments"]], audio)
+    _route.heard_by("plus")                     # where it went (route.py)
+    return segs
 
 
 def uses_local(settings: dict | None = None) -> bool:
@@ -427,7 +429,9 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
     that the audio stays on the device. The audio is kept, so the transcript
     can be made later (once the model is downloaded, say)."""
     if backend is not None:
-        return clean_segments(backend(audio, "local", local_stt.selected_model(), language), audio)
+        segs = clean_segments(backend(audio, "local", local_stt.selected_model(), language), audio)
+        _route.heard_by("local")                # where it went (route.py)
+        return segs
     try:
         # background: a dictation that arrives while a meeting is being
         # written down goes first.
@@ -441,7 +445,9 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
         raise TranscribeError(
             f"On-device transcription failed ({type(e).__name__}). The audio is kept and "
             f"nothing was sent to a cloud service.", "other") from e
-    return clean_segments(raw, audio)
+    segs = clean_segments(raw, audio)
+    _route.heard_by("local")                    # where it went (route.py)
+    return segs
 
 
 def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
@@ -512,7 +518,9 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
                         audio, keys.get_key(provider),
                         GROQ_BASE_URL if provider == "groq" else None, model, language,
                         *((hint,) if hint else ()))
-                return clean_segments(raw, audio)
+                segs = clean_segments(raw, audio)
+                _route.heard_by(provider)       # where it went (route.py)
+                return segs
             except Exception as e:      # noqa: BLE001 - classified below, never logged with a key
                 last = e
                 kind = _classify(e)

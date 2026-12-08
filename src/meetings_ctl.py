@@ -255,6 +255,31 @@ class MeetingsController:
                 "elapsed_s": s.get("elapsed_s") or 0, "sources": s.get("sources") or [],
                 "warnings": s.get("warnings") or [], "sources_down": s.get("sources_down") or []}
 
+    def hearing(self) -> dict:
+        """Is the meeting being recorded hearing each side? {"mic": {...},
+        "system": {...}} (src/meetings/hearing.py), read from the recorder's
+        own state, which this does not change; {} when nothing records. The
+        Meetings page reads the same memory with its state. Never raises."""
+        try:
+            if self._service is None:
+                return {}
+            s = self._service.state() or {}
+            if not s.get("recording"):
+                return {}
+            supported = True
+            if "system" not in (s.get("sources") or []):
+                supported = bool(_engine("recorder").SystemSource.supported())
+            return _engine("hearing").read(s, self._service.store.settings(), supported)
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def bar_hearing(self) -> dict:
+        """The meeting bar's two meters and their states (hearing.bar)."""
+        try:
+            return _engine("hearing").bar(self.hearing())
+        except Exception:  # noqa: BLE001
+            return {}
+
     def start(self) -> dict:
         svc = self._svc()
         if svc.state().get("recording"):
