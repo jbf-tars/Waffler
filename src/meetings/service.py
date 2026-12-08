@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import socket
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -24,6 +25,27 @@ from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 # stays once the meeting is finished: the recording stops there.
 INTERRUPTED_START = "Waffler closed while this was recording."
 INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
+# A recording of at least this long in which nothing with a voice was ever
+# heard says so, rather than looking like a note nobody recorded.
+NO_SPEECH_AFTER_S = 5.0
+NO_SPEECH = ("No speech was heard in this recording. If someone spoke, check that the microphone "
+             "isn't muted and that the right one is chosen.")
+DAMAGED_DB = ("Waffler's meetings database was damaged, so a new one was started. The old one is "
+              "kept in the meetings folder as {name}; your recordings' audio is where it was.")
+
+
+def is_transcript_error(text: str) -> bool:
+    """Is this a meeting's error about its audio not being written down yet
+    (a failed or waiting transcription, audio not yet saved)? Those stop
+    being true once the whole transcript is in. Errors about the notes, and
+    "Waffler closed while this was recording", are not."""
+    if not text or text.startswith(INTERRUPTED_START):
+        return False
+    from . import recorder, transcribe
+    return text in (WAITING, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN) \
+        or text in transcribe.FAILURE_MESSAGES \
+        or text.startswith(("Transcription failed (", "Couldn't finish this meeting:",
+                            "On-device transcription failed"))
 
 
 def _take_tail(tail: Path, wait: Path) -> None:
@@ -79,7 +101,8 @@ class Service:
                  transcribe_backend=None, llm_backend=None):
         self._closed = threading.Event()
         self._loops: list[threading.Thread] = []      # the retry and sync loops, for close()
-        self.store = store or Store()
+        self.notices: list[str] = []                   # said with the recorder's warnings (state())
+        self.store = store or self._open_store()
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
         self._name_the_microphone()
@@ -130,6 +153,28 @@ class Service:
         close = getattr(self.recorder, "close", None)  # a test's stand-in recorder may have none
         if close is not None:
             close(timeout)
+
+    def _open_store(self) -> Store:
+        """The meetings database. One that is damaged ("file is not a
+        database", "malformed") is kept beside a new one, with its -wal and
+        -shm (meetings.db.damaged-<time>: what it holds may still be
+        recovered), so meetings record again; the person is told. A database
+        that is busy or cannot be read for any other reason is never moved:
+        that error goes on."""
+        try:
+            return Store()
+        except sqlite3.DatabaseError as e:
+            text = str(e).lower()
+            if "not a database" not in text and "malformed" not in text:
+                raise
+            db = data_dir() / "meetings.db"
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            for end in ("", "-wal", "-shm"):
+                part = db.with_name(db.name + end)
+                if part.exists():
+                    part.replace(db.with_name(f"{db.name}.damaged-{stamp}{end}"))
+            self.notices.append(DAMAGED_DB.format(name=f"{db.name}.damaged-{stamp}"))
+            return Store()
 
     def _name_the_microphone(self) -> None:
         """Until 2 Dec 2026 the meeting's microphone was kept as a PortAudio
@@ -185,10 +230,18 @@ class Service:
                 pass
         segments = self.store.segments(note_id)
         end = max([s["end_s"] for s in segments] or [0.0])
-        # Only the last recording can hold a chunk saved but never sent: an
-        # earlier one was finished, and a chunk of it with no lines had none.
+        # A plain chunk with no record of being written down waits again:
+        #  * "Transcribe again" removed the old lines and Waffler closed before
+        #    the new ones were all in (rewrites): every chunk not yet back, in
+        #    whichever recording of the meeting it is;
+        #  * otherwise only in the last recording, and only with no lines in
+        #    its time (saved before it was sent, by Waffler before .wait
+        #    files): an earlier recording was finished, and a chunk of it with
+        #    no lines had none (its words were dropped as echo, say).
+        rewriting = self.store.rewriting(note_id)
         last_n = self.store.db.execute("SELECT max(n) FROM sessions WHERE note_id=?",
                                        (note_id,)).fetchone()[0]
+        written = self.store.chunks_written(note_id, [f.name[:-len(".flac")] for f in folder.glob("s*_*.flac")])
         for f in folder.glob("s*_*.flac"):
             m = _CHUNK.match(f.name)
             if not m:
@@ -200,12 +253,14 @@ class Service:
             except Exception:  # noqa: BLE001
                 length = 0.0
             end = max(end, start + length)
-            if not m.group(4) and int(m.group(1)) == last_n and not any(s["source"] == source and s["start_s"] < start + length
-                                          and s["end_s"] > start for s in segments) \
-                    and not self.store.chunks_written(note_id, [f.name[:-len(".flac")]]):
-                # Saved before it was sent (Waffler before this check) and
-                # never written down: it waits again.
+            if m.group(4) or f.name[:-len(".flac")] in written:
+                continue
+            if rewriting or (int(m.group(1)) == last_n and not any(
+                    s["source"] == source and s["start_s"] < start + length and s["end_s"] > start
+                    for s in segments)):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        if rewriting:
+            self.store.rewrite_done(note_id)           # what is left waits on disk now
         open_sessions = self.store.open_sessions(note_id)
         note = self.store.get_note(note_id) or {}
         cut_short = status == "recording" or bool(open_sessions)
@@ -221,18 +276,23 @@ class Service:
     def _drop_old_tails(self) -> None:
         """A ".tail", or the ".tail.tmp" saving one left, beside the chunk
         that holds its audio (Windows would not let it be deleted at the
-        time): removed now. One with no such chunk is left alone. Never
-        raises."""
+        time): removed now. A ".tail" with no such chunk holds audio that is
+        nowhere else (its chunk was only in memory when Waffler closed: a
+        full disk): it waits to be written down, as after a crash. Nothing
+        is being recorded yet, so no tail here is still being written.
+        Never raises."""
         try:
             for tail in (data_dir() / "audio").glob("*/s*_*.tail*"):
                 if not tail.name.endswith((".tail", ".tail.tmp")):
                     continue
                 stem = tail.name[:tail.name.rindex(".tail")]
-                if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
-                    try:
+                try:
+                    if (tail.parent / (stem + ".flac")).exists() or (tail.parent / (stem + ".wait.flac")).exists():
                         tail.unlink(missing_ok=True)
-                    except OSError:
-                        pass                       # still held: next start
+                    elif tail.name.endswith(".tail"):
+                        _take_tail(tail, tail.parent / (stem + ".wait.flac"))
+                except OSError:
+                    pass                           # still held: next start
         except Exception:  # noqa: BLE001
             pass
 
@@ -353,6 +413,8 @@ class Service:
             if (state["recording"] and state["note_id"] == note_id) or note["status"] == "processing" \
                     or note_id in self.recorder._finishing or note_id in self._enhancing:
                 return False                       # being worked on now
+            if self.recorder.unsaved(note_id, waiting_only=True):
+                return False                       # part of it is only in memory: finished once it is saved
             if waiting_files(note_id):
                 try:
                     with self.recorder._parts_lock:
@@ -432,34 +494,49 @@ class Service:
         return self.store.get_note(note_id) if note_id else {}
 
     def _after_recording(self, note_id: str) -> None:
+        """A meeting's transcript is whole (nothing waits to be written down):
+        its notes now. An error about its audio not being written down yet is
+        no longer true, so it goes; one saying Waffler closed during it stays."""
         note = self.store.get_note(note_id)
         if not note or note["deleted"]:
             # Deleted while it was still being written down: what the
             # recorder saved since then goes too.
             self.delete_audio(note_id)
             return
+        state = self.recorder.state()
+        if state.get("recording") and state.get("note_id") == note_id:
+            return                                # resumed meanwhile: finished again when that recording stops
         speakers.settle(self.store, note_id)      # voices that are one joined, numbered 1, 2, 3
         has_text = bool(self.store.segments(note_id))
         settings = self.store.settings()
+        error = "" if is_transcript_error(note["error"]) else note["error"]
         if has_text and settings.get("auto_enhance", True):
             if self.llm_backend is None and not llm.can_write(settings):
                 # No key (Waffler used on this computer only, say): the
                 # meeting is finished with its transcript and one plain line
                 # where the notes would be. Nothing is asked, nothing fails,
-                # and no transcription error already noted is covered up.
-                note = self.store.get_note(note_id) or {}
-                self.store.update_note(note_id, status="ready",
-                                       error=note.get("error") or llm.NOTES_NEED_KEY)
+                # and no error still true is covered up.
+                self.store.update_note(note_id, status="ready", error=error or llm.NOTES_NEED_KEY)
                 self._retry_done(note_id)
                 self.sync_soon()
                 return
+            if error != note["error"]:
+                self.store.update_note(note_id, touch=False, error=error)
             self._enhance(note_id, written_down=True)
         else:
-            self.store.update_note(note_id, status="ready")
+            if not has_text and not error and not self.has_audio(note_id) \
+                    and settings.get("keep_audio", True) and (note.get("duration_s") or 0) >= NO_SPEECH_AFTER_S:
+                # Recorded, and nothing with a voice in it was ever kept: the
+                # page would otherwise say "Nothing recorded on this note yet".
+                error = NO_SPEECH
+            self.store.update_note(note_id, status="ready", error=error)
             self._retry_done(note_id)
 
     def state(self) -> dict:
-        return self.recorder.state()
+        state = self.recorder.state()
+        if self.notices:
+            state["warnings"] = list(self.notices) + list(state.get("warnings") or [])
+        return state
 
     # ── notes from audio already recorded (import, phone upload) ────────────
     def ingest_audio(self, note_id: str, audio: np.ndarray, source: str = "mic") -> None:
@@ -681,12 +758,29 @@ class Service:
                 # (as for an import): the audio is kept, the page says what to do.
                 setup = isinstance(e, TranscribeError) and e.kind in ("no_key", "no_local")
                 self.store.update_note(note_id, status="ready", error=SPEECH_NEEDS_SETUP if setup else str(e))
+                try:
+                    if self.store.rewriting(note_id):
+                        self._requeue_rewrite(note_id)  # old lines gone, new ones not all in
+                except Exception:  # noqa: BLE001
+                    pass
                 if waiting_files(note_id):
                     self._schedule_retry(note_id)      # the rest is written down by itself, later
             finally:
                 self.recorder.progress.pop(note_id, None)
         threading.Thread(target=run, daemon=True).start()
         return self.store.get_note(note_id)
+
+    def _requeue_rewrite(self, note_id: str) -> None:
+        """A transcript being made again failed after its old lines went:
+        every chunk whose new lines are not in waits again, so the retry
+        loop finishes it, instead of the meeting keeping half a transcript."""
+        folder = audio_dir(note_id)
+        plain = [f for f in folder.glob("s*_*.flac") if _CHUNK.match(f.name) and not f.name.endswith(".wait.flac")]
+        written = self.store.chunks_written(note_id, [f.name[:-len(".flac")] for f in plain])
+        for f in plain:
+            if f.name[:-len(".flac")] not in written:
+                f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
+        self.store.rewrite_done(note_id)
 
     def delete_audio(self, note_id: str) -> None:
         remove_audio(note_id)                      # refuses anything that is not a plain id

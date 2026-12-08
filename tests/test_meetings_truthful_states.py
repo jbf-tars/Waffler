@@ -1,0 +1,173 @@
+"""What a meeting says about itself is true at every moment.
+
+Found by the trust audit (Dec 2026):
+  * a chunk that failed during the meeting ("Couldn't reach the transcription
+    service. This part will be retried.") was retried and written down when
+    the meeting ended, but with notes switched off, or no key to write them,
+    the meeting kept saying it had failed;
+  * a recording in which nothing with a voice was ever heard (a muted
+    microphone, the wrong one chosen) ended "ready" with nothing to say, and
+    the page showed "Nothing recorded on this note yet";
+  * a meeting resumed while Waffler was still finishing it (after a crash)
+    was called "ready" in the middle of its new recording.
+"""
+import threading
+
+from _meeting_fakes import FastSource, isolate, speech, wait_for
+from meetings import audioproc
+from meetings.paths import audio_dir
+from meetings.recorder import chunk_name
+from meetings.service import INTERRUPTED_START, NO_SPEECH, Service
+from meetings.store import Store
+
+import numpy as np
+
+RATE = 16000
+
+
+class Silent(FastSource):
+    """A microphone that opens and sends only digital silence (muted)."""
+
+    def pull(self):
+        self.given += self.per_pull
+        return np.zeros(int(self.per_pull * RATE), dtype=np.float32)
+
+
+def _backend(fail_first=0):
+    calls = {"n": 0}
+
+    def backend(audio, provider, model, language):
+        calls["n"] += 1
+        if calls["n"] <= fail_first:
+            e = RuntimeError("connection reset")
+            e.status_code = 503
+            raise e
+        return [{"start": 0.2, "end": len(audio) / RATE - 0.2, "text": f"Line {calls['n']}."}]
+    backend.calls = calls
+    return backend
+
+
+def test_a_chunk_retried_and_written_down_leaves_no_failure_behind(monkeypatch):
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=4.0)
+    # Both providers fail for the first chunk, then everything works.
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend(fail_first=2))
+    note = svc.start_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["error"] != "", timeout=20), "the failure is shown while it is true"
+    assert wait_for(lambda: mic.given >= 80, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=30)
+    got = store.get_note(note["id"])
+    assert store.segments(note["id"]) and not list(audio_dir(note["id"]).glob("*.wait.flac")), "all written down"
+    assert got["error"] == "", f"no failure is claimed once it is all written down: {got['error']!r}"
+
+
+def test_with_no_key_for_notes_a_retried_chunk_leaves_only_the_notes_line(monkeypatch):
+    isolate(monkeypatch)
+    from meetings import llm
+    store = Store()
+    mic = FastSource("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend(fail_first=2))
+    monkeypatch.setattr(llm, "can_write", lambda settings=None: False)
+    note = svc.start_recording()
+    assert wait_for(lambda: mic.given >= 80, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=30)
+    assert store.get_note(note["id"])["error"] == llm.NOTES_NEED_KEY
+
+
+def test_a_crash_line_stays_after_the_rest_is_written_down(monkeypatch):
+    """"Waffler closed while this was recording" is a fact about the meeting,
+    not a failure that a retry puts right."""
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    note = store.create_note()
+    store.start_session(note["id"])
+    store.update_note(note["id"], status="recording")
+    (audio_dir(note["id"]) / (chunk_name(1, 0.0, "mic") + ".wait.flac")).write_bytes(audioproc.to_flac(speech(20)))
+    Service(store=store, transcribe_backend=_backend())
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert store.get_note(note["id"])["error"].startswith(INTERRUPTED_START)
+
+
+def test_a_recording_with_no_voice_in_it_says_so(monkeypatch):
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = Silent("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend())
+    note = svc.start_recording()
+    assert wait_for(lambda: mic.given >= 40, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    got = store.get_note(note["id"])
+    assert got["error"] == NO_SPEECH, f"the page would say 'Nothing recorded on this note yet': {got['error']!r}"
+
+
+def test_a_moment_of_silence_is_not_called_a_problem(monkeypatch):
+    """Record pressed and stopped at once: nothing to report."""
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = Silent("mic", per_pull=0.2)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend())
+    note = svc.start_recording()
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert store.get_note(note["id"])["error"] == ""
+
+
+def test_a_meeting_resumed_while_it_is_still_being_finished_is_not_called_ready(monkeypatch):
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    note = store.create_note()
+    store.start_session(note["id"])
+    store.update_note(note["id"], status="recording")
+    (audio_dir(note["id"]) / (chunk_name(1, 0.0, "mic") + ".wait.flac")).write_bytes(audioproc.to_flac(speech(20)))
+    hold = threading.Event()
+
+    def slow(audio, provider, model, language):
+        hold.wait(20)
+        return [{"start": 0.2, "end": 2.0, "text": "From before."}]
+    mic = FastSource("mic", per_pull=1.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=slow)
+    try:
+        svc.start_recording(note["id"])             # resumed while the crash recovery writes it down
+        hold.set()
+        assert wait_for(lambda: store.segments(note["id"]), timeout=20)
+        threading.Event().wait(1.0)
+        assert store.get_note(note["id"])["status"] == "recording", "still recording, not 'ready'"
+    finally:
+        hold.set()
+        svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+
+
+def test_a_recording_loop_that_keeps_failing_says_so(monkeypatch):
+    """The loop that cuts the audio carries on through a bad moment, but one
+    that fails every time (here: choosing where to cut) is said, not hidden."""
+    isolate(monkeypatch)
+    from meetings import recorder as rec
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend())
+
+    real, bad = rec.audioproc.quiet_cut, {"on": True}
+
+    def broken(*a, **k):
+        if bad["on"]:
+            raise ValueError("bad moment")
+        return real(*a, **k)
+    monkeypatch.setattr(rec.audioproc, "quiet_cut", broken)
+    svc.start_recording()
+    try:
+        assert wait_for(lambda: rec.RECORDING_TROUBLE in svc.state()["warnings"], timeout=15), \
+            svc.state()["warnings"]
+    finally:
+        bad["on"] = False
+        svc.stop_recording()

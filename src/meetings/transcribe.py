@@ -497,7 +497,7 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
     if backend is None:
         order = [p for p in order if keys.get_key(p)]
         if not order:
-            raise TranscribeError("Add a Groq or OpenAI key in Settings to transcribe.", "no_key")
+            raise TranscribeError(NO_KEY, "no_key")
     last: Exception | None = None
     for provider in order:
         model = (settings.get("transcribe_model") or "whisper-large-v3") if provider == "groq" \
@@ -524,10 +524,16 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
                     continue
                 break
     kind = _classify(last) if last else "other"
-    messages = {
-        "auth": "The transcription key was refused. Check it in Settings.",
-        "rate": "The transcription service is rate-limiting. This part will be retried.",
-        "network": "Couldn't reach the transcription service. This part will be retried.",
-        "server": "The transcription service had a problem. This part will be retried.",
-    }
-    raise TranscribeError(messages.get(kind, f"Transcription failed ({type(last).__name__})."), kind)
+    raise TranscribeError(_FAILURES.get(kind, f"Transcription failed ({type(last).__name__})."), kind)
+
+
+# What a meeting says when a provider would not write its audio down. The
+# audio waits and is tried again (recorder.finish_waiting).
+_FAILURES = {
+    "auth": "The transcription key was refused. Check it in Settings.",
+    "rate": "The transcription service is rate-limiting. This part will be retried.",
+    "network": "Couldn't reach the transcription service. This part will be retried.",
+    "server": "The transcription service had a problem. This part will be retried.",
+}
+NO_KEY = "Add a Groq or OpenAI key in Settings to transcribe."
+FAILURE_MESSAGES = frozenset(_FAILURES.values()) | {NO_KEY}
