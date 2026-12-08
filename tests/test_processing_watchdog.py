@@ -456,11 +456,14 @@ def test_a_provider_that_never_answers_is_stopped_at_the_deadline_and_kept_as_no
     p = make_pipeline(tmp_path, transcriber=FakeTranscriber(hang=hang))
     t0 = time.monotonic()
     worker = run_process(p)
-    worker.join(5)
+    worker.join(8)
     took = time.monotonic() - t0
     hang.release.set()
     assert not worker.is_alive()
-    assert took < pw.TRANSCRIBE_DEADLINE_MAX_S + 1.5
+    # Stopped at the deadline, long before the 30 s hang would end. The margin
+    # allows for a busy machine: on a fully loaded Mac (several test runs at
+    # once, 8 Dec 2026) saving the take for Try again took more than 1.5 s.
+    assert took < pw.TRANSCRIBE_DEADLINE_MAX_S + 5.0
     wavs = list((tmp_path / "unsent").glob("recording-*.wav"))
     assert len(wavs) == 1
     [entry] = history(p)

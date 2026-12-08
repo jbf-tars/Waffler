@@ -342,6 +342,26 @@ def paste_failed_message(reason: str, platform: str):
     return ("Couldn't paste", f"Your text is on the clipboard. Click a text box and press {keys}.")
 
 
+def dictation_moved_on_message(platform: str, copied: bool):
+    """(heading, body) when a dictation was not typed because the person had
+    moved to another app by the time its words were ready. The words are on
+    the clipboard when ``copied``, and in the Journal either way."""
+    if copied:
+        return ("Not pasted",
+                f"You switched to another app, so your words are on the clipboard. "
+                f"Press {paste_keys(platform)} where you want them.")
+    return ("Not pasted",
+            "You switched to another app, and your words couldn't be copied. "
+            "They're in the Journal.")
+
+
+def superseded_kept_message():
+    """(heading, body) for a dictation that was not pasted because a newer
+    one started before its words were ready. They are in the Journal."""
+    return ("An earlier dictation wasn't pasted",
+            "You started a new one before it was ready, so its words are in the Journal.")
+
+
 def paste_timed_out_message(platform: str):
     """(heading, body) when the paste took too long and Waffler stopped waiting."""
     return ("Not pasted",

@@ -123,6 +123,12 @@ _REGISTRY = (
     # Pasting.
     Kind("paste_failed", ERROR, min_gap_s=30),
     Kind("paste_timed_out", ERROR),
+    # Another app was in front when a dictation's words were ready than when
+    # the take ended: nothing typed, the words on the clipboard (app.py _moved_on).
+    Kind("paste_moved_on", ERROR, hold_s=8),
+    # A dictation finished after a newer take had started, so it was kept in
+    # the Journal and not pasted: said once that take is over (app.py).
+    Kind("superseded_kept", ERROR, min_gap_s=30, hold_s=8),
     Kind("clipboard_copy_failed", ERROR, hold_s=None),
     # The microphone and the recording.
     Kind("no_audio", ERROR, hold_s=None),
@@ -193,6 +199,9 @@ _REGISTRY = (
     # "Meeting in a minute" from the calendar, and "Finish?" when a meeting
     # seems over. Offers, not tips: they ignore the tips switch, and each has
     # its own switch in Settings.
+    # Loose Ends (src/loose_ends_app.py): at most one quiet reminder a morning, as
+    # a tip (it waits for a quiet moment, and the tips switch turns it off too).
+    Kind("loose_ends_morning", TIP, min_gap_s=18 * _HOUR, category="loose_ends", hold_s=12),
     Kind("meeting_call_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),

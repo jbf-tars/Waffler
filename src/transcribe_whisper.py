@@ -1431,6 +1431,24 @@ def _is_whisper_hallucination(text: str) -> bool:
     return text.strip().lower() in _WHISPER_HALLUCINATIONS or cleaned in _WHISPER_HALLUCINATIONS
 
 
+# The stock phrases above that people really say as a whole dictation, a quick
+# reply to a message. With a voice beyond doubt under them (_MIN_VOICED_S on the
+# strict measure) they are kept however short the take (transcribe_sync). Not
+# a bare "you", a filler, a full stop or a channel outro: those are what
+# Whisper writes for a short sound, and nobody needs them pasted.
+_SHORT_REPLIES = frozenset([
+    "thank you", "thanks", "ok", "okay", "yeah", "bye", "bye bye", "bye-bye", "goodbye",
+])
+
+
+def _is_short_reply(text: str) -> bool:
+    """Is this whole transcript one of _SHORT_REPLIES (any case, any final
+    punctuation)?"""
+    if not isinstance(text, str):
+        return False
+    return text.strip().lower().rstrip(".,!?") in _SHORT_REPLIES
+
+
 def _is_vocab_echo(text: str, vocab: list) -> bool:
     """Detect when Whisper echoed the vocab prompt instead of transcribing.
 
@@ -1756,7 +1774,8 @@ _JOIN_THANKS_RE = re.compile(
 
 def _strip_hallucinations(text: str, speech_seconds: float = None, *,
                           voiced_seconds: float = None,
-                          trailing_silence_s: float = None) -> str:
+                          trailing_silence_s: float = None,
+                          end_said: bool = False) -> str:
     """Remove stock Whisper outros without eating the speaker's own words.
 
     Whisper's training data skews to YouTube, so on silence or poor audio it
@@ -1810,6 +1829,22 @@ def _strip_hallucinations(text: str, speech_seconds: float = None, *,
     summary Thank you." loses its last two words. Guard 2 still applies
     ("...to Priya and Thank you." stays). The caller leaves it None when
     Groq's segments showed a voice under that thanks.
+
+    Two more since the dictation audit (December 2026):
+
+    ``end_said`` True is evidence the end of the take was spoken: Groq's
+    segments showed a voice under a final thanks, or the take ended on the
+    voice (its silent end under _TAIL_MIN_S). A final own-sentence "Thank
+    you.", "Thanks." or "you" is then the speaker's, and stays: before, every
+    closing "Thank you." after a full stop was taken off, whatever the audio
+    said. The channel outros and the list completions are not vouched for by
+    it (a derailed decoder writes those over the voice it replaced).
+
+    A ``voiced_seconds`` of _MIN_VOICED_S or more vouches for a take on its
+    own: such a take is never near silence, however short. A quick "OK." or
+    "Yes, thank you." in a one-second take used to measure under
+    _NEAR_SILENCE_S on the loose measure (a take that short cannot reach it)
+    and was blanked although the strict measure showed a clear voice.
     """
     # Unambiguous channel outros: accept a sentence end OR a comma before them.
     _STRONG_TAIL_PATTERNS = [
@@ -1827,11 +1862,15 @@ def _strip_hallucinations(text: str, speech_seconds: float = None, *,
         r"closed\s+caption(?:s|ing)?\s+(?:by|provided\s+by)\s+.*",
         r"caption(?:s|ing)?\s+provided\s+by\s+.*",
     ]
-    # Short phrases that are common in real speech: own-sentence only.
-    _WEAK_TAIL_PATTERNS = [
+    # Short phrases that are common in real speech: own-sentence only. A
+    # thanks (or a bare "you") that the audio says was spoken (``end_said``)
+    # is never a candidate: _THANKS_TAIL_PATTERNS are left out then.
+    _THANKS_TAIL_PATTERNS = [
         r"thank you[.!?]*",
         r"thanks[.!?]*",
         r"you[.!?]*",
+    ]
+    _WEAK_TAIL_PATTERNS = [
         r"(?:and|with|plus)\s+(?:many\s+|much\s+|lots\s+)?more[.!?]*",
         # List completions the decoder falls into after a weak window (see
         # _DERAIL_TAIL_RE). Own-sentence only: "...to Karin and the rest of
@@ -1857,13 +1896,20 @@ def _strip_hallucinations(text: str, speech_seconds: float = None, *,
         # Measured "speech" with nothing voiced beyond doubt is a lifted
         # noise floor: it cannot vouch for a take that is only a stock phrase.
         had_speech = False
+    # Voice beyond doubt vouches for a take however short it is: a quick
+    # "OK." cannot add up to _NEAR_SILENCE_S on the loose measure.
+    voiced = voiced_seconds is not None and voiced_seconds >= _MIN_VOICED_S
+    if voiced:
+        had_speech = True
     # Evidence of silence licenses aggressive filtering; absence of evidence
     # does not. On a clip measured as effectively silent the ENTIRE transcript
     # is model invention, so the boundary and dangling-word guards (which exist
     # to protect real speech) are stood down and the original end-anchored
     # patterns apply. This is the case v3.14.39 was written for: Whisper
-    # emitting "and more." on a sub-second clip.
-    near_silent = speech_seconds is not None and speech_seconds < _NEAR_SILENCE_S
+    # emitting "and more." on a sub-second clip. A take with a voice beyond
+    # doubt in it is not near silence.
+    near_silent = (speech_seconds is not None and speech_seconds < _NEAR_SILENCE_S
+                   and not voiced)
 
     def _tidy(s: str) -> str:
         # Drop a comma/semicolon left dangling by a strip, but keep terminators.
@@ -1890,7 +1936,8 @@ def _strip_hallucinations(text: str, speech_seconds: float = None, *,
             stripped = candidate
 
     _try(_STRONG_TAIL_PATTERNS, r"(?:^|(?<=[.!?])|(?<=,))")
-    _try(_WEAK_TAIL_PATTERNS, r"(?:^|(?<=[.!?]))")
+    _try(_WEAK_TAIL_PATTERNS if end_said else _THANKS_TAIL_PATTERNS + _WEAK_TAIL_PATTERNS,
+         r"(?:^|(?<=[.!?]))")
 
     # The join artefact, on evidence that the take ended in silence (see the
     # docstring). On a near-silent take the patterns above already matched
@@ -1914,8 +1961,7 @@ def _strip_hallucinations(text: str, speech_seconds: float = None, *,
     # only discard when the clip was effectively silent.
     if (len(stripped) < len(original)
             and len(stripped.split()) <= 2
-            and speech_seconds is not None
-            and speech_seconds < _NEAR_SILENCE_S):
+            and near_silent):
         return ""
 
     return stripped
@@ -3174,12 +3220,46 @@ class WhisperTranscriber:
         # Nothing in the order worked. Re-raise the last real error, or fall
         # back to whatever single backend was configured at init.
         if last_err is not None:
+            # Every provider failed because it could not be reached (no
+            # connection, or a network that refuses it) and the model on this
+            # computer is downloaded: it hears the dictation, so the words do
+            # not wait for the network (the dictation audit, December 2026).
+            # Not in the alternate-provider retry, and never when a provider
+            # answered with an error of its own (a limit, a key, a fault).
+            if not exclude and plan and len(net_failed) == len(plan):
+                heard = self._offline_local(audio_bytes)
+                if heard is not None:
+                    return heard
             raise last_err
         if self.client is not None:
             _result = self._transcribe_api(audio_bytes)
             self._last_cloud_provider = "openai"
             return _result
         raise RuntimeError("no transcription backend available")
+
+    def _offline_local(self, audio_bytes: bytes):
+        """No provider could be reached: the words from the model on this
+        computer when it is downloaded, else None (the caller keeps the
+        recording, with the network as the reason). The rest of this
+        dictation counts as done here (``_backend`` "local": no alternate
+        provider is tried, and nothing is charged for it); the next one goes
+        to the providers again (_refresh_backend). Never raises."""
+        try:
+            if _local_stt.model_status().get("state") != "ready":
+                return None
+        except Exception:
+            return None
+        try:
+            text = self._transcribe_local(audio_bytes)
+        except Exception as e:      # noqa: BLE001 - the network error is the one to keep
+            _wlog(f"[net] speech: no provider could be reached, and the model on this "
+                  f"computer could not hear it either ({type(e).__name__})")
+            return None
+        _wlog("[net] speech: no provider could be reached; the model on this computer heard it")
+        if self._backend not in LOCAL_BACKENDS:
+            self._cloud_backend = self._backend
+        self._backend = BACKEND_LOCAL
+        return text
 
     # ── Which cloud provider failed, and for how long to leave it alone ──────
 
@@ -3335,8 +3415,11 @@ class WhisperTranscriber:
             # Strip a hallucinated outro PER CHUNK so a fake ending Whisper
             # tacks onto one chunk doesn't land in the middle of the joined
             # transcript. (The trailing strip below still covers chunk N.)
+            # A thanks Groq's segments heard said (a voice under it) is the
+            # speaker's in any piece, and stays.
             part = _strip_hallucinations(
-                heard, speech_seconds=_speech_seconds(ch)
+                heard, speech_seconds=_speech_seconds(ch),
+                end_said=bool(getattr(heard, "end_verified", False)),
             ).strip()
             _wlog(f"[whisper] chunk {idx+1}/{len(chunks)} -> {len(part.split())} words")
             if part:
@@ -3483,7 +3566,11 @@ class WhisperTranscriber:
         self._prompt_sent = False
         # Measured speech and whether a cross-provider retry fired. Surfaced so
         # the quality signals are computed from evidence, not guesses.
+        # ``last_voiced_seconds`` is the strict measure (_voiced_seconds; None
+        # when it could not be taken): with a second or more of it and no
+        # words, the dictation is kept as a card (app.py _process).
         self.last_speech_seconds = 0.0
+        self.last_voiced_seconds = None
         self.last_retry_fired = False
         # Set when a retry produced a longer transcript that was refused as
         # unsafe. The recording is then known to be suspect AND unrecovered,
@@ -3563,10 +3650,17 @@ class WhisperTranscriber:
         # Groq's segments showed a voice under a final thanks, that thanks
         # was said, and the silent end after it is no evidence against it.
         _voiced_s = _voiced_seconds(_profile) if _profile is not None else None
+        self.last_voiced_seconds = _voiced_s
         _heard_said = bool(getattr(raw, "end_verified", False))
+        # The end of the take was spoken when Groq heard a voice under its
+        # final thanks, or when the take ended on the voice (a silent end
+        # shorter than _TAIL_MIN_S): a closing "Thank you." is then the
+        # speaker's (December 2026: it was taken off every dictation).
+        _ended_on_voice = _trailing_s is not None and _trailing_s < _TAIL_MIN_S
         cleaned = _strip_hallucinations(
             raw, speech_seconds=_clip_speech_s, voiced_seconds=_voiced_s,
-            trailing_silence_s=None if _heard_said else _trailing_s)
+            trailing_silence_s=None if _heard_said else _trailing_s,
+            end_said=_heard_said or _ended_on_voice)
         if cleaned != raw:
             # Metadata only — don't print the transcript text (PII; app.log
             # ships in the Download Logs bundle).
@@ -3623,6 +3717,11 @@ class WhisperTranscriber:
                     _voiced_s is None or _voiced_s >= _MIN_VOICED_S):
                 _wlog(f"[whisper] boilerplate-shaped text kept: "
                       f"{_clip_speech_s:.1f}s of measured speech says it is real")
+            elif _is_short_reply(cleaned) and _voiced_s is not None and _voiced_s >= _MIN_VOICED_S:
+                # "OK.", "Thank you.", "Bye." said in a take too short for
+                # the loose measure to reach _NEAR_SILENCE_S: the strict
+                # measure heard a voice for it, and it is pasted.
+                _wlog(f"[whisper] a short reply kept: {_voiced_s:.2f}s of clear voice under it")
             else:
                 print(f"[whisper] Discarded boilerplate hallucination ({len(cleaned)} chars)")
                 self.last_asr_filtered = True
@@ -3731,7 +3830,11 @@ class WhisperTranscriber:
         print("📡 OpenAI Whisper API...")
         upload = _upload_file(audio_bytes)
         try:
-            vocab    = load_vocab()
+            # gpt-transcribe is a GPT language model that reads the prompt as
+            # text: a writing model, so it is not told the words that are or
+            # sound like everyday words ("Nour" for "our"), as Waffler Plus is
+            # not (llm_safe_vocab; the dictation audit, December 2026).
+            vocab    = llm_safe_vocab(load_vocab())
             hint     = vocab_prompt_hint(vocab)
             settings = load_settings()
             lang     = _resolve_language(settings.get("language"))

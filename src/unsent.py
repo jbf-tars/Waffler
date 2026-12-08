@@ -73,8 +73,16 @@ REASON_CANCELLED = "cancelled"
 # Waffler stopped while this was being turned into text. Found again at the
 # next start (src/take_marker.py); like a cancelled one it waits for Try again.
 REASON_INTERRUPTED = "interrupted"
+# A take with a clear voice in it came back with no words (the provider sent
+# nothing, or a filter threw its words away). Kept so it is not lost (the
+# dictation audit, December 2026); it waits for Try again, since a provider
+# that heard nothing once is likely to again, and each try is paid for.
+REASON_NO_WORDS = "no_words"
+# Voice beyond doubt (transcribe_whisper._voiced_seconds) a take must have for
+# an empty answer to be kept as a card: a cough or a brush of the key has less.
+NO_WORDS_MIN_VOICED_S = 1.0
 # Reasons whose recording is kept but is not waiting to be sent by itself.
-_HELD = (REASON_CANCELLED, REASON_INTERRUPTED)
+_HELD = (REASON_CANCELLED, REASON_INTERRUPTED, REASON_NO_WORDS)
 
 
 def classify_reason(error_text: str) -> str:
@@ -89,6 +97,8 @@ def classify_reason(error_text: str) -> str:
         return REASON_CANCELLED
     if lower == REASON_INTERRUPTED:
         return REASON_INTERRUPTED
+    if lower == REASON_NO_WORDS:
+        return REASON_NO_WORDS
     if "deadline" in lower or "took too long" in lower:
         return REASON_TIMEOUT
     if ("403" in text or "401" in text or "access denied" in lower
@@ -118,6 +128,11 @@ def toast_text(reason: str, provider: str = "", saved: bool = True):
                              "if you want it after all.")
     if reason == REASON_INTERRUPTED:
         return ("Recovered", f"{INTERRUPTED_MESSAGE} It's in the Journal.")
+    if reason == REASON_NO_WORDS:
+        # Said whether the service sent nothing or Waffler's filters took its
+        # words for invented ones: either way no words could be made out.
+        return ("No words came back", "Waffler heard you speak but couldn't make out any "
+                                      f"words. {kept}: try again from there.")
     if reason == REASON_LATER:
         return ("Saved for later", f"Waffler will send it when {p} answers. "
                                    f"It's in the Journal.")

@@ -28,6 +28,15 @@ Rules that follow from "on this computer":
 - **Local never falls back to the cloud.** If the model is missing or fails,
   the dictation is kept as a Not sent card (as for any failed dictation) and a
   meeting keeps its audio; nothing is uploaded, even when keys are present.
+- **The cloud falls back to the model here only when no provider can be
+  reached** (the dictation audit, December 2026): with `"cloud"` saved, a
+  dictation every provider failed because it could not be reached (no
+  connection, or a network that refuses it, such as a VPN) is heard by the
+  model on this computer when it is downloaded, instead of waiting as a Not
+  sent card. A provider that answered with an error of its own (a limit, a
+  key) never sends it here, and the next dictation goes to the providers
+  again (`transcribe_whisper.WhisperTranscriber._offline_local`). Dictation
+  only; meetings are unchanged.
 - The mode is read again for every recording, so a change applies to the next
   dictation without a restart.
 - Saving `"cloud"` with no Groq or OpenAI key is refused with a sentence.

@@ -280,8 +280,24 @@ class MeetingsController:
         except Exception:  # noqa: BLE001
             return {}
 
+    def _engine_or_reason(self):
+        """(the engine, "") or (None, a plain sentence saying why it could
+        not start). Never raises: the hotkey's handler does not catch, and a
+        failure there was said nowhere."""
+        try:
+            return self._svc(), ""
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[meetings] engine not started: {type(e).__name__}: {e}")
+            try:
+                reason = _engine("recorder").db_trouble(e)
+            except Exception:  # noqa: BLE001
+                reason = f"something went wrong ({type(e).__name__})."
+            return None, "Meetings can't start: " + reason
+
     def start(self) -> dict:
-        svc = self._svc()
+        svc, why = self._engine_or_reason()
+        if svc is None:
+            return {"ok": False, "error": why, **self.state()}
         if svc.state().get("recording"):
             return {"ok": True, **self.state()}
         try:
@@ -300,10 +316,16 @@ class MeetingsController:
         return {"ok": True, **self.state()}
 
     def stop(self) -> dict:
-        svc = self._svc()
+        svc, why = self._engine_or_reason()
+        if svc is None:
+            return {"ok": False, "error": why, "note_id": None, **self.state()}
         if not svc.state().get("recording"):
             return {"ok": True, "note_id": None, **self.state()}
-        note = svc.stop_recording()
+        try:
+            note = svc.stop_recording()
+        except Exception as e:  # noqa: BLE001 - the recorder is stopped all the same (Recorder.stop)
+            self._log(f"[meetings] stop: {type(e).__name__}: {e}")
+            note = None
         note_id = note["id"] if note else None
         self._log(f"[meetings] recording finished ({note_id})")
         self._on_change()
@@ -311,6 +333,21 @@ class MeetingsController:
             self._writing.add(note_id)
             self._watch(note_id)
         return {"ok": True, **self.state(), "note_id": note_id}
+
+    def on_input_devices(self, devices) -> None:
+        """The computer's microphones, from the device monitor's poll
+        (src/audio_device_monitor.py on_devices, every 2 s): when the list
+        changes, a meeting's lost microphone is tried again at once
+        (Recorder.devices_changed). Never raises."""
+        try:
+            names = sorted(str(d.get("name") if isinstance(d, dict) else getattr(d, "name", "")) for d in devices or [])
+            if names == getattr(self, "_input_names", None):
+                return
+            self._input_names = names
+            if self._service is not None:
+                self._service.recorder.devices_changed()       # nothing down: nothing happens
+        except Exception:  # noqa: BLE001
+            pass
 
     def toggle(self) -> dict:
         """Start a meeting, or finish the one running. `started` says which.

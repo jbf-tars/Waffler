@@ -93,7 +93,11 @@ def test_the_app_is_the_one_in_front_when_the_key_went_down(tmp_path, in_front):
     in_front["app"] = SLACK                  # the user switched while the words were being made
     entry = _dictate(p, press)
     assert (entry["app"], entry["app_bundle"], entry["category"]) == ("Mail", "com.apple.mail", "email")
-    assert in_front["asked"] == 1, "processing never asks again"
+    # Processing asks twice more, as the take ends and before the paste, only
+    # to decide whether to type the words at all (nothing is typed into an app
+    # the person moved to: tests/test_trust_paste_follows_the_app.py). Neither
+    # look renames the dictation or changes what the clean-up is told.
+    assert in_front["asked"] == 3, "the key-down, the end of the take, the paste"
     assert p.styler.contexts == [MAIL], "the clean-up is told the same app"
 
 

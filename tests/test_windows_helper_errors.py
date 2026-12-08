@@ -9,8 +9,10 @@ it to be closed; from source the same command exits at once. MicSource waits
 a meeting the box came up on every try to open it again (1, 2, 5, 10, then
 every 30 s), and falling back to the default microphone took 8 s longer.
 
-Two fixes: the helper says why on stderr and exits, as it does when a device
-goes away; and the built app never shows that box for any helper mode.
+The fix: the helper says why on stderr and exits (code 2), as it does when a
+device goes away. The spec's disable_windowed_traceback only takes the
+traceback out of PyInstaller's box; it does not stop the box (checked on
+Windows on 7 Dec 2026), so the helper must catch its own errors.
 """
 import io
 import re
@@ -62,10 +64,10 @@ def test_a_microphone_that_will_not_start_is_said_too(monkeypatch):
     assert err.startswith("error ") and "host error" in err, err
 
 
-def test_the_built_windows_app_never_shows_pyinstallers_error_box():
-    """`disable_windowed_traceback`: an error that escapes in any mode of the
-    built app (a helper, the connector, the self-check) ends that process
-    instead of showing a box and waiting for someone to close it."""
+def test_the_built_windows_app_keeps_tracebacks_out_of_pyinstallers_box():
+    """`disable_windowed_traceback`: the box PyInstaller shows for an error that
+    escapes app.py carries no traceback. (It still shows the box: that is why
+    the helpers catch their own errors, tested above.)"""
     spec = (ROOT / "Waffler_windows.spec").read_text(encoding="utf-8")
     exe = spec[spec.index("exe = EXE("):]
     exe = exe[:exe.index("\n)")]

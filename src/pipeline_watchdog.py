@@ -155,6 +155,42 @@ def elapsed_label(seconds: float) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}:{s % 60:02d}"
 
 
+class StageClock:
+    """Where one dictation's time went, from the key coming up: each mark is
+    the milliseconds since the one before, and ``line`` puts them on one line
+    for app.log. Numbers only, never a word. ``words_ms`` is the moment the
+    paste reported: what the person waits for (the dictation audit, December
+    2026: only speech to text, clean-up and paste were logged, so the rest of
+    the wait could not be seen)."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._start = self._last = clock()
+        self._parts = []
+        self.words_ms = None
+
+    def mark(self, name: str) -> float:
+        """End the stage ``name`` now; returns its milliseconds."""
+        now = self._clock()
+        ms = (now - self._last) * 1000.0
+        self._parts.append((name, ms))
+        self._last = now
+        return ms
+
+    def total_ms(self) -> float:
+        return (self._clock() - self._start) * 1000.0
+
+    def words_ready(self) -> None:
+        """The paste has reported: the words are in the app (or on the
+        clipboard)."""
+        self.words_ms = self.total_ms()
+
+    def line(self) -> str:
+        parts = " ".join(f"{name}={ms:.0f}ms" for name, ms in self._parts)
+        words = "" if self.words_ms is None else f" key-up-to-words={self.words_ms:.0f}ms"
+        return f"[pipeline] timing: {parts}{words} total={(self._last - self._start) * 1000.0:.0f}ms"
+
+
 def _run_callback(fn, value, error):
     try:
         fn(value, error)

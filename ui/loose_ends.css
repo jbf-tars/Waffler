@@ -1,0 +1,179 @@
+/* Loose Ends on Home (ui/loose_ends.js): a calm card at the top of the Journal.
+   Built from tokens.css and the shared parts in components.css, in the Atelier
+   look: a white (night: warm brown) card, the quote in the serif, the meta in
+   Inter, honey only as a fill or a light. Hover changes colour, never position. */
+
+.le {
+  --le-hover: color-mix(in srgb, var(--text) 3.5%, transparent);
+  margin: 20px 0 4px;
+  padding: 18px 18px 12px 18px;
+  border-radius: var(--r-card-sm);
+  background: var(--card);
+  box-shadow: 0 0 0 1px var(--ring), 0 1px 2px rgba(12, 10, 9, 0.04);
+  transition: box-shadow var(--dur-ui) var(--ease);
+}
+.le[hidden] { display: none; }
+.le.is-flash { box-shadow: 0 0 0 2px var(--honey), 0 1px 2px rgba(12, 10, 9, 0.04); }
+
+/* The title row: the waffle, "Loose ends", how many are open. */
+.le-head { display: flex; align-items: center; gap: 10px; padding-left: 4px; }
+.le-mark { display: inline-flex; width: 20px; height: 20px; flex: none; }
+.le-title { margin: 0; font: 400 21px/1.2 var(--f-serif); letter-spacing: -0.012em; color: var(--text); }
+.le-count {
+  margin-left: auto;
+  display: inline-flex; align-items: center; height: 22px; padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--honey-wash);
+  box-shadow: inset 0 0 0 1px rgba(196, 138, 46, 0.35);
+  color: var(--accent-ink);
+  font: 500 12px/1 var(--f-ui); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.le-sub { margin: 4px 0 0 34px; font: var(--t-desc); color: var(--muted); }
+
+/* Today, This week, Later, No date. */
+.le-group { margin-top: 12px; }
+.le-gt { margin: 0 0 2px 34px; font: 500 11.5px/1 var(--f-ui); letter-spacing: 0.01em; color: var(--muted); }
+.le-list { list-style: none; margin: 0; padding: 0; }
+
+/* One promise: the circle (Done), the words and where they came from, the answers. */
+.le-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+  padding: 10px 8px 10px 4px;
+  border-radius: 10px;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.le-item + .le-item::before {
+  content: ""; position: absolute; top: 0; left: 38px; right: 8px; height: 1px; background: var(--line);
+}
+.le-item:hover, .le-item:focus-within, .le-item.is-open { background: var(--le-hover); }
+.le-item:hover::before, .le-item:hover + .le-item::before,
+.le-item:focus-within::before, .le-item:focus-within + .le-item::before,
+.le-item.is-open::before, .le-item.is-open + .le-item::before { display: none; }
+
+.le-check {
+  display: grid; place-items: center;
+  width: 20px; height: 20px; margin: 3px 0 0 5px; padding: 0;
+  border: 0; border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--ring-ctl);
+  color: transparent;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.le-check .ic { width: 12px; height: 12px; stroke-width: 2.6; }
+.le-check:hover, .le-check:focus-visible { background: var(--honey-wash); box-shadow: inset 0 0 0 1.5px var(--honey-deep); color: var(--honey-deep); }
+
+.le-body { min-width: 0; }
+.le-quote {
+  display: block; max-width: 72ch; margin: 0; padding: 0;
+  border: 0; background: none; text-align: start; cursor: pointer;
+  font: 400 15.5px/1.5 var(--f-serif); letter-spacing: 0; color: var(--text);
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+  transition: text-decoration-color var(--dur-fast) var(--ease);
+}
+.le-quote:hover, .le-quote[aria-expanded="true"] { text-decoration-color: var(--dots); }
+.le-quote:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+
+.le-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; margin-top: 4px; font: 400 12.5px/1.45 var(--f-ui); color: var(--muted); }
+.le-to { color: var(--text-2); font-weight: 500; }
+.le-due { color: var(--text-2); }
+.le-due.is-today, .le-due.is-late {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+  border-radius: var(--r-pill); background: var(--honey-tint); color: var(--text); font-weight: 500;
+}
+.le-due.is-today::before { content: ""; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--honey-deep); }
+.le-dot { width: 3px; height: 3px; border-radius: 50%; background: var(--faint); flex: none; }
+
+/* The answers: shown on hover and on focus, as the Journal's are. */
+.le-acts { display: flex; align-items: center; gap: 2px; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.le-item:hover .le-acts, .le-item:focus-within .le-acts, .le-item.is-open .le-acts { opacity: 1; }
+.le-act {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 9px;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--text-2); font: 500 12.5px/1 var(--f-ui); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.le-act .ic { width: 14px; height: 14px; }
+.le-act:hover, .le-act.is-on { background: var(--card); color: var(--text); box-shadow: var(--shadow-btn); }
+
+/* An open panel under a promise: Remind me, Draft it, or where it came from. */
+.le-panel { margin-top: 12px; }
+.le-pt { font: 500 12px/1.3 var(--f-ui); color: var(--muted); }
+.le-remind { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.le-remind .le-pt { margin-right: 2px; }
+.le-chip {
+  height: 30px; padding: 0 13px;
+  border: 0; border-radius: var(--r-pill);
+  background: var(--btn-sec-bg); box-shadow: var(--shadow-btn);
+  color: var(--text); font: 500 12.5px/1 var(--f-ui); cursor: pointer;
+}
+.le-chip:hover { background: var(--btn-sec-hover); }
+.le-pick { display: inline-flex; }
+.le-date { height: 30px; padding: 0 10px; font: 400 12.5px var(--f-ui); width: auto; border-radius: var(--r-pill); }
+
+.le-draft { display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.le-ta { display: block; width: 100%; height: auto; min-height: 128px; padding: 11px 13px; resize: vertical; font: 400 14px/1.6 var(--f-ui); }
+.le-draft-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.le-note { font: var(--t-desc); color: var(--muted); }
+.le-draft-a { display: flex; align-items: center; gap: 8px; }
+
+.le-src-peek {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  max-width: 660px; padding: 12px 14px;
+  border-radius: 12px; background: var(--card); box-shadow: 0 0 0 1px var(--ring);
+}
+.le-peek-text { margin: 0; font: 400 14px/1.6 var(--f-ui); color: var(--text-2); }
+.le-peek-text mark { padding: 1px 3px; border-radius: 4px; background: var(--honey-tint); color: var(--text); }
+.le-line { display: grid; grid-template-columns: 54px minmax(0, 1fr); column-gap: 8px; margin: 0; font: 400 13.5px/1.55 var(--f-ui); color: var(--muted); }
+.le-line.is-it { color: var(--text); }
+.le-line.is-it .le-who { color: var(--accent-ink); }
+.le-who { font-weight: 500; color: var(--text-2); }
+
+/* "Looks done?": a later dictation or meeting seems to say it was kept. */
+.le-kept {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  margin-top: 10px; padding: 9px 12px; border-radius: 10px;
+  background: var(--honey-wash); box-shadow: inset 0 0 0 1px rgba(196, 138, 46, 0.35);
+  font: 400 13px/1.45 var(--f-ui); color: var(--text);
+}
+.le-kept-a { display: flex; align-items: center; gap: 12px; }
+.le-kept-t b { font-weight: 500; }
+
+.le-link {
+  padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--text); font: 500 12.5px/1.4 var(--f-ui);
+  text-decoration: underline; text-decoration-color: var(--dots); text-underline-offset: 3px;
+}
+.le-link:hover { text-decoration-color: currentColor; }
+
+/* Done, Not a promise, Remind me: the line says so, with Undo, for a moment. */
+.le-item.is-gone { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px 8px 10px 38px; font: 400 13px/1.4 var(--f-ui); color: var(--text-2); }
+.le-undo-solo { display: flex; align-items: center; gap: 10px; padding: 10px 8px 4px 38px; font: 400 13px/1.4 var(--f-ui); color: var(--text-2); }
+
+.le-more { margin: 8px 0 2px 34px; padding: 4px 0; border: 0; background: none; color: var(--muted); font: 500 12.5px/1 var(--f-ui); cursor: pointer; }
+.le-more:hover { color: var(--text); }
+.le-foot { margin: 10px 0 2px 34px; font: var(--t-desc); color: var(--muted); }
+.le-foot .le-link { color: var(--text-2); font-size: 12.5px; }
+.le-wait { margin: 0; font: var(--t-desc); color: var(--accent-ink); }
+.le-err { margin: 0; font: var(--t-desc); color: var(--danger); }
+
+/* Nothing open: the empty waffle, the title and one sentence. */
+.le-empty { display: flex; align-items: flex-start; gap: 16px; padding: 2px 4px 4px; }
+.le-empty-mark { display: inline-flex; flex: none; margin-top: 3px; }
+.le-empty-b { min-width: 0; }
+.le-empty-t { margin: 4px 0 0; max-width: 54ch; font: 400 15.5px/1.55 var(--f-serif); color: var(--text-2); }
+.le-empty-d { margin: 6px 0 0; font: var(--t-desc); color: var(--muted); }
+.le-look { margin-top: 12px; }
+
+@media (max-width: 760px) {
+  .le-item { grid-template-columns: 30px minmax(0, 1fr); }
+  .le-acts { grid-column: 2; flex-wrap: wrap; margin-top: 6px; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .le, .le-item, .le-check, .le-acts, .le-act, .le-quote { transition: none; }
+}

@@ -75,7 +75,7 @@ def test_handshake_lists_the_tools_and_ignores_notifications(home):
     assert names == ["search_meetings", "get_latest_meeting", "get_meetings", "get_meeting_transcript",
                      "search_transcripts", "list_meeting_folders", "create_meeting_folder",
                      "rename_meeting_folder", "move_meetings_to_folder", "import_meeting",
-                     "get_recent_dictations", "search_dictations"]
+                     "get_recent_dictations", "search_dictations", "get_loose_ends"]
     for tool in replies[2]["result"]["tools"]:
         assert tool["inputSchema"]["type"] == "object"
         # Four tools file and bring in (tests/test_claude_organise_import.py); the rest only read.

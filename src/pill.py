@@ -396,6 +396,9 @@ TABLE = (
          _from_caller("choose_microphone", default=MIC_ACTION)),
     _Row("Your microphone is set low", TIP, "Mic is set low", "Fix",
          _from_caller("open_sound", default="open_sound_input")),
+    # Loose Ends' morning reminder (src/loose_ends_app.py nudge_text).
+    _Row(re.compile(r"^\d+ loose ends? (?:for today|to look at)$"), TIP, lambda m, _b: m.group(0), "Show",
+         _from_caller("loose_ends_show", default="loose_ends_show")),
 )
 
 

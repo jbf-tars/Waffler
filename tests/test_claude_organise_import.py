@@ -189,7 +189,7 @@ def test_no_tool_deletes_or_rewrites(store):
     assert set(names) == {"search_meetings", "get_latest_meeting", "get_meetings", "get_meeting_transcript",
                           "search_transcripts", "list_meeting_folders", "create_meeting_folder",
                           "rename_meeting_folder", "move_meetings_to_folder", "import_meeting",
-                          "get_recent_dictations", "search_dictations"}
+                          "get_recent_dictations", "search_dictations", "get_loose_ends"}
     assert set(cc.WRITES) == {"create_meeting_folder", "rename_meeting_folder", "move_meetings_to_folder",
                               "import_meeting"}
     assert not [n for n in names if any(w in n for w in ("delete", "remove", "update", "edit", "write"))]

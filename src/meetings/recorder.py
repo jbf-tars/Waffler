@@ -33,14 +33,66 @@ _TICK_S = 0.2
 TAIL_EVERY_S = 5.0
 # A source that has handed over nothing for this long (a microphone gives
 # sound even in a quiet room) has died: it is started again, waiting longer
-# after each failed try.
+# after each failed try, ten seconds at most: a microphone plugged back in
+# waited up to half a minute more, and that much of "Me" was lost. A change in
+# the computer's list of microphones tries at once (devices_changed).
 STALL_S = 3.0
-RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0, 30.0)
+RESTART_AFTER_S = (1.0, 2.0, 5.0, 10.0)
 # A source started again within this long is not mentioned at all: Zoom or
 # Teams switching AirPods to call mode drops the microphone for a moment.
 # Only one still gone after this is shown as lost.
 LOST_NOTICE_S = 5.0
 _LABEL = {"mic": "Microphone", "system": "System audio"}
+# Computer sound fills a gap in what it hears with silence, to stay in step
+# with the microphone (nothing playing sends nothing). A gap longer than this
+# is not filled whole: it only happens when Waffler could not run at all (on
+# Windows the clock keeps counting while the computer sleeps), and twelve
+# hours asleep would otherwise ask for twelve hours of silence at once (8 GB).
+MAX_FILL_S = 30.0
+# The same for a source that comes back with no other source to line up
+# with: the gap it left is filled with silence up to this long, and the
+# meeting says nothing was recorded for the rest.
+MAX_GAP_S = 600.0
+ASLEEP = "Nothing was recorded for {gap} (the computer may have been asleep)."
+# Windows: how often computer sound checks the default output is still the
+# device whose loopback it records (headphones plugged in move the sound).
+OUTPUT_CHECK_S = 2.0
+# A microphone that sends nothing but digital silence (exactly zero: muted,
+# or its permission taken away, which macOS answers with zeros) for this long
+# is said while the meeting runs. A real microphone in a quiet room always
+# has some noise of its own, so it is never taken for this.
+SILENT_MIC_S = 20.0
+MIC_SILENT = ("The microphone is sending no sound at all. Check it isn't muted, and that "
+              "Waffler is allowed to use it.")
+# After the transcription service fails during a meeting (down, busy,
+# refusing the key), chunks wait on disk this long before the next is sent:
+# with a service that hangs, each chunk took up to sixteen minutes of tries
+# and the meeting was finished hours after it ended.
+LIVE_REST_S = 60.0
+# Shown once when the recording's own loop keeps failing (it carries on).
+RECORDING_TROUBLE = ("Something keeps going wrong while recording. What was recorded so far is "
+                     "saved; stop and start again if this stays.")
+_TROUBLE_TICKS = 25                     # failed ticks in a row (5 s) before saying so
+
+
+def _fill_gap(src, data: np.ndarray) -> np.ndarray:
+    """Computer sound (SystemSource, MacSystemSource): silence where nothing
+    played, so this source stays in step with the microphone. A gap longer
+    than MAX_FILL_S (Waffler could not run: the computer slept) is filled
+    only that far and the rest is let go, never allocated."""
+    src._received += len(data)
+    expected = int((time.monotonic() - src._t0) * src._rate)
+    missing = expected - src._received
+    if missing > src._rate * MAX_FILL_S:
+        skipped = missing - int(src._rate * MAX_FILL_S)
+        src._received += skipped                 # not heard and not filled: the computer was away
+        missing -= skipped
+    if missing > src._rate * 0.3:                # nothing was playing: fill the gap
+        pad = missing - int(src._rate * 0.1)
+        data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
+            else np.zeros(pad, dtype=np.float32)
+        src._received += pad
+    return src._resampler.feed(data)
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -279,14 +331,49 @@ class SystemSource(Source):
                                      stream_callback=self._callback)
         self._t0 = time.monotonic()
         self._received = 0
+        self._output = str(dev.get("name") or "")         # "Speakers (...) [Loopback]"
+        self._checked_at = time.monotonic()
+
+    @staticmethod
+    def _default_output() -> str | None:
+        """Windows' default output device's name now, or None when it cannot
+        be read. Only reads (src/quiet_mic.py's COM helpers). Never raises."""
+        try:
+            try:
+                import quiet_mic
+            except ImportError:
+                from src import quiet_mic
+            return quiet_mic.read_default_output_name()
+        except Exception:  # noqa: BLE001
+            return None
 
     def dead(self) -> str:
-        """The loopback stream stopped (the output device went away)."""
+        """The loopback stream stopped (the output device went away), or the
+        default output is another device now (headphones plugged in): the
+        loopback of the old one hears nothing, so it is started again on
+        the new one. Looked at every OUTPUT_CHECK_S."""
         try:
             if self._stream is not None and not self._stream.is_active():
                 return "System audio stopped."
         except Exception:  # noqa: BLE001
             return "System audio stopped."
+        output = getattr(self, "_output", "")
+        if self._stream is not None and output and \
+                time.monotonic() - getattr(self, "_checked_at", 0.0) >= OUTPUT_CHECK_S:
+            self._checked_at = time.monotonic()
+            now = self._default_output()
+            if now and not output.startswith(now):
+                return "System audio moved to another output."
+        return ""
+
+    def restart(self) -> str:
+        """Open the default output's loopback again; says which when it is
+        another device than before."""
+        before = getattr(self, "_output", "")
+        Source.restart(self)
+        after = getattr(self, "_output", "")
+        if before and after and after != before:
+            return "now from " + after.replace(" [Loopback]", "")
         return ""
 
     def stop(self) -> None:
@@ -304,15 +391,7 @@ class SystemSource(Source):
         with self._lock:
             blocks, self._blocks = self._blocks, []
         data = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
-        self._received += len(data)
-        expected = int((time.monotonic() - self._t0) * self._rate)
-        missing = expected - self._received
-        if missing > self._rate * 0.3:           # nothing was playing: fill the gap
-            pad = missing - int(self._rate * 0.1)
-            data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
-                else np.zeros(pad, dtype=np.float32)
-            self._received += pad
-        return self._resampler.feed(data)
+        return _fill_gap(self, data)              # nothing was playing: silence in its place
 
 
 def _mac_helper_path():
@@ -465,15 +544,7 @@ class MacSystemSource(Source):
         with self._lock:
             blocks, self._blocks = self._blocks, []
         data = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float32)
-        self._received += len(data)
-        expected = int((time.monotonic() - self._t0) * self._rate)
-        missing = expected - self._received
-        if missing > self._rate * 0.3:
-            pad = missing - int(self._rate * 0.1)
-            data = np.concatenate([np.zeros(pad, dtype=np.float32), data]) if len(data) \
-                else np.zeros(pad, dtype=np.float32)
-            self._received += pad
-        return self._resampler.feed(data)
+        return _fill_gap(self, data)
 
 
 def list_microphones() -> list[dict]:
@@ -582,18 +653,44 @@ def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tu
     """A cut chunk's sources with voice, saved as .wait.flac files: written
     down later from the disk, so a crash or a slow transcriber never loses
     them. Returns (files, audio that could not be saved and is held in
-    memory instead)."""
+    memory instead). Never raises: a disk too full even for the note's
+    folder (a new folder needs room too) leaves that audio in memory, as a
+    full disk does for the file itself."""
     files, unsaved = {}, {}
     for name, samples in audio.items():
-        if audioproc.voiced_seconds(samples) < 0.3:
-            continue                                   # silence is never kept or sent
-        path = audio_dir(note_id) / (chunk_name(session_n, start_s, name) + ".wait.flac")
         try:
+            if audioproc.voiced_seconds(samples) < 0.3:
+                continue                               # silence is never kept or sent
+        except Exception:  # noqa: BLE001 - cannot tell: kept, as if it had voice
+            pass
+        try:
+            path = audio_dir(note_id) / (chunk_name(session_n, start_s, name) + ".wait.flac")
             _save(path, samples)
             files[name] = path
         except Exception:  # noqa: BLE001 - a full disk: kept in memory, written down all the same
             unsaved[name] = samples
     return files, unsaved
+
+
+# What a recording says while some of its audio is held in memory because it
+# could not be saved, and what the meeting says after it if that is still so.
+UNSAVED_WARNING = "Couldn't save the meeting's audio to disk. Check there is free space."
+UNSAVED = ("Part of this meeting's audio couldn't be saved: the disk may be full. Keep Waffler "
+           "open and free some space, and it is saved and written down then.")
+
+
+@dataclass(eq=False)
+class _Unsaved:
+    """Audio of a chunk that could not be saved, held until it can be."""
+    note_id: str
+    session_n: int
+    start_s: float
+    source: str
+    samples: np.ndarray
+
+    @property
+    def stem(self) -> str:
+        return chunk_name(self.session_n, self.start_s, self.source)
 
 
 @dataclass
@@ -632,6 +729,9 @@ class Recorder:
         self._session_id = ""
         self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
         self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
+        self._kept_tails: set[Path] = set()    # old ones whose chunk is held in memory (a full disk)
+        self._mic_zero_since: float | None = None   # when the microphone began sending exact zeros
+        self._live_rest_until = 0.0            # chunks wait on disk until then (the service just failed)
         self._tail_at = 0.0
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -640,6 +740,18 @@ class Recorder:
         self._pending_lock = threading.Lock()
         self._finishing: set[str] = set()
         self._closed = False
+        # Audio that could not be saved (a full disk), held until it can be
+        # (flush_unsaved), so it is never dropped while Waffler is open.
+        self._unsaved: list[_Unsaved] = []
+        self._unsaved_lock = threading.Lock()
+        self._flush_lock = threading.Lock()
+        self._flushed_at = 0.0
+        # A recording's end the database refused (locked, full): {note id:
+        # (session id, length)}, put right before the meeting is finished.
+        self._end_later: dict[str, tuple[str, float]] = {}
+        # start() and stop() one at a time: two at once shared one recorder's
+        # buffers (two notes recording into one, or a chunk cut twice).
+        self._life = threading.RLock()
         self._worker = threading.Thread(target=self._work, daemon=True, name="natter-transcribe")
         self._worker.start()
         self.warnings: list[str] = []
@@ -690,12 +802,15 @@ class Recorder:
         elapsed = (time.monotonic() - s.started) if s.recording else 0.0
         with self._pending_lock:
             pending = self._pending
+        # Copies taken in one step (list(), dict()): the recording's own
+        # thread changes these while the page or the hotkey asks, and
+        # iterating one as it changes raised, failing that request.
+        down = list(self._down.items())
         return {"recording": s.recording, "note_id": s.note_id, "session_n": s.session_n,
                 "elapsed_s": round(elapsed, 1), "note_elapsed_s": round(s.offset_s + elapsed, 1),
                 "levels": dict(s.levels), "pending_chunks": pending, "error": s.error,
-                "sources": [src.name for src in self._sources] if s.recording else [],
-                "sources_down": sorted(n for n, d in self._down.items() if d.get("told"))
-                if s.recording else [],
+                "sources": [src.name for src in list(self._sources)] if s.recording else [],
+                "sources_down": sorted(n for n, d in down if d.get("told")) if s.recording else [],
                 "warnings": list(self.warnings), "progress": dict(self.progress)}
 
     def say_part(self, note_id: str):
@@ -718,12 +833,23 @@ class Recorder:
 
     def busy_any(self) -> bool:
         """True while any chunk waits for the transcriber or any note is
-        being finished (its last part written down)."""
+        being finished (its last part written down), or audio is held in
+        memory because it could not be saved: an update or a restart then
+        waits (src/safe_exit.py), as ending the process would lose it."""
         with self._pending_lock:
-            return self._pending > 0 or bool(self._finishing)
+            if self._pending > 0 or self._finishing:
+                return True
+        return bool(self._unsaved)
 
     # start / stop ------------------------------------------------------------
     def start(self, note_id: str) -> dict:
+        """Start recording into a note. One start or stop at a time: a second
+        start while the first is still opening its sources (that takes
+        seconds) waits, then finds it recording."""
+        with self._life:
+            return self._start(note_id)
+
+    def _start(self, note_id: str) -> dict:
         if self._state.recording:
             raise RuntimeError("Already recording.")
         settings = self.store.settings()
@@ -751,17 +877,35 @@ class Recorder:
         for t in threads:
             t.join()
         started = [s for i, s in enumerate(sources) if i in opened]
+        # A source that failed to open is tried again while the meeting runs
+        # (slow to start after a cold boot, busy for a moment), as one lost
+        # mid-meeting is, unless it was refused for good (Screen Recording
+        # not allowed: the helper says "permission: ...").
+        again: dict[str, str] = {}
         for i, src in enumerate(sources):
             if i in failed:
                 e = failed[i]
                 label = "microphone" if src.name == "mic" else "system audio"
                 detail = str(e).strip()           # the Mac helper says what to allow, in plain words
-                self.warnings.append(f"Couldn't open the {label}: {detail}" if detail
-                                     else f"Couldn't open the {label} ({type(e).__name__}).")
+                warning = (f"Couldn't open the {label}: {detail}" if detail
+                           else f"Couldn't open the {label} ({type(e).__name__}).")
+                self.warnings.append(warning)
+                if not detail.lower().startswith("permission"):
+                    again[src.name] = warning
         if not started:
             raise RuntimeError("No audio input could be opened. Check your microphone.")
-        session = self.store.start_session(note_id)
-        self._sources = started
+        try:
+            session = self.store.start_session(note_id)
+            self.store.update_note(note_id, status="recording", error="")
+        except Exception as e:  # noqa: BLE001 - nothing recorded yet: say why, leave no helper running
+            for src in started:
+                try:
+                    src.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise RuntimeError("The meeting couldn't start: " + db_trouble(e)) from e
+        retry = [s for i, s in enumerate(sources) if i in failed and s.name in again]
+        self._sources = started + retry
         first = min(opened.values())
         # A source's first sample is the moment it opened: one that opened
         # later begins with silence for the time it was not yet listening,
@@ -769,12 +913,16 @@ class Recorder:
         self._buffers = {s.name: np.zeros(int(round((opened[i] - first) * RATE)), dtype=np.float32)
                          for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
-        self._last_heard = {s.name: time.monotonic() for s in started}
-        self._down = {}
+        now = time.monotonic()
+        self._last_heard = {s.name: now for s in self._sources}
+        self._mic_zero_since = None
+        # Down from the start: _supervise opens it again, waiting longer after
+        # each try, and its warning goes when it gives sound.
+        self._down = {s.name: {"tries": 1, "next_at": now + RESTART_AFTER_S[0], "busy": False, "back": None,
+                               "since": now, "told": True, "warning": again[s.name]} for s in retry}
         self._session_id = session["id"]
         self._state = RecState(recording=True, note_id=note_id, session_n=session["n"],
                                started=time.monotonic(), offset_s=session["offset_s"])
-        self.store.update_note(note_id, status="recording", error="")
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True, name="natter-record")
         self._thread.start()
@@ -797,9 +945,19 @@ class Recorder:
         return True
 
     def stop(self) -> dict:
-        if not self._state.recording:
-            return self.state()
+        """End the recording. Whatever goes wrong on the way (a full disk, the
+        database refusing a write), the recorder is left stopped, never
+        "recording" with nothing coming in, and what was heard is saved or
+        held (flush_unsaved). Pressed twice, or at once from two places, it
+        ends the recording once."""
+        with self._life:
+            if not self._state.recording:
+                return self.state()
+            return self._stop_recording()
+
+    def _stop_recording(self) -> dict:
         note_id = self._state.note_id
+        session_id = self._session_id
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=10)
@@ -808,19 +966,149 @@ class Recorder:
                 src.stop()
             except Exception:
                 pass
-        self._collect()
-        length = self._available()
         self._finishing.add(note_id)
-        if length > 0:
-            self._cut(length)
+        try:
+            self._collect()
+            self._take_back_held()
+            # The last chunk takes all of every source: one ahead of another
+            # (computer sound arrives a little later) keeps its last words,
+            # and the one behind is filled with silence (_cut).
+            length = max((len(b) for b in self._buffers.values()), default=0)
+            if length > 0:
+                self._cut(length)
+        except Exception:  # noqa: BLE001 - what could not be cut stays in memory below
+            self._hold_buffers()
         self._drop_tails()
         duration = self._state.offset_s + self._consumed / RATE
-        self.store.end_session(self._session_id, note_id, duration)
-        self.store.update_note(note_id, status="processing")
         self._state = RecState()
         self._sources = []
+        self._thread = None
+        try:
+            self.store.end_session(session_id, note_id, duration)
+            self.store.update_note(note_id, status="processing")
+        except Exception:  # noqa: BLE001 - the database refused (locked, full): put right before finishing
+            self._end_later[note_id] = (session_id, duration)
+        self.flush_unsaved()
         self._jobs.put(("done", note_id))
         return self.state()
+
+    def _take_back_held(self) -> None:
+        """At stop: sound a source gave after it was started again, not yet
+        lined up with the others (_supervise does that on the next tick), is
+        put after the others' audio instead of being lost."""
+        for name, down in list(self._down.items()):
+            held = down.get("held")
+            if not held:
+                continue
+            try:
+                audio = np.concatenate(held)
+            except Exception:  # noqa: BLE001
+                continue
+            buf = self._buffers.get(name, np.zeros(0, dtype=np.float32))
+            others = [len(b) for n, b in self._buffers.items() if n != name and n not in self._down]
+            target = max(others) if others else len(buf) + len(audio)
+            gap = max(0, target - len(audio) - len(buf))
+            self._buffers[name] = np.concatenate([buf, np.zeros(gap, dtype=np.float32), audio])
+            down["held"] = []
+
+    def _hold_buffers(self) -> None:
+        """What is in the buffers, held as unsaved audio: cutting it failed."""
+        try:
+            start_s = self._state.offset_s + self._consumed / RATE
+            audio = {n: b for n, b in self._buffers.items() if len(b)}
+            self._hold(self._state.note_id, self._state.session_n, start_s, audio)
+            self._consumed += max((len(b) for b in self._buffers.values()), default=0)
+            self._buffers = {n: np.zeros(0, dtype=np.float32) for n in self._buffers}
+        except Exception:  # noqa: BLE001
+            pass
+
+    # audio that could not be saved -----------------------------------------
+    def _hold(self, note_id: str, session_n: int, start_s: float, audio: dict) -> None:
+        """Keep audio that could not be saved until flush_unsaved saves it.
+        A chunk already held is not held twice."""
+        if not audio:
+            return
+        with self._unsaved_lock:
+            for name, samples in audio.items():
+                u = _Unsaved(note_id, session_n, start_s, name, samples)
+                if not any(h.note_id == note_id and h.stem == u.stem for h in self._unsaved):
+                    self._unsaved.append(u)
+
+    def unsaved(self, note_id: str | None = None, waiting_only: bool = False) -> int:
+        """How many chunks of audio are held in memory because they could not
+        be saved (of one note, when given). `waiting_only`: only those whose
+        words are not stored yet (the transcript is short without them)."""
+        with self._unsaved_lock:
+            items = [u for u in self._unsaved if note_id is None or u.note_id == note_id]
+        if not waiting_only:
+            return len(items)
+        n = 0
+        for u in items:
+            try:
+                n += not self.store.chunks_written(u.note_id, [u.stem])
+            except Exception:  # noqa: BLE001
+                n += 1
+        return n
+
+    def flush_unsaved(self) -> int:
+        """Save the audio held in memory, if the disk takes it now: as a chunk
+        waiting to be written down, or as a plain chunk when its words are
+        stored already (dropped then if audio is not kept). A meeting whose
+        recording has ended and whose audio now waits on disk is finished
+        (its waiting chunks written down, then its notes). Returns how many
+        are still held. Never raises. One at a time (the recording's loop,
+        the worker and Stop all call it): two never write one file at once."""
+        with self._flush_lock:
+            return self._flush_unsaved()
+
+    def _flush_unsaved(self) -> int:
+        with self._unsaved_lock:
+            items = list(self._unsaved)
+        if not items:
+            return 0
+        self._flushed_at = time.monotonic()
+        saved, finished = [], set()
+        for u in items:
+            try:
+                note = self.store.get_note(u.note_id)
+                if not note or note["deleted"]:
+                    saved.append(u)                    # the meeting is gone: nothing to keep
+                    continue
+                written = bool(self.store.chunks_written(u.note_id, [u.stem]))
+                if written and not self.store.settings().get("keep_audio", True):
+                    saved.append(u)
+                    continue
+                _save(audio_dir(u.note_id) / (u.stem + (".flac" if written else ".wait.flac")), u.samples)
+                saved.append(u)
+                if not written:
+                    finished.add(u.note_id)
+            except Exception:  # noqa: BLE001 - still no room: tried again later
+                continue
+        with self._unsaved_lock:
+            self._unsaved = [u for u in self._unsaved if not any(u is s for s in saved)]
+            left = len(self._unsaved)
+        if not left:
+            for tail in list(self._kept_tails):        # their audio is in chunks on disk now
+                try:
+                    tail.unlink(missing_ok=True)
+                    self._kept_tails.discard(tail)
+                except OSError:
+                    pass
+            if UNSAVED_WARNING in self.warnings:
+                self.warnings.remove(UNSAVED_WARNING)  # all of it is on disk now
+                self._changed()
+        recording = self._state.note_id if self._state.recording else ""
+        for note_id in finished - {recording}:
+            if note_id not in self._finishing and not self.unsaved(note_id, waiting_only=True):
+                self.finish_later(note_id)             # its audio waits on disk now: written down
+        return left
+
+    def _changed(self) -> None:
+        if self._on_warning:
+            try:
+                self._on_warning()
+            except Exception:  # noqa: BLE001
+                pass
 
     # capture loop --------------------------------------------------------------
     def _collect(self) -> None:
@@ -845,8 +1133,25 @@ class Recorder:
                 self._last_heard[src.name] = time.monotonic()
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
+                if src.name == "mic":
+                    self._watch_for_zeros(new)
             else:
                 self._state.levels[src.name] = self._state.levels.get(src.name, 0.0) * 0.6
+
+    def _watch_for_zeros(self, new: np.ndarray) -> None:
+        """A microphone sending exact zeros for SILENT_MIC_S (muted, or its
+        permission taken away) is said; the warning goes when sound comes."""
+        now = time.monotonic()
+        if not np.any(new):
+            if self._mic_zero_since is None:
+                self._mic_zero_since = now
+            elif now - self._mic_zero_since >= SILENT_MIC_S and MIC_SILENT not in self.warnings:
+                self._warn(MIC_SILENT)
+            return
+        self._mic_zero_since = None
+        if MIC_SILENT in self.warnings:
+            self.warnings.remove(MIC_SILENT)
+            self._changed()
 
     def _available(self) -> int:
         """Samples every source has. A source that has stalled (a device that
@@ -918,11 +1223,19 @@ class Recorder:
                 target = max(others) if others else \
                     int((now - self._state.started) * RATE) - self._consumed
                 gap = target - len(held) - len(buf)          # the held sound ends now, as the others do
+                if not others and gap > MAX_GAP_S * RATE:
+                    # Nothing to line up with and a gap longer than any lost
+                    # device leaves: the computer slept (Windows counts that
+                    # time). Silence up to MAX_GAP_S, and the meeting says so.
+                    self._warn(ASLEEP.format(gap=clock_text(gap / RATE)))
+                    gap = int(MAX_GAP_S * RATE)
                 self._buffers[name] = np.concatenate(
                     [buf, np.zeros(max(0, gap), dtype=np.float32), held])
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
+                if down.get("warning") in self.warnings:   # it failed to open at the start
+                    self.warnings.remove(down["warning"])
                 if down["told"] or note:                     # a quick silent reconnect says nothing
                     self._warn(f"{label} back: {note}." if note else f"{label} back after a short gap.",
                                drop=lost)
@@ -932,6 +1245,18 @@ class Recorder:
             down["busy"] = True
             threading.Thread(target=self._restart, args=(src, down, self._session_id), daemon=True,
                              name=f"natter-restart-{name}").start()
+
+    def devices_changed(self) -> None:
+        """The computer's list of microphones changed (one plugged in, one
+        taken away): a source that is down is tried again at once, not when
+        its wait is over. Never raises."""
+        now = time.monotonic()
+        for down in list(self._down.values()):
+            try:
+                if not down.get("busy") and down.get("back") is None:
+                    down["next_at"] = min(down.get("next_at", now), now)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _restart(self, src: Source, down: dict, session_id: str = "") -> None:
         try:
@@ -952,15 +1277,24 @@ class Recorder:
         down["back"] = note
 
     def _run(self) -> None:
+        failed = 0
         while not self._stop.wait(_TICK_S):
             try:
                 self._tick()
+                failed = 0
             except Exception:  # noqa: BLE001 - one bad moment never ends the recording
-                pass
+                failed += 1
+                if failed == _TROUBLE_TICKS:           # but one that stays is said, not hidden
+                    self._warn(RECORDING_TROUBLE)
 
     def _tick(self) -> None:
         self._collect()
-        self._supervise()
+        try:
+            self._supervise()
+        except Exception:  # noqa: BLE001 - a source that cannot be started again never stops the cutting
+            pass
+        if self._unsaved and time.monotonic() - self._flushed_at >= TAIL_EVERY_S:
+            self.flush_unsaved()                       # room on the disk again?
         if self._available() >= CHUNK_MAX_S * RATE:
             mix = sum(b[:int(CHUNK_MAX_S * RATE)] if len(b) >= CHUNK_MAX_S * RATE else
                       np.pad(b, (0, int(CHUNK_MAX_S * RATE) - len(b)))
@@ -993,13 +1327,14 @@ class Recorder:
             except Exception:  # noqa: BLE001 - held open (Windows)
                 if _take_over(path) or path in self._tails:
                     saved.add(path)
-        self._retry_stale_tails()
-        for old in self._tails - saved:
-            try:
-                old.unlink(missing_ok=True)
-            except OSError:                            # held open (Windows): tried again next time
-                saved.add(old)
+        # The tails saved before, under an older start (a chunk was cut since,
+        # so their audio is in it): removed now that the new ones are on disk,
+        # with any .tmp a held one left; one held open (Windows) is tried
+        # again later (_retry_stale_tails).
+        self._stale_tails |= self._tails - saved
+        self._stale_tails -= saved                     # a tail saved just now is never one to remove
         self._tails = saved
+        self._retry_stale_tails()
 
     def _drop_tails(self) -> None:
         """The saved tails are in a chunk now. One that cannot be deleted yet
@@ -1024,29 +1359,42 @@ class Recorder:
     def _cut(self, n: int) -> None:
         """Cut `n` samples off the front as a chunk: saved to disk here, on
         the recording's own thread, and only then given to the transcriber
-        as a job naming its files. Saving never waits for transcription."""
+        as a job naming its files. Saving never waits for transcription.
+        The buffers lose the chunk only once it is saved or held in memory
+        (a full disk), so nothing goes missing between the two."""
         audio = {}
         for name, buf in self._buffers.items():
             part = buf[:n]
             if len(part) < n:
                 part = np.pad(part, (0, n - len(part)))
             audio[name] = part
-            self._buffers[name] = buf[n:]
         start_s = self._state.offset_s + self._consumed / RATE
         files, unsaved = save_chunks(self._state.note_id, self._state.session_n, start_s, audio)
-        if unsaved:
-            warning = "Couldn't save the meeting's audio to disk. Check there is free space."
-            if warning not in self.warnings:
-                self.warnings.append(warning)
+        for name, buf in self._buffers.items():
+            self._buffers[name] = buf[n:]
         self._consumed += n
-        self._drop_tails()
+        if unsaved:
+            # The tails on disk hold some of what could not be saved: kept
+            # until it is (a crash meanwhile recovers them as chunks).
+            self._kept_tails |= self._tails
+            self._tails = set()
+            if UNSAVED_WARNING not in self.warnings:
+                self._warn(UNSAVED_WARNING)
         if self._state.recording and not self._stop.is_set():
-            self._save_tail()                          # what is left over, saved at once
+            # What is left over, saved at once; the old tails, in the chunk
+            # now, go only after it (a crash between the two loses nothing).
+            self._save_tail()
+        else:
+            self._drop_tails()
         if not files and not unsaved:
             return                                     # nothing but silence
         self._queue(_Job(self._state.note_id, self._state.session_n, start_s, files, unsaved))
 
     def _queue(self, job: _Job) -> None:
+        """A chunk for the transcriber. Its audio held in memory (it could not
+        be saved) is also kept for flush_unsaved, so a failed transcription
+        never drops it."""
+        self._hold(job.note_id, job.session_n, job.start_s, job.audio)
         with self._pending_lock:
             self._pending += 1
         self._jobs.put(job)
@@ -1054,19 +1402,33 @@ class Recorder:
     # transcription worker ------------------------------------------------------
     def _work(self) -> None:
         while True:
-            job = self._jobs.get()
+            try:
+                job = self._jobs.get(timeout=TAIL_EVERY_S)
+            except queue.Empty:
+                # Nothing to write down: audio held in memory (a full disk)
+                # is saved if there is room now, and a recording's end the
+                # database refused is put right.
+                if self._unsaved:
+                    self.flush_unsaved()
+                for note_id in list(self._end_later):
+                    if self._end_now(note_id, tries=1) and note_id not in self._finishing:
+                        self.finish_later(note_id)
+                continue
             if job is _CLOSE:
                 return
             if isinstance(job, tuple):               # ("done", note_id)
                 note_id = job[1]
-                if waiting_files(note_id):
-                    # Chunks that waited for the recording to end (Waffler
-                    # Plus): written down now, in parts, on a thread of their
-                    # own so the next recording's chunks are never held up.
-                    threading.Thread(target=self._finish, args=(note_id, True), daemon=True,
-                                     name="natter-parts").start()
-                else:
-                    self._finish(note_id, False)
+                try:
+                    if waiting_files(note_id):
+                        # Chunks that waited for the recording to end (Waffler
+                        # Plus): written down now, in parts, on a thread of their
+                        # own so the next recording's chunks are never held up.
+                        threading.Thread(target=self._finish, args=(note_id, True), daemon=True,
+                                         name="natter-parts").start()
+                    else:
+                        self._finish(note_id, False)
+                except Exception:  # noqa: BLE001 - this thread must never end: every later chunk needs it
+                    self._finishing.discard(note_id)
                 continue
             try:
                 self._transcribe_job(job)
@@ -1076,32 +1438,67 @@ class Recorder:
                 with self._pending_lock:
                     self._pending -= 1
 
+    def _end_now(self, note_id: str, tries: int = 3) -> bool:
+        """End a recording whose end the database refused at stop (_end_later).
+        True when there is nothing left to end."""
+        end = self._end_later.get(note_id)
+        if end is None:
+            return True
+        for attempt in range(tries):
+            try:
+                self.store.end_session(end[0], note_id, end[1])
+                self.store.update_note(note_id, status="processing")
+                self._end_later.pop(note_id, None)
+                return True
+            except Exception:  # noqa: BLE001 - still refused: tried again when the worker is idle
+                if attempt + 1 < tries:
+                    time.sleep(1.0)
+        return False
+
     def _finish(self, note_id: str, waiting: bool) -> None:
         """A note's last chunk is stored. With chunks still waiting, they are
         written down first; if that fails the note says why, keeps its audio
-        and gets no notes from a transcript known to be incomplete."""
+        and gets no notes from a transcript known to be incomplete. Audio
+        still held in memory because it could not be saved counts as
+        waiting: the note says so and waits for it (flush_unsaved)."""
         ok = True
-        if waiting:
-            try:
-                with self._parts_lock:
-                    finish_waiting(self.store, note_id, backend=self._backend,
-                                   progress=self.say_part(note_id))
-            except Exception as e:  # noqa: BLE001
-                ok = False
-                self.store.update_note(note_id, status="ready", touch=False, error=failure_text(e))
-                if self._on_stuck:
-                    try:
-                        self._on_stuck(note_id)       # tried again by itself, later
-                    except Exception:  # noqa: BLE001
-                        pass
-            finally:
-                self.progress.pop(note_id, None)
-        self._finishing.discard(note_id)
+        try:
+            self._end_now(note_id)
+            if self.unsaved(note_id):
+                self.flush_unsaved()
+            waiting = waiting or bool(waiting_files(note_id))
+            if waiting:
+                try:
+                    with self._parts_lock:
+                        finish_waiting(self.store, note_id, backend=self._backend,
+                                       progress=self.say_part(note_id))
+                except Exception as e:  # noqa: BLE001
+                    ok = False
+                    self._say(note_id, failure_text(e))
+                    if self._on_stuck:
+                        try:
+                            self._on_stuck(note_id)       # tried again by itself, later
+                        except Exception:  # noqa: BLE001
+                            pass
+                finally:
+                    self.progress.pop(note_id, None)
+            if ok and self.unsaved(note_id, waiting_only=True):
+                ok = False                                # its words are not all in: no notes yet
+                self._say(note_id, UNSAVED)
+        finally:
+            self._finishing.discard(note_id)
         if ok and self._on_idle:
             try:
                 self._on_idle(note_id)
             except Exception:
                 pass
+
+    def _say(self, note_id: str, error: str) -> None:
+        """A meeting that could not be finished: ready, with the reason."""
+        try:
+            self.store.update_note(note_id, status="ready", touch=False, error=error)
+        except Exception:  # noqa: BLE001 - the database refused: the next start recovers it
+            pass
 
     def _transcribe_job(self, job: _Job) -> None:
         """Write down one chunk from its files. A chunk written down stops
@@ -1112,26 +1509,36 @@ class Recorder:
         if uses_plus():
             # Waffler Plus takes a meeting in parts, when it has ended: the
             # chunk waits on disk under a name that says so (finish_waiting).
-            for name, audio in job.audio.items():          # any held in memory get a file now
-                try:
-                    _save(audio_dir(job.note_id) / (chunk_name(job.session_n, job.start_s, name)
-                                                    + ".wait.flac"), audio)
-                except Exception:  # noqa: BLE001
-                    pass
+            # Any held in memory (a full disk) get a file as soon as there
+            # is room (flush_unsaved), never dropped.
+            if job.audio:
+                self._hold(job.note_id, job.session_n, job.start_s, job.audio)
+                self.flush_unsaved()
+            return
+        if time.monotonic() < self._live_rest_until:
+            # The service failed a moment ago (down, busy, refusing the key):
+            # this chunk waits on disk with the others, and they are written
+            # down together when the meeting ends (finish_waiting), instead
+            # of each going through every try while the meeting goes on.
+            if job.audio:
+                self._hold(job.note_id, job.session_n, job.start_s, job.audio)
             return
         per_source: dict[str, list[dict]] = {}
         heard: dict[str, np.ndarray] = {}
-        done: list[Path] = []
+        done: list[str] = []                         # chunks whose lines are stored here
         failed: TranscribeError | None = None
-        stored = self.store.chunks_written(job.note_id, [_stem(p) for p in job.files.values()])
+        held = {n: chunk_name(job.session_n, job.start_s, n) for n in job.audio if n not in job.files}
+        stored = self.store.chunks_written(job.note_id, [_stem(p) for p in job.files.values()]
+                                           + list(held.values()))
         for name, path in list(job.files.items()):
             if _stem(path) in stored:               # its lines are stored already: never twice
                 if path.exists():
                     _written(path, keep)
                 job.files.pop(name)
-        if stored and not job.files and not job.audio:
+        held = {n: stem for n, stem in held.items() if stem not in stored}
+        if not job.files and not held:
             return
-        sources = list(job.files.items()) + [(n, None) for n in job.audio if n not in job.files]
+        sources = list(job.files.items()) + [(n, None) for n in held]
         for name, path in sources:
             try:
                 audio = audioproc.read_audio(path) if path is not None else job.audio[name]
@@ -1141,16 +1548,13 @@ class Recorder:
             try:
                 segs = transcribe(audio, settings, backend=self._backend)
             except TranscribeError as e:
-                failed = e
-                if path is None:                      # never lose audio that wasn't transcribed
-                    try:
-                        _save(audio_dir(job.note_id) / (chunk_name(job.session_n, job.start_s, name)
-                                                        + ".wait.flac"), audio)
-                    except Exception:  # noqa: BLE001
-                        pass
+                failed = e                            # a file keeps waiting; audio in memory stays held
+                if path is None:
+                    self._hold(job.note_id, job.session_n, job.start_s, {name: audio})
+                if e.kind in _SERVICE_KINDS:
+                    self._live_rest_until = time.monotonic() + LIVE_REST_S
                 continue
-            if path is not None:
-                done.append(path)
+            done.append(_stem(path) if path is not None else held[name])
             per_source[name] = [{"start_s": job.start_s + s["start_s"],
                                  "end_s": job.start_s + s["end_s"], "text": s["text"],
                                  "source": name, "session_n": job.session_n,
@@ -1160,11 +1564,12 @@ class Recorder:
                                           heard.get("system"), job.start_s)
         speakers.label_chunk(self.store, job.note_id, per_source,         # who said each line
                              {n: [(job.start_s, a)] for n, a in heard.items()}, settings)
-        self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs],
-                                   [_stem(p) for p in done])
-        for path in done:
-            if path.exists():
+        self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs], done)
+        for name, path in job.files.items():
+            if _stem(path) in done and path.exists():
                 _written(path, keep)
+        if held:
+            self.flush_unsaved()                      # written down: kept as a plain chunk, or dropped
         if failed is not None:
             # Nothing set up to write it down is a state, not a failure: the
             # audio is kept and the page says what to do (SPEECH_NEEDS_SETUP).
@@ -1178,7 +1583,28 @@ def failure_text(e: Exception) -> str:
     what to do (SPEECH_NEEDS_SETUP)."""
     if isinstance(e, TranscribeError):
         return SPEECH_NEEDS_SETUP if e.kind in ("no_key", "no_local") else str(e)
+    if _is_db_error(e):
+        return "Couldn't finish this meeting: " + db_trouble(e) + " The audio is kept."
     return f"Transcription failed ({type(e).__name__})."
+
+
+def _is_db_error(e: Exception) -> bool:
+    import sqlite3
+    return isinstance(e, sqlite3.Error)
+
+
+def db_trouble(e: Exception) -> str:
+    """What went wrong with the meetings database, in plain words."""
+    text = str(e).lower()
+    if "locked" in text or "busy" in text:
+        return "Waffler's meetings database is busy. Try again in a moment."
+    if "full" in text or "space" in text:
+        return "the disk is full."
+    if "malformed" in text or "not a database" in text or "corrupt" in text:
+        return "Waffler's meetings database is damaged."
+    if "readonly" in text or "read-only" in text or "permission" in text:
+        return "Waffler's meetings folder can't be written to."
+    return f"Waffler's meetings database couldn't be used ({type(e).__name__})."
 
 
 # A chunk of a note's audio: s<recording>_<start, ms>_<source>.flac. One that
@@ -1189,8 +1615,12 @@ WAITING = "This meeting's audio is saved and has not been written down yet."
 
 
 def waiting_files(note_id: str) -> list[Path]:
-    """The chunks of a note still to be written down, in order."""
-    return sorted(audio_dir(note_id).glob("s*_*.wait.flac"))
+    """The chunks of a note still to be written down, in order. Never raises:
+    a note whose folder cannot even be made (a full disk) has none on disk."""
+    try:
+        return sorted(audio_dir(note_id).glob("s*_*.wait.flac"))
+    except (OSError, ValueError):
+        return []
 
 
 def _written(path: Path, keep: bool) -> None:
@@ -1315,16 +1745,31 @@ def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
 _FINISHING = threading.RLock()
 
 
+def _part_key(part) -> str:
+    """A part as one name: its first chunk's (they are in order)."""
+    return min(_stem(f) for chunks in part[2].values() for _, f in chunks)
+
+
+# Ways a transcription fails that are about the service or the setup (it is
+# down, busy, refuses the key, has no key or no model, Plus is out of reach):
+# everything still waiting waits for the next try. Any other failure ("other":
+# the service could not use this audio) may be the audio itself, so the rest
+# of the meeting is written down past it.
+_SERVICE_KINDS = frozenset({"network", "server", "rate", "auth", "no_key", "no_local", "plus", "plus_down"})
+
+
 def _finish_waiting(store, note_id: str, backend, progress) -> int:
     settings = store.settings()
     keep = settings.get("keep_audio", True)
     total, done = 0, 0
     settle_written(store, note_id, keep)
+    passed: set[str] = set()                   # parts refused on this pass: the rest go on without them
+    refused: TranscribeError | None = None
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
-        parts = _parts(waiting_files(note_id), part_seconds(settings))
+        parts = [p for p in _parts(waiting_files(note_id), part_seconds(settings)) if _part_key(p) not in passed]
         if not parts:
-            return total
+            break
         session_n, start_s, sources = parts[0]
         if progress is not None:
             progress(done + 1, done + len(parts))
@@ -1333,7 +1778,11 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
         except TranscribeError as e:
             if e.kind == "plus_down" and not part_seconds(settings):
                 continue                       # Plus rests now: this part again, the other way
-            raise
+            if e.kind in _SERVICE_KINDS:
+                raise
+            refused = e                        # this audio, perhaps: the rest of the meeting first
+            passed.add(_part_key(parts[0]))
+            continue
         except Exception:
             if _set_aside_unreadable(store, note_id, sources):
                 continue                       # the rest of the meeting goes on without it
@@ -1347,14 +1796,38 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
         for chunks in sources.values():
             for _, f in chunks:
                 _written(f, keep)
+    if refused is None:
+        return total
+    # The service refused some parts. While it writes down the rest of the
+    # meeting (this pass, or lines already stored), a part refused
+    # UNREADABLE_TRIES times is the audio's problem: set aside with a line
+    # saying which stretch is missing. Every part refused is the service's
+    # (a wrong model in Settings, say): nothing is set aside, all of it waits.
+    works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
+                                              (note_id,)).fetchone())
+    for part in _parts(waiting_files(note_id), part_seconds(settings)):
+        key = _part_key(part)
+        if key not in passed:
+            continue
+        _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
+        if works and _refused_tries[(note_id, key)] >= UNREADABLE_TRIES:
+            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
+                       plain=True)
+            _refused_tries.pop((note_id, key), None)
+    if waiting_files(note_id):
+        raise refused
+    return total
 
 
 # A waiting chunk that cannot be read (a corrupt file) is tried this many
 # times, then set aside so the rest of its meeting is written down. It is
 # kept, renamed, in case it can be recovered. Counted while Waffler runs.
+# A chunk the service refuses this many times while it writes down the rest
+# of the meeting is set aside the same way, as a plain chunk (it can be read).
 UNREADABLE_TRIES = 3
 UNREADABLE = ".unreadable"
 _unreadable_tries: dict[str, int] = {}
+_refused_tries: dict[tuple[str, str], int] = {}
 
 
 def clock_text(seconds: float) -> str:
@@ -1385,10 +1858,22 @@ def _set_aside_unreadable(store, note_id: str, sources: dict) -> bool:
                 bad.append((start, f))
     if not bad:
         return False
+    for _, f in bad:
+        _unreadable_tries.pop(str(f), None)
+    return _set_aside(store, note_id, bad, plain=False)
+
+
+def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
+    """Chunks that cannot be written down, set aside so the rest of the
+    meeting is: each gets a line saying which stretch is missing, stored
+    with the record that it is written down, and stops waiting: renamed
+    ".unreadable" (a file that cannot be read), or a plain chunk (`plain`:
+    one the service refused), kept for "Transcribe again". False when one
+    could not be renamed (tried again later)."""
     note = store.get_note(note_id) or {}
     starts = sorted({int(m.group(2)) / 1000 for f in audio_dir(note_id).glob("s*_*.flac")
                      if (m := _CHUNK.match(f.name))})
-    for start, f in bad:
+    for start, f in chunks:
         m = _CHUNK.match(f.name)
         session_n, source = int(m.group(1)), m.group(3)
         later = [s for s in starts if s > start]
@@ -1397,10 +1882,9 @@ def _set_aside_unreadable(store, note_id: str, sources: dict) -> bool:
         line = {"start_s": start, "end_s": end, "source": source, "session_n": session_n,
                 "text": f"{clock_text(start)} to {clock_text(end)} couldn't be transcribed."}
         try:
-            f.replace(f.with_name(_stem(f) + UNREADABLE))
+            f.replace(f.with_name(_stem(f) + (".flac" if plain else UNREADABLE)))
         except OSError:
             return False                           # still in the way: tried again later
-        _unreadable_tries.pop(str(f), None)
         store.add_chunk_lines(note_id, [line], [_stem(f)])
     return True
 
@@ -1435,19 +1919,36 @@ def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, b
 
 
 def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
-    """Rebuild a note's transcript from its kept audio. Returns segments written."""
+    """Rebuild a note's transcript from its kept audio. Returns segments written.
+
+    One at a time with anything else writing this meeting down (_FINISHING):
+    "Transcribe again" clicked twice, or during a retry, never leaves a line
+    twice. Without Waffler Plus every chunk is written down before any old
+    line goes, so a failure leaves the old transcript as it was. Each chunk's
+    new lines are stored with the record that it is written down
+    (add_chunk_lines), so Waffler closing half way leaves the rest to be
+    found and written down on the next start (Service._recover), in every
+    recording of a resumed meeting, not only its last."""
+    with _FINISHING:
+        return _retranscribe(store, note_id, backend, progress)
+
+
+def _retranscribe(store, note_id: str, backend, progress) -> int:
     files = sorted(audio_dir(note_id).glob("s*_*.flac"))
     if not files:
         return 0
     settings = store.settings()
     if part_seconds(settings):
         # Waffler Plus takes it in parts: every chunk waits again and is
-        # written down part by part (finish_waiting).
+        # written down part by part (finish_waiting). The old lines go first:
+        # closing between the two leaves plain chunks with no lines, which
+        # the next start finds and writes down (rewrites).
+        store.replace_transcript(note_id, rewriting=True)   # the new lines replace the old on every device
+        speakers.reset(store, note_id)
         for f in files:
             if not f.name.endswith(".wait.flac"):
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
-        store.replace_transcript(note_id)              # the new lines replace the old on every device
-        speakers.reset(store, note_id)
+        store.rewrite_done(note_id)                    # the .wait files say what is left from here
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
         store.update_note(note_id, error="")
         return total
@@ -1463,7 +1964,7 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
             {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
              "source": source, "session_n": session_n} for s in segs]
         heard.setdefault((session_n, start_s), {})[source] = [(start_s, f)]
-    store.replace_transcript(note_id)                  # the new lines replace the old on every device
+    store.replace_transcript(note_id, rewriting=True)  # the new lines replace the old on every device
     speakers.reset(store, note_id)                     # ... and the voices are told apart again
     total = 0
     for at, per_source in chunks.items():
@@ -1471,9 +1972,10 @@ def retranscribe(store, note_id: str, backend=None, progress=None) -> int:
             per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
         speakers.label_chunk(store, note_id, per_source, _pieces(heard.get(at, {}), per_source, settings),
                              settings)
-        for segs in per_source.values():
-            total += len(store.add_segments(note_id, segs))
+        stems = [_stem(f) for pieces in heard.get(at, {}).values() for _, f in pieces]
+        total += len(store.add_chunk_lines(note_id, [s for segs in per_source.values() for s in segs], stems))
     for f in waiting_files(note_id):                  # all of it is written down now
         _written(f, True)
+    store.rewrite_done(note_id)
     store.update_note(note_id, error="")
     return total

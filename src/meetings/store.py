@@ -20,7 +20,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import line_edits, route, speakers
@@ -85,6 +85,11 @@ CREATE TABLE IF NOT EXISTS written_chunks (
   note_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(note_id, name));
 CREATE TABLE IF NOT EXISTS retries (
   note_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
+-- A transcript being made again whose old lines are gone (replace_transcript
+-- with rewriting): Waffler closing before the new ones are all in leaves
+-- this, so the next start writes down every chunk not yet back, in every
+-- recording of the meeting. Never synced.
+CREATE TABLE IF NOT EXISTS rewrites (note_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, created_at TEXT NOT NULL);
 -- Where a meeting's words went (route.py): which engine heard it, who wrote
@@ -195,6 +200,19 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
+def _after(previous) -> str:
+    """Now, or just after `previous` when the clock is behind it (it was put
+    back after running ahead): a note's own time never goes back, so a
+    change made here is always newer than the copy synced before it, which
+    sync (last write wins) would otherwise put back over it."""
+    now = now_iso()
+    when, at = _instant(previous), _instant(now)
+    # One more than a day ahead is not believed (as sync and sane_rev do).
+    if when is None or at > when or (when - at).total_seconds() > REV_AHEAD_S:
+        return now
+    return (when + timedelta(milliseconds=1)).astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
 def _instant(iso):
     """An ISO time as a moment, or None. "Z" or an offset; no zone is UTC."""
     if not isinstance(iso, str) or not iso:
@@ -259,15 +277,21 @@ class Store:
         self.audio_root = self.path.parent / "audio"   # beside the database: each note's recordings
         self._local = threading.local()
         self._write = threading.RLock()
-        with self._write:
-            self.db.executescript(SCHEMA)
-            self._migrate()
-            self._seed()
-            for index in ("notes_fts", "segments_fts"):
-                try:                                   # a deleted note's words leave the search index too
-                    self.db.execute(f"INSERT INTO {index}({index}, rank) VALUES('secure-delete', 1)")
-                except sqlite3.Error:
-                    pass                               # an SQLite from before 3.42 has no such setting
+        try:
+            with self._write:
+                self.db.executescript(SCHEMA)
+                self._migrate()
+                self._seed()
+                for index in ("notes_fts", "segments_fts"):
+                    try:                               # a deleted note's words leave the search index too
+                        self.db.execute(f"INSERT INTO {index}({index}, rank) VALUES('secure-delete', 1)")
+                    except sqlite3.Error:
+                        pass                           # an SQLite from before 3.42 has no such setting
+        except BaseException:
+            # A damaged file: closed now, so it can be moved or deleted
+            # (Windows cannot move an open file).
+            self.close()
+            raise
         self.purge_deleted()
 
     @property
@@ -398,12 +422,18 @@ class Store:
         if not fields or self._is_deleted(note_id):    # a tombstone takes nothing (notes still being written, say)
             return self.get_note(note_id)
         if touch:
-            fields["updated_at"] = now_iso()
+            fields["updated_at"] = self._touched(note_id)
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._write:
             self.db.execute(f"UPDATE notes SET {sets} WHERE id=?", (*fields.values(), note_id))
             self._reindex(note_id)
         return self.get_note(note_id)
+
+    def _touched(self, note_id: str) -> str:
+        """The time a change to this note is stamped with: now, never before
+        its last change (_after)."""
+        r = self.db.execute("SELECT updated_at FROM notes WHERE id=?", (note_id,)).fetchone()
+        return _after(r["updated_at"] if r else "")
 
     def _is_deleted(self, note_id: str) -> bool:
         r = self.db.execute("SELECT deleted FROM notes WHERE id=?", (note_id,)).fetchone()
@@ -418,7 +448,7 @@ class Store:
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
         for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments",
-                      "written_chunks", "note_route"):
+                      "written_chunks", "rewrites", "note_route"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -435,7 +465,7 @@ class Store:
     def delete_note(self, note_id: str) -> None:
         """Delete a note for good: see the top of this file for what goes."""
         with self._write:
-            self._entomb(note_id, now_iso())
+            self._entomb(note_id, self._touched(note_id))
         self._settle()
 
     def _settle(self) -> None:
@@ -486,7 +516,7 @@ class Store:
         is left inside it."""
         with self._write:
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "written_chunks", "note_route", "notes"):
+                          "dropped_segments", "written_chunks", "rewrites", "note_route", "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             try:                                       # the people known by voice go too (people_memory.py)
                 from . import people_memory
@@ -563,16 +593,19 @@ class Store:
             self.db.execute("UPDATE sessions SET ended_at=? WHERE id=?", (now_iso(), session_id))
         self.update_note(note_id, duration_s=duration_s)
 
-    def replace_transcript(self, note_id: str) -> None:
+    def replace_transcript(self, note_id: str, rewriting: bool = False) -> None:
         """The note's transcript is about to be made again from its audio:
         its lines go, their ids are remembered so sync never brings them back
         (a side that still merges lines by id holds them), and the note's
-        `transcript_rev` says the new lines replace the old everywhere."""
+        `transcript_rev` says the new lines replace the old everywhere.
+        `rewriting`: recorded in the same step (rewrites), until rewrite_done."""
         with self._write:
             self.db.execute("BEGIN")
             try:
                 self._drop_lines(note_id)
-                ts = now_iso()
+                if rewriting:
+                    self.db.execute("INSERT OR IGNORE INTO rewrites(note_id) VALUES(?)", (note_id,))
+                ts = self._touched(note_id)
                 self.db.execute("UPDATE notes SET transcript_rev=?, updated_at=? WHERE id=?",
                                 (ts, ts, note_id))
                 self.db.execute("COMMIT")
@@ -580,6 +613,14 @@ class Store:
                 self.db.execute("ROLLBACK")
                 raise
         route.forget(self, note_id, route.HEARD)       # the new lines say who heard them (route.py)
+
+    def rewriting(self, note_id: str) -> bool:
+        """Is this note's transcript being made again, its old lines gone?"""
+        return self.db.execute("SELECT 1 FROM rewrites WHERE note_id=?", (note_id,)).fetchone() is not None
+
+    def rewrite_done(self, note_id: str) -> None:
+        with self._write:
+            self.db.execute("DELETE FROM rewrites WHERE note_id=?", (note_id,))
 
     def _drop_lines(self, note_id: str) -> None:
         """Call with _write held."""
@@ -641,7 +682,7 @@ class Store:
                                     (sid, note_id, text))
                     out.append({**s, "id": sid, "text": text})
             if out and touch:
-                self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+                self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (self._touched(note_id), note_id))
         if not self.db.in_transaction:                 # (add_chunk_lines keeps it once its lines are in)
             route.keep_heard(self, note_id)            # who wrote these lines down (route.py)
         return out
@@ -716,7 +757,7 @@ class Store:
                                         (sid, note_id, new))
                     done += 1
                 if done and touch:
-                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), note_id))
+                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (self._touched(note_id), note_id))
                 self.db.execute("COMMIT")
             except BaseException:
                 self.db.execute("ROLLBACK")

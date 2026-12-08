@@ -202,6 +202,10 @@ import dictionary as _dictionary
 import vocab_rank as _vocab_rank
 import vocab_review as _vocab_review
 import vocab_sync as _vocab_sync
+try:                    # Loose Ends (src/loose_ends_app.py): never stops Waffler starting
+    import loose_ends_app as _loose_ends
+except Exception:       # noqa: BLE001
+    _loose_ends = None
 import snippets_io as _snippets_io
 import table_io as _table_io
 import transcribe_whisper as _transcribe_whisper
@@ -810,10 +814,25 @@ def append_history_safely(item: dict) -> bool:
     failure and returns False instead of raising."""
     try:
         append_history(item)
-        return True
     except Exception as e:
         _log_to_file(f"[history] not saved ({type(e).__name__}: {e})")
         return False
+    try:                # Loose Ends (src/loose_ends_app.py) reads it on its own thread
+        _loose_ends.after_dictation(item)
+    except Exception:   # noqa: BLE001 - never touches the dictation
+        pass
+    return True
+
+
+def _loose_ends_call(name: str, *args):
+    """One call into Loose Ends (src/loose_ends_app.py), guarded: a failure
+    there never touches a dictation, a meeting or the window."""
+    try:
+        if _loose_ends is not None:
+            return getattr(_loose_ends, name)(*args)
+    except Exception:   # noqa: BLE001
+        pass
+    return None
 
 
 # ── PyWebView API ─────────────────────────────────────────────────────
@@ -1496,6 +1515,13 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] sync_now failed: {type(e).__name__}")
             return {"ok": False, "error": "That didn't work. Try again.", "reason": "failed"}
+
+    # ── Loose Ends (src/loose_ends_app.py; ui/loose_ends.js) ────────────────
+    def loose_ends(self, action="", args=None) -> dict:
+        """Home's Loose Ends card and its Settings row: "view", "answer",
+        "draft", "source", "catch_up", "settings". Never raises."""
+        out = _loose_ends_call("handle", action, args)
+        return out if isinstance(out, dict) else {"ok": False, "error": "Loose Ends isn't available just now."}
 
     # ── Meetings ────────────────────────────────────────────────────────────
     def meetings_state(self) -> dict:
@@ -5925,8 +5951,14 @@ def _build_pipeline():
         # The same poll carries the list of inputs to the pipeline (S12): a new
         # microphone is asked about once, and a change of who is plugged in
         # re-evaluates the ranking (src/mic_supervisor.py).
-        _device_monitor.on_devices = (
-            lambda devices: _pipeline.on_mic_devices(devices) if _pipeline is not None else None)
+        def _on_devices(devices) -> None:
+            if _pipeline is not None:
+                _pipeline.on_mic_devices(devices)
+            # A meeting's lost microphone is tried again at once when one is
+            # plugged in (src/meetings_ctl.py on_input_devices; never raises).
+            if _meetings is not None:
+                _meetings.on_input_devices(devices)
+        _device_monitor.on_devices = _on_devices
 
         def _on_wake() -> None:
             """The computer was asleep: the stream may have died with it, and a
@@ -6645,6 +6677,92 @@ class WafflerPipeline:
         except Exception:
             pass
         return True, False
+
+    def _tell_superseded_later(self, wait_s: float = 120.0):
+        """An older dictation finished after a newer take had started: its
+        words are in the Journal but were not pasted. Say so once the newer
+        take is over and nothing is being processed (waiting ``wait_s`` at
+        most), on a thread of its own. Never raises."""
+        def wait_and_tell():
+            try:
+                end = time.monotonic() + wait_s
+                while time.monotonic() < end:
+                    if not self.is_recording and self._watchdog.current_run() is None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    _log_to_file("[pipeline] an earlier dictation is in the Journal, not pasted "
+                                 "(no quiet moment to say so)")
+                    return
+                if self._toast_allowed("superseded_kept"):
+                    heading, body = _user_messages.superseded_kept_message()
+                    self._show_toast_safe("warn", heading, body, buttons=[
+                        {"label": "Show in Journal", "action": "open_journal", "kind": "primary"},
+                        {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
+            except Exception as e:
+                _log_to_file(f"[pipeline] superseded notice skipped ({type(e).__name__})")
+        try:
+            threading.Thread(target=wait_and_tell, daemon=True, name="SupersededNotice").start()
+        except RuntimeError:
+            pass
+
+    def _release_window(self):
+        """The window in front as a take ends (Windows: its handle; a Mac has
+        none and gives None). Never raises."""
+        try:
+            return self.clipboard.get_focused_window()
+        except Exception:
+            return None
+
+    def _front_app_now(self):
+        """The app in front now, as an AppContext (UNKNOWN when it cannot be
+        told). No window title: only which app it is. Never raises."""
+        try:
+            return _text_context.frontmost_app(read_title=False)
+        except Exception:
+            return _text_context.UNKNOWN
+
+    def _moved_on(self, ctx) -> bool:
+        """Is another app in front now than ``ctx``, the one in front when
+        the take ended? Only when both are known: not knowing is no reason to
+        hold back a paste the person is waiting for. Letter case is ignored
+        (Windows gives a program's name). Never raises."""
+        try:
+            now = self._front_app_now()
+            if not (ctx is not None and ctx.known and now.known):
+                return False
+
+            def key(c):
+                return ((c.bundle_id or "").strip().lower(), (c.name or "").strip().lower())
+
+            if key(now) == key(ctx):
+                return False
+            _log_to_file("[paste] another app is in front than when the take ended; not typed")
+            return True
+        except Exception as e:
+            _log_to_file(f"[paste] app check skipped ({type(e).__name__})")
+            return False
+
+    def _keep_on_clipboard(self, run, text: str) -> bool:
+        """The person moved to another app while the dictation was turned into
+        text: put the words on the clipboard (nothing is typed) and say so.
+        True when they are on the clipboard. They are in the Journal either
+        way (the caller saves them)."""
+        _copy = run.call(self.clipboard.copy, text, stage=_pw.PASTING,
+                         deadline=_pw.PASTE_DEADLINE_S)
+        copied = bool(_copy.ok and _copy.value)
+        platform = "darwin" if _platform.system() == "Darwin" else "win32"
+        heading, body = _user_messages.dictation_moved_on_message(platform, copied)
+        try:
+            if self._toast_allowed("paste_moved_on"):
+                self.overlay.show_toast(style="warn", heading=heading, body=body,
+                                        buttons=[{"label": "Show in Journal", "action": "open_journal",
+                                                  "kind": "primary"},
+                                                 {"label": "Dismiss", "action": "dismiss",
+                                                  "kind": "secondary"}])
+        except Exception as e:
+            _log_to_file(f"[paste] moved-on message failed: {type(e).__name__}")
+        return copied
 
     def _remember(self, text: str):
         """Keep the newest result for "Paste last", and refresh the tray menu."""
@@ -7493,6 +7611,8 @@ class WafflerPipeline:
         elif str(action).startswith("meeting_"):
             import meeting_assist as _ma        # "Record", "Finish", "Not now"
             _ma.answer(action)
+        elif str(action).startswith("loose_ends_"):
+            _loose_ends_call("on_pill_action", action)     # Loose Ends' morning reminder: "Show"
         elif action == _quiet_mic.OPEN_SOUND_ACTION:
             # The quiet-microphone tip's button: Sound settings at Input (on
             # Windows, the Sound page), off the overlay's reader thread.
@@ -8154,6 +8274,9 @@ class WafflerPipeline:
         # and is ended in the finally below with how the dictation ended.
         run = self._watchdog.begin(processing_id)
         _outcome = _pw.NOTHING
+        # Where this dictation's time goes, from the key coming up: one line
+        # in app.log at the end, numbers only (pipeline_watchdog.StageClock).
+        _clock = _pw.StageClock()
 
         # These two were previously one predicate, which is what discarded
         # finished work: pressing the hotkey again while the previous dictation
@@ -8184,14 +8307,22 @@ class WafflerPipeline:
 
         # Snapshot the paste target NOW. self._prev_window is overwritten by
         # the next press, so reading it later could send this dictation's paste
-        # into the window the user opened for the following one.
-        _target_window = self._prev_window
+        # into the window the user opened for the following one. The window in
+        # front as the take ended comes first (Windows: the paste brings it
+        # forward again): with hands-free the take may have started in another
+        # window, and the words go where the person stopped it, as on a Mac.
+        _target_window = self._release_window() or self._prev_window
         # The app that was in front when this press began (for the Journal
         # and the clean-up), and the name of this take's kept recording once
         # there is one.
         _target_ctx = self._press_target(processing_id)
         _target_app = _target_ctx.name
         run.app_context = _target_ctx
+        # The app in front as the take ended: the one the words are for (with
+        # hands-free the person may start anywhere and click into the right
+        # box before stopping). If another one is in front when the words are
+        # ready, nothing is typed into it (see _moved_on).
+        _release_ctx = self._front_app_now()
         _ring_name = ""
         # Set once the styled text is on the clipboard (not after a paste
         # that put the user's own clipboard back). After that point the error
@@ -8277,6 +8408,7 @@ class WafflerPipeline:
             audio_bytes = _stopped.value
             run.audio_bytes = audio_bytes or None
             run.set_audio_seconds(len(audio_bytes or b"") / 32000.0)
+            _clock.mark("stop")
             # The stop cue, now the recording is safely captured: sounding
             # earlier would put it in the recording. Not if a newer press has
             # started recording (its audio is not ours to silence).
@@ -8484,6 +8616,7 @@ class WafflerPipeline:
             # has one deadline (pipeline_watchdog.transcribe_deadline_s). A
             # single request used to be able to run for 240 s, a fallback and
             # a retry could chain three, and nothing could stop it.
+            _clock.mark("checks")
             _t0 = time.time()
             # On this computer (the local model) the budget is longer, and a
             # 20-minute take gets the time its ten pieces need (see
@@ -8533,12 +8666,29 @@ class WafflerPipeline:
                 return
             transcript, _asr_info = _asr.value
             _t_transcribe = (time.time() - _t0) * 1000
+            _clock.mark("speech")
             _log_to_file(f"[pipeline] transcription: {_t_transcribe:.0f}ms")
             # Waffler Plus is the chosen way and was not there: this
             # dictation went through the key or this computer. Said once.
             self._plus_gone(_asr_info.get("last_plus_gone"), _asr_info.get("backend") or "api")
             if not transcript:
                 _log_to_file("Empty transcription result")
+                # A clear voice and no words: the provider sent nothing, or a
+                # filter threw its words away. Kept as a Not sent card with Try
+                # again, not "We couldn't hear you": the microphone did.
+                _voiced = _asr_info.get("last_voiced_seconds")
+                if (isinstance(_voiced, (int, float))
+                        and _voiced >= _unsent.NO_WORDS_MIN_VOICED_S):
+                    _log_to_file(f"[pipeline] {_voiced:.1f}s of clear voice and no words; "
+                                 f"keeping the recording")
+                    run.enter(_pw.SAVING)
+                    if not run.abandoned:
+                        self._handle_failed_transcription(audio_bytes, _unsent.REASON_NO_WORDS,
+                                                          audio_name=_ring_name,
+                                                          app_context=_target_ctx)
+                        run.saved_as_unsent = True
+                    _outcome = _pw.NOT_SENT
+                    return
                 # Only show error toast if recording was held for > 1 second
                 if recording_duration >= 1.0:
                     _log_to_file("Showing 'couldn't hear you' toast")
@@ -8574,6 +8724,7 @@ class WafflerPipeline:
                 _vocab_changes = []
                 _log_to_file(f"Vocabulary step skipped ({type(e).__name__})")
 
+            _clock.mark("vocab")
             # Record Whisper usage - calculate from audio bytes (works for all backends)
             # Audio is 16kHz, 16-bit mono = 32000 bytes/second
             whisper_duration = len(audio_bytes) / 32000.0
@@ -8637,6 +8788,7 @@ class WafflerPipeline:
                 _log_to_file(f"[pipeline] styling not used ({_sty.status}); "
                              f"pasting the words as said")
             _t_style = (time.time() - _t1) * 1000
+            _clock.mark("cleanup")
             _log_to_file(f"[pipeline] styling ({gpt_usage.get('provider', 'local')}): {_t_style:.0f}ms")
             if not styled:
                 styled = transcript
@@ -8711,6 +8863,7 @@ class WafflerPipeline:
             # comes before the copy: a superseded dictation must not write
             # the clipboard either, because the newer one owns it. A run the
             # watchdog gave up on is treated like a superseded one.
+            _clock.mark("finish")
             from src.pipeline_policy import decide as _decide
             with self._processing_lock:
                 _superseded = processing_id != self._processing_id or run.abandoned
@@ -8758,7 +8911,17 @@ class WafflerPipeline:
             _paste_label = _history_meta.PASTE_NOT_PASTED     # for the Journal entry
             if _policy["paste"]:
                 stored = self._read_settings()
-                if stored.get("auto_paste", True):
+                if stored.get("auto_paste", True) and self._moved_on(_release_ctx):
+                    # Another app is in front now than when the take ended:
+                    # the person moved on while it was turned into text.
+                    # Nothing is typed into it (a Transform and a Command
+                    # already refused this); the words go on the clipboard
+                    # and are in the Journal below.
+                    _clipboard_written = self._keep_on_clipboard(run, styled)
+                    _paste_label = (_history_meta.PASTE_COPIED if _clipboard_written
+                                    else _history_meta.PASTE_NOT_PASTED)
+                    _step_ran = _clipboard_written
+                elif stored.get("auto_paste", True):
                     # _target_window, not self._prev_window: the latter now
                     # belongs to whatever the user pressed most recently.
                     _ticket = _pasteboard.PasteTicket()
@@ -8801,6 +8964,7 @@ class WafflerPipeline:
                 # Until the paste reported, not until the user's clipboard was
                 # back (the paste's own "[paste] outcome=" line says when).
                 _t_paste = (time.time() - _t2) * 1000
+                _clock.words_ready()
                 _log_to_file(f"[pipeline] clipboard+paste: {_t_paste:.0f}ms")
                 _log_to_file(f"[pipeline] TOTAL: {_t_transcribe + _t_style + _t_paste:.0f}ms")
 
@@ -8824,6 +8988,7 @@ class WafflerPipeline:
             # transcriber's attributes here instead could pick up a later
             # dictation's values, now that a request given up on can finish in
             # the background.
+            _clock.mark("paste")
             run.enter(_pw.SAVING)
             item = {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
@@ -8954,8 +9119,16 @@ class WafflerPipeline:
                     _log_to_file(f"[quality] log write failed: {_e}")
             except Exception as _e:
                 _log_to_file(f"[quality] assessment failed: {_e}")
+            _clock.mark("quality")
             _saved = append_history_safely(item)
+            _clock.mark("save")
             _history_written = _saved
+            if (_saved and _policy["reason"] == "superseded" and not _esc_kept
+                    and not run.abandoned):
+                # A newer take started before these words were ready, so they
+                # were not pasted. Said once that one is over (never while the
+                # person speaks, nor over its pill), so they are not just missing.
+                self._tell_superseded_later()
             if _esc_kept:
                 # Said only while this dictation still owns the pill.
                 if self._run_is_current(run) and self._toast_allowed("cancelled_kept"):
@@ -9006,6 +9179,7 @@ class WafflerPipeline:
             # dictations to anyone they send logs to. Setting
             # logging.log_transcripts: true adds the styled text on the line
             # below - opt-in, for chasing truncation bugs like v3.14.78's.
+            _log_to_file(_clock.line())
             _log_to_file(f"Done: {len(_body.split())} words, {len(_body)} chars")
             if _transcripts_loggable():
                 _log_to_file(f"Styled text: {styled}")
@@ -9169,7 +9343,7 @@ class WafflerPipeline:
             ("last_speech_seconds", 0.0), ("last_retry_fired", False),
             ("last_retry_rejected", False), ("_last_cloud_provider", ""),
             ("last_failovers", ()), ("_backend", ""), ("last_speech_dbfs", None),
-            ("last_plus", None), ("last_plus_gone", ""),
+            ("last_plus", None), ("last_plus_gone", ""), ("last_voiced_seconds", None),
         )}
         info["backend"] = info.pop("_backend")
         # A copy: a request the watchdog gave up on can still finish later and
@@ -9220,7 +9394,19 @@ class WafflerPipeline:
         # the service's text ("trimmed": transcribe_whisper._plus_heard).
         if plus.get("cleaned") and plus.get("text") and not info.get("last_asr_filtered") \
                 and not plus.get("trimmed"):
-            return plus["text"], usage
+            # The service's clean-up is a model too: an answer to what was
+            # said, or something else, is refused as the styler refuses one
+            # (style_openai.cleanup_rewrite_reason), and the words go in as said.
+            try:
+                from style_openai import cleanup_rewrite_reason
+                rewrite = cleanup_rewrite_reason(plus["text"], transcript)
+            except Exception:
+                rewrite = ""
+            if not rewrite:
+                return plus["text"], usage
+            _log_to_file(f"[plus] rewrite-guard ({rewrite}); the words go in as said")
+            return self._unstyled(transcript), dict(usage, provider="basic_clean",
+                                                    rewrite_guard=rewrite)
         if plus.get("code"):
             usage["fallback_reason"] = f"PLUS|{plus['code']}"
         return self._unstyled(transcript), usage
@@ -11384,6 +11570,12 @@ def main():
     _account_begin_sync(delay_s=5.0)
     # Meetings left unfinished (Waffler closed during one) are finished now.
     _warm_up_meetings(delay_s=3.0)
+    # Loose Ends (src/loose_ends_app.py): what it may use of the app. Nothing runs until later.
+    _loose_ends_call("start", dict(
+        read_settings=_read_settings_now, store_setting=_store_setting, log=_log_to_file, post_js=_post_js,
+        meetings=lambda: getattr(_meetings, "_service", None), pipeline=lambda: _pipeline,
+        try_command=api.try_command, writer_ready=lambda: bool(api.try_it_status().get("ready")),
+        try_it_hooks=api._try_it_hooks))
 
     print("Waffler window launching...")
     # Start webview — this blocks until window is closed
