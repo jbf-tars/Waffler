@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="setup.css">
   <link rel="stylesheet" href="meetings.css">
+  <link rel="stylesheet" href="loose_ends.css">
 </head>
 <body data-page="home">
 <div class="app">
@@ -102,6 +103,10 @@
           </label>
           <span class="sr-only" id="searchStatus" role="status" aria-live="polite"></span>
         </div>
+
+        <!-- Loose Ends (ui/loose_ends.js, src/loose_ends_app.py): what you
+             said you'd do, in your own words, found on this computer. -->
+        <section class="le" id="looseEnds" aria-labelledby="leTitle" hidden></section>
 
         <!-- While you dictate: Listening, the time, and Esc cancels. The
              words themselves arrive when you let go. -->
@@ -1497,6 +1502,28 @@
             </div>
           </div>
 
+          <!-- Loose Ends (ui/loose_ends.js): the switch, the morning reminder,
+               looking back 14 days once, and the optional double-check. -->
+          <h2 class="sh2">Loose ends</h2>
+          <div class="sheet" id="leSettings">
+            <div class="row">
+              <div class="row-main"><div class="row-t"><label for="leOn">Keep a list of things I said I'd do</label></div><div class="row-d">It runs on this device and only looks at your own words.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="leOn" checked data-onchange="leSetting('on', this.checked)">
+            </div>
+            <div class="row" id="leNudgeRow">
+              <div class="row-main"><div class="row-t"><label for="leNudge">Morning reminder</label></div><div class="row-d">One quiet reminder a day, never while you dictate or record.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="leNudge" checked data-onchange="leSetting('nudge', this.checked)">
+            </div>
+            <div class="row" id="leLookRow">
+              <div class="row-main"><div class="row-t" id="leLookTitle">Look back over the last 14 days</div><div class="row-d" id="leLookDesc">Once, now: your dictations and meetings from the last 14 days. Nothing in them is changed.</div></div>
+              <button type="button" class="btn btn-sec btn-sm" id="leLookBtn" aria-describedby="leLookTitle" data-onclick="leLookBack(this)">Look back</button>
+            </div>
+            <div class="row" id="leCheckRow" hidden>
+              <div class="row-main"><div class="row-t"><label for="leCheck">Double-check with my writing model</label></div><div class="row-d">Off unless you turn it on. It can only agree or disagree, and must quote your exact words.</div></div>
+              <input type="checkbox" class="tog" role="switch" id="leCheck" data-onchange="leSetting('model_check', this.checked)">
+            </div>
+          </div>
+
           <h2 class="sh2">Help</h2>
           <div class="sheet">
             <div class="row">
@@ -1548,6 +1575,7 @@
                 <!-- Command mode (beta): what is said, and the text near the cursor, are
                      sent only while the shortcut is held, to the provider the person chose. -->
                 <li id="commandPrivacyRow"><b>Command mode.</b> <span id="privCommandDesc">Only while you hold your Command shortcut, Waffler records what you say, turns it into text with your speech provider, and sends that with the text you selected (or up to 500 characters before your cursor) to your provider on your own key. A question opens your browser with only your spoken question. The recording is not kept. What you said and the text before and after are kept in your Journal, and Delete all my data clears them with the rest.</span></li>
+                <li id="privHowLooseEnds"><b>Loose ends.</b> Waffler looks for things you said you'd do in your own dictations and your own lines in meetings, never in what other people said. It runs on this computer, keeps each one with your exact words, and sends nothing anywhere. Draft it shows a draft for you to copy; it never sends one. Your list follows your Journal's retention, and Delete all my data clears it.</li>
                 <!-- Which tips have been shown, hidden or closed (src/notifier.py,
                      notifications.json): counts and times, nothing anyone said. -->
                 <li id="tipsMemoryRow"><b>Tips seen.</b> Which tips Waffler has shown, and which you hid, so it doesn't repeat them. Counts and times only.</li>
@@ -2191,5 +2219,6 @@
 <script src="claude.js"></script>
 <script src="account.js"></script>
 <script src="tryit.js"></script>
+<script src="loose_ends.js"></script>
 </body>
 </html>
