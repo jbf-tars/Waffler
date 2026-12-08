@@ -448,3 +448,79 @@ def test_a_folder_windows_will_not_let_go_of_never_comes_back_as_a_cut_short_tak
     assert pipe.ns["_recover_spooled_takes"]() == 0
     assert history(pipe) == []
     assert list(take_spool.folder(tmp_path).iterdir()) == [], "and tidied away at the next start"
+
+
+# ── the take marker and the spool, together at start-up (review findings) ──
+
+def _marked_take_with_spool(tmp_path, kept_seconds=2.0, spool_seconds=2.0):
+    import recent_audio
+    rec = Recorder(chunks_of(voice(spool_seconds)))
+    spool = take_spool.TakeSpool(tmp_path, rec.read)
+    spool.prepare()
+    spool.flush()
+    kept = recent_audio.keep(tmp_path, H.speech_wav(kept_seconds), {})
+    take_marker.note(tmp_path, kept.name, spool=spool.take_id)
+    return kept, spool
+
+
+def _start_up(pipe):
+    return pipe.ns["_recover_spooled_takes"](pipe.ns["_recover_interrupted_takes"]())
+
+
+def test_a_marked_take_that_could_not_be_copied_keeps_its_mark_and_its_spool(pipe, tmp_path, monkeypatch):
+    kept, spool = _marked_take_with_spool(tmp_path)
+    real = take_marker.shutil.copyfile
+
+    def full_disk(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(take_marker.shutil, "copyfile", full_disk)
+    monkeypatch.setattr(take_spool, "recovery_card", lambda *a, **k: None)   # nor can the spool be kept
+    _start_up(pipe)
+    assert history(pipe) == []
+    assert take_marker.pending(tmp_path), "the mark stays for the next start"
+    assert take_spool.pending(tmp_path) == [spool.take_id], "and so does the spooled copy"
+    monkeypatch.setattr(take_marker.shutil, "copyfile", real)
+    monkeypatch.undo()
+    _start_up(pipe)                                       # the next start, with room again
+    assert [h["not_sent_reason"] for h in history(pipe)] == [unsent.REASON_INTERRUPTED]
+    assert take_marker.pending(tmp_path) == [] and take_spool.pending(tmp_path) == []
+
+
+def test_a_marked_take_whose_recording_is_gone_comes_back_from_its_spool(pipe, tmp_path):
+    kept, spool = _marked_take_with_spool(tmp_path)
+    kept.unlink()                                         # "Delete them now", or rotated out
+    assert _start_up(pipe) == 1
+    [card] = history(pipe)
+    assert card["not_sent_reason"] == unsent.REASON_INTERRUPTED and "audio" not in card
+    assert take_marker.pending(tmp_path) == []
+
+
+def test_a_kept_recording_cut_short_by_a_power_cut_gives_way_to_the_fuller_spool(pipe, tmp_path):
+    kept, spool = _marked_take_with_spool(tmp_path, kept_seconds=0.5, spool_seconds=4.0)
+    assert _start_up(pipe) == 1
+    [card] = history(pipe)
+    path = unsent.resolve_file(tmp_path / unsent.UNSENT_DIRNAME, card["unsent_id"])
+    assert card["duration_s"] >= 3.9 and path.stat().st_size > 4 * 32000
+
+
+def test_a_marked_take_and_its_spool_come_back_once(pipe, tmp_path):
+    _marked_take_with_spool(tmp_path)
+    _start_up(pipe)
+    assert len(history(pipe)) == 1 and take_spool.pending(tmp_path) == []
+    _start_up(pipe)
+    assert len(history(pipe)) == 1
+
+
+def test_the_spool_stays_while_the_take_is_being_turned_into_text(pipe, tmp_path):
+    hang = H.Hang(10)
+    pipe.transcriber.hang = hang
+    _press(pipe)
+    pipe.audio.speak(2.0)
+    assert wait_for(lambda: take_spool.pending(tmp_path), timeout=3)
+    pipe._recording_start_time = time.time() - 2.0
+    pipe.on_hotkey_release()
+    assert wait_for(lambda: hang.entered.is_set(), timeout=3)
+    assert take_spool.pending(tmp_path), "kept, made durable piece by piece, until the words are in"
+    assert take_marker.spools(tmp_path), "and the mark names it"
+    hang.release.set()
+    assert wait_for(lambda: take_spool.pending(tmp_path) == [], timeout=5)

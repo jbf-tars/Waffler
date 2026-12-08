@@ -610,16 +610,18 @@ def _recover_interrupted_takes():
     try:
         if not (DATA_DIR / _take_marker.FILE).exists():
             return covered
-        covered = _take_marker.spools(DATA_DIR)
-        found = _take_marker.recover(DATA_DIR, load_history(), _log_to_file)
+        found, done, spools = _take_marker.recover_outcome(DATA_DIR, load_history(), _log_to_file)
         saved = True
         for entry in found:
             saved = append_history_safely(entry) and saved
         if saved:
-            # What the mark held is dealt with. If a card could not be saved
-            # the mark stays, and the next start tries again (a take already
-            # in the Journal is not added twice).
-            _take_marker.forget_all(DATA_DIR)
+            # What the mark held is dealt with, except a take whose recording
+            # could not be copied: its mark stays, and the next start tries
+            # again. If a card could not be saved the whole mark stays (a take
+            # already in the Journal is not added twice). Only the spooled
+            # copies of takes brought back are the same takes as these cards.
+            covered = spools
+            _take_marker.forget_names(DATA_DIR, done)
         _log_to_file(f"[marker] {len(found)} interrupted take(s) came back as Not sent cards")
     except Exception as e:
         _log_to_file(f"[marker] recovery skipped: {type(e).__name__}")
@@ -6900,13 +6902,16 @@ class WafflerPipeline:
         the clipboard, and it pastes exactly as a dictation always has (the app
         it ended in brought forward on Windows; moved on, its words go on the
         clipboard; auto-paste off, they are copied). An older one is typed only
-        where it was dictated, with nothing brought to the front, and when it
-        cannot go in it puts nothing on the clipboard (the newer take owns it):
-        it stays in the Journal and the person is told once the newer take is
-        over.
+        where it was dictated, with nothing brought to the front, checked again
+        right before the keystroke, and when it cannot go in it puts nothing on
+        the clipboard (the newer take owns it): it stays in the Journal and the
+        person is told once the newer take is over. A take stopped after a long
+        silence is never typed.
 
         ``run`` bounds the paste (the dictation's own, or one made for a take
-        that waited). Returns ``(paste label, on clipboard, pasted, step ran)``."""
+        that waited). Returns ``(paste label, on clipboard, pasted, step ran)``,
+        or None when a newer take began recording while this one waited for its
+        turn: the caller then waits for that recording to end (``_paste_later``)."""
         turns = self._turns()
         gen = job["gen"]
         if turns.older_open(gen):
@@ -6915,6 +6920,15 @@ class WafflerPipeline:
             if not turns.wait_for_older(gen, _paste_order.ORDER_WAIT_S):
                 _log_to_file(f"[order] dictation {gen}: an earlier one is still not ready after "
                              f"{_paste_order.ORDER_WAIT_S:.0f}s; this one goes in first")
+        # A newer take may have begun while this one waited: it owns the window
+        # and the clipboard now, and nothing is typed while it is being spoken.
+        with self._processing_lock:
+            newer = gen != self._processing_id
+            newer_recording = newer and bool(self.is_recording)
+        if newer_recording:
+            return None
+        if newer:
+            current = False
         stored = job.get("settings") or {}
         auto = stored.get("auto_paste", True)
         text = job["text"]
@@ -6923,6 +6937,8 @@ class WafflerPipeline:
             why = ""
             if not auto:
                 why = "copy_only"
+            elif job.get("stopped"):
+                why = "stopped"
             elif self._target_gone(job):
                 why = "moved_on"
             elif not turns.claim(gen):
@@ -6933,18 +6949,18 @@ class WafflerPipeline:
                 self._tell_superseded_later(why="" if why == "copy_only" else why)
                 return not_pasted
             ticket = _pasteboard.PasteTicket()
+            # Checked again right before the keystroke, inside the paste: the
+            # waits before it (the clipboard, the keys) leave time to move on.
             result = run.call(self.clipboard.paste_text, text, None,
                               restore=_pasteboard.restore_after_paste(stored),
                               ticket=ticket, stage=_pw.PASTING,
-                              deadline=_pw.PASTE_DEADLINE_S, early=ticket)
+                              deadline=_pw.PASTE_DEADLINE_S, early=ticket,
+                              guard=lambda: not self._target_gone(job))
             on_clipboard, pasted = self._settle_paste(result, ticket, announce=False)
             if not pasted:
-                self._tell_superseded_later(why="failed")
+                gone = result.ok and getattr(result.value, "reason", "") == "target_gone"
+                self._tell_superseded_later(why="moved_on" if gone else "failed")
             return _history_meta.paste_label(result, pasted), on_clipboard, pasted, True
-        if not turns.claim(gen):
-            # Only a newer take could have gone in, and this is the newest.
-            _log_to_file(f"Processing {gen} not pasted: a newer dictation went in first")
-            return not_pasted
         if job.get("stopped") and auto:
             # Waffler stopped this take itself after a long silence
             # (src/take_guard.py): nobody is waiting at the cursor for these
@@ -6961,6 +6977,11 @@ class WafflerPipeline:
             return ((_history_meta.PASTE_COPIED if written else _history_meta.PASTE_NOT_PASTED),
                     written, False, written)
         if auto:
+            # Claimed only now that it will be typed: a take whose words only
+            # went to the clipboard leaves an older one free to go in.
+            if not turns.claim(gen):
+                _log_to_file(f"Processing {gen} not pasted: a newer dictation went in first")
+                return not_pasted
             # The window the take ended in, read when its processing began: a
             # newer press's window is someone else's.
             ticket = _pasteboard.PasteTicket()
@@ -6994,9 +7015,9 @@ class WafflerPipeline:
         recorded: wait for that recording to end (the key coming up, or a
         cancel), then type them in their turn (``_type_in_turn``), before the
         newer take's words, and mark its Journal entry ``item`` with how it
-        went. Waits ``DEFER_MAX_S`` at most; then it stays in the Journal and
-        the person is told. On a thread of its own; True when that started.
-        Never raises."""
+        went. Waits ``DEFER_MAX_S`` at most (a take begun meanwhile is waited
+        for too, within it); then it stays in the Journal and the person is
+        told. On a thread of its own; True when that started. Never raises."""
         gen = job["gen"]
 
         def wait_and_type():
@@ -7004,18 +7025,22 @@ class WafflerPipeline:
             try:
                 end = time.monotonic() + _paste_order.DEFER_MAX_S
                 while True:
-                    with self._processing_lock:
-                        recording = bool(self.is_recording)
-                    if not recording:
+                    while True:
+                        with self._processing_lock:
+                            recording = bool(self.is_recording)
+                        if not recording:
+                            break
+                        if time.monotonic() >= end:
+                            _log_to_file(f"Processing {gen} not pasted (superseded: the newer "
+                                         f"take ran on); transcript still saved to History")
+                            self._tell_superseded_later(why="waited")
+                            return
+                        time.sleep(0.02)
+                    result = self._type_in_turn(_pw.DictationRun(f"queued:{gen}"), job,
+                                                current=False)
+                    if result is not None:
+                        label, _on_clipboard, pasted, _ran = result
                         break
-                    if time.monotonic() >= end:
-                        _log_to_file(f"Processing {gen} not pasted (superseded: the newer take ran "
-                                     f"on); transcript still saved to History")
-                        self._tell_superseded_later(why="waited")
-                        return
-                    time.sleep(0.02)
-                label, _on_clipboard, pasted, _ran = self._type_in_turn(
-                    _pw.DictationRun(f"queued:{gen}"), job, current=False)
                 if pasted:
                     _log_to_file(f"[order] dictation {gen} went in once the newer take's "
                                  f"recording ended")
@@ -7025,15 +7050,32 @@ class WafflerPipeline:
             finally:
                 self._turns().settle(gen)
             if item is not None and label and label != item.get("paste"):
-                try:
-                    self._replace_history_entry(item, dict(item, paste=label))
-                except Exception as e:
-                    _log_to_file(f"[order] Journal entry not marked ({type(e).__name__})")
+                self._mark_paste_label(item, label)
 
         try:
             threading.Thread(target=wait_and_type, daemon=True, name=f"PasteInTurn-{gen}").start()
             return True
         except RuntimeError:
+            return False
+
+    def _mark_paste_label(self, item, label) -> bool:
+        """Set the ``paste`` field of Journal entry ``item`` (found by its id)
+        to ``label``, and nothing else: the entry is read as it is now, so an
+        edit made meanwhile stays. Never raises."""
+        try:
+            with _history_lock:
+                history = _load_history_for_update()
+                idx = _history_ops.find(history, item.get("id"), item.get("timestamp", ""),
+                                        item.get("text", ""))
+                if idx < 0:
+                    return False
+                if history[idx].get("paste") != label:
+                    history[idx] = dict(history[idx], paste=label)
+                    save_history(history)
+            _history_cache.invalidate()
+            return True
+        except Exception as e:
+            _log_to_file(f"[order] Journal entry not marked ({type(e).__name__})")
             return False
 
     def _remember(self, text: str):
@@ -8548,16 +8590,21 @@ class WafflerPipeline:
                              name=f"Process-{current_id}").start()
         except RuntimeError as e:
             # "can't start new thread": the process is out of threads. Keep
-            # the recording as Not sent rather than lose it.
+            # the recording as Not sent rather than lose it, and let the next
+            # take's words go in without waiting for this one's
+            # (src/paste_order.py).
             _log_to_file(f"Could not start processing the recording: {e}")
+            self._turns().settle(current_id)
+            self._drop_take_parts(current_id)
             try:
                 self.overlay.hide()
             except Exception as e2:
                 _log_to_file(f"[overlay] hide failed: {type(e2).__name__}: {e2}")
             try:
                 _audio = self.audio.stop()
-                if _audio:
-                    self._handle_failed_transcription(_audio, "error")
+                if _audio and self._handle_failed_transcription(_audio, "error"):
+                    # Kept as Not sent: its copy on disk would come back as a second card.
+                    self._discard_take_spool(current_id)
             except Exception as e3:
                 _log_to_file(f"Could not keep the recording either: {e3}")
             notify_js_status("error")
@@ -9042,14 +9089,14 @@ class WafflerPipeline:
                         run.audio_name = _ring_name
                         # Marked as being turned into text: if Waffler stops
                         # before the dictation ends, the next start brings
-                        # it back as a card (src/take_marker.py). Once it is
-                        # marked, the copy written while it recorded goes
-                        # (src/take_spool.py); the mark names it, so a crash
-                        # in between does not bring the take back twice.
+                        # it back as a card (src/take_marker.py). The copy
+                        # written while it recorded (src/take_spool.py, made
+                        # durable piece by piece) stays until the dictation
+                        # ends, and the mark names it, so the next start
+                        # brings the take back once, from the fuller copy.
                         _spool = self._take_spool_for(processing_id)
-                        if _take_marker.note_safely(DATA_DIR, _ring_name, _log_to_file,
-                                                    spool=_spool.take_id if _spool else ""):
-                            self._discard_take_spool(processing_id)
+                        _take_marker.note_safely(DATA_DIR, _ring_name, _log_to_file,
+                                                 spool=_spool.take_id if _spool else "")
             except Exception as _e:
                 _log_to_file(f"[pipeline] debug-audio save failed: {_e}")
             if not audio_bytes:
@@ -9522,8 +9569,16 @@ class WafflerPipeline:
                 _log_to_file(f"Processing {processing_id} waits to be pasted until the newer "
                              f"take's recording ends")
             elif _turn_job is not None:
-                _paste_label, _clipboard_written, _pasted, _step_ran = self._type_in_turn(
-                    run, _turn_job, current=not _in_turn)
+                _typed = self._type_in_turn(run, _turn_job, current=not _in_turn)
+                if _typed is None:
+                    # A newer take began recording while this one waited for
+                    # its turn: it waits for that recording to end too.
+                    _turn_handed_on = True
+                    self._turns().defer(processing_id)
+                    _log_to_file(f"Processing {processing_id} waits to be pasted until the "
+                                 f"newer take's recording ends")
+                else:
+                    _paste_label, _clipboard_written, _pasted, _step_ran = _typed
             elif _policy["reason"] != "ok":
                 _log_to_file(
                     f"Processing {processing_id} not pasted ({_policy['reason']})"

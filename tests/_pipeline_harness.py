@@ -159,7 +159,7 @@ PIPELINE_METHODS = (
     # the dictation audit, December 2026.
     "_start_take_spool", "_take_spool_for", "_discard_take_spool", "_delete_spooled_takes",
     # Dictations pasted in the order they were said (src/paste_order.py).
-    "_turns", "_type_in_turn", "_paste_later", "_target_gone",
+    "_turns", "_type_in_turn", "_paste_later", "_target_gone", "_mark_paste_label",
     # A take whose key-up was missed, or left running in silence (src/take_guard.py).
     "_new_take_guard", "_end_runaway_take", "_say_stopped_listening",
     # The providers connected while the person speaks (src/provider_link.py).
@@ -413,9 +413,13 @@ class FakeClipboard:
         self.copies.append(text)
         return self.copy_ok
 
-    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None):
+    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None,
+                   guard=None):
         self.paste_calls.append({"text": text, "window": window_handle, "restore": restore,
-                                 "settle_delay": settle_delay, "ticket": ticket})
+                                 "settle_delay": settle_delay, "ticket": ticket, "guard": guard})
+        if guard is not None and not guard():
+            # What the real one does: asked right before the keystroke, and no.
+            return pasteboard.PasteOutcome(pasteboard.FAILED, "target_gone")
         if not self.copy_ok:
             return pasteboard.PasteOutcome(pasteboard.FAILED, "clipboard_error")
         self.copies.append(text)

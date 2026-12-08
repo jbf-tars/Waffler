@@ -177,6 +177,91 @@ def pending(data_dir) -> list:
     return _read(path)
 
 
+def forget_names(data_dir, names) -> None:
+    """Cross the takes named ``names`` off the mark (all of it goes when
+    nothing is left, or when it could not be read)."""
+    names = set(names or ())
+    with _lock:
+        path = _path(data_dir)
+        if not path.exists():
+            return
+        _write(path, [t for t in _read(path) if t["audio"] not in names])
+
+
+def recover_outcome(data_dir, history: list, log=None):
+    """``(entries, done, covered)`` for the marked takes that never finished.
+
+    ``entries``: Not sent cards to add, as ``recover`` returns. ``done``: the
+    names the mark can now forget (brought back, already in the Journal, or
+    with no recording left to bring back). ``covered``: the spooled copies
+    (src/take_spool.py) of the takes brought back now or already in the
+    Journal: the same takes, which must not come back again. A take whose
+    recording could not be copied is in neither: its mark stays for the next
+    start, and so does its spooled copy. A take with no recording left, or
+    whose spooled copy holds clearly more of it than the kept recording (a
+    power cut can leave a file cut short), is left to its spooled copy."""
+    takes = pending(data_dir)
+    if not takes:
+        return [], [], set()
+    linked = {h.get("audio") for h in history if isinstance(h, dict) and h.get("audio")}
+    unsent_dir = Path(data_dir) / unsent.UNSENT_DIRNAME
+    entries, done, covered = [], [], set()
+    for take in takes:
+        name = take["audio"]
+        spool = take.get("spool", "")
+        if name in linked:
+            done.append(name)
+            if spool:
+                covered.add(spool)
+            continue
+        wav = recent_audio.resolve(data_dir, name)
+        if wav is None or _spool_is_fuller(data_dir, spool, wav):
+            done.append(name)                 # nothing better to bring back from here
+            continue
+        try:
+            unsent_dir.mkdir(parents=True, exist_ok=True)
+            copy = unsent.new_unsent_path(unsent_dir)
+            shutil.copyfile(wav, copy)
+            seconds = max(0.0, (copy.stat().st_size - 44) / 32000.0)
+        except OSError as e:
+            if log:
+                log(f"[marker] could not keep the interrupted take ({type(e).__name__})")
+            continue
+        done.append(name)
+        if spool:
+            covered.add(spool)
+        entries.append({
+            "timestamp": _take_time(take, wav),
+            "text": "",
+            "styled": unsent.STYLED_NOTE,
+            "word_count": 0,
+            "failed": True,
+            "error": unsent.REASON_INTERRUPTED,
+            "audio_path": str(copy),
+            "unsent_id": copy.name,
+            "not_sent_reason": unsent.REASON_INTERRUPTED,
+            "provider_name": "",
+            "will_retry": False,
+            "audio": name,
+            **({"duration_s": round(seconds, 1)} if seconds > 0 else {}),
+        })
+    return entries, done, covered
+
+
+def _spool_is_fuller(data_dir, spool: str, wav: Path) -> bool:
+    """Does the spooled copy of a take hold clearly more audio (a second or
+    more) than its kept recording? Never raises."""
+    if not spool:
+        return False
+    try:
+        got = take_spool.assemble(data_dir, spool)
+        if not got or not got[0]:
+            return False
+        return len(got[0]) - wav.stat().st_size > 32000
+    except Exception:
+        return False
+
+
 def recover(data_dir, history: list, log=None) -> list:
     """Journal entries for the marked takes that never finished.
 

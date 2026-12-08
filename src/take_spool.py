@@ -53,8 +53,10 @@ from typing import Callable, Optional
 
 try:
     import recent_audio as _recent_audio
+    from atomic_json import replace_with_retry as _replace
 except ImportError:  # imported as src.take_spool
     from src import recent_audio as _recent_audio
+    from src.atomic_json import replace_with_retry as _replace
 
 # Inside the recent recordings' folder: the same privacy class, the same
 # deletes (src/recent_audio.py, src/privacy_data.py).
@@ -126,7 +128,9 @@ def _write_atomic(path: Path, data: bytes) -> None:
             os.fsync(f.fileno())
         except OSError:
             pass
-    os.replace(tmp, path)
+    # Retried for a moment: on Windows a virus scanner or the indexer holds a
+    # file just written, and the rename fails with "access denied" meanwhile.
+    _replace(tmp, path)
     _fsync_dir(path.parent)
 
 

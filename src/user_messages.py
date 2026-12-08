@@ -387,7 +387,8 @@ def superseded_kept_message(why: str = ""):
     ``why`` is "moved_on" (another app or window was in front by then),
     "newer_first" (it was ready only after the newer one went in),
     "waited" (the newer take ran on for minutes), "failed" (the paste did not
-    go in), or "" (the words were never meant to be typed: auto-paste off)."""
+    go in), "stopped" (Waffler stopped it after a long silence), or "" (the
+    words were never meant to be typed: auto-paste off)."""
     heading = "An earlier dictation wasn't pasted"
     bodies = {
         "moved_on": "Another app was in front by the time it could go in, so its words "
@@ -397,6 +398,7 @@ def superseded_kept_message(why: str = ""):
         "waited": "Your next dictation went on for a long time, so its words are in the "
                   "Journal.",
         "failed": "It couldn't be pasted, so its words are in the Journal.",
+        "stopped": "Waffler stopped it after a long silence, so its words are in the Journal.",
     }
     return heading, bodies.get(why, "You started a new one before it was ready, so its words "
                                     "are in the Journal.")

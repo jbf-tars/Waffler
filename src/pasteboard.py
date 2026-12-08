@@ -560,10 +560,14 @@ class SafePaster:
     # -- the sequence ----------------------------------------------------
 
     def paste(self, text: str, restore: bool = True, settle_delay: Optional[float] = None,
-              ticket: Optional[PasteTicket] = None) -> PasteOutcome:
+              ticket: Optional[PasteTicket] = None, guard=None) -> PasteOutcome:
         """The whole sequence; returns when it is over (with ``restore``,
         once the user's clipboard is back). With a ``ticket``, the outcome is
-        reported to it as soon as it is known, usually well before that."""
+        reported to it as soon as it is known, usually well before that.
+        ``guard()``, when given, is asked right before the keystroke whether
+        the words may still go in (an older dictation typed in its turn: is
+        the place it was dictated into still in front?); False sends nothing
+        and puts the person's clipboard back."""
         token = object()
         with _ACTIVE_LOCK:
             _active[token] = time.monotonic()
@@ -574,10 +578,10 @@ class SafePaster:
                 # anyway, but without a snapshot: restoring from two
                 # overlapping sequences could put back the wrong thing.
                 self._log("[paste] clipboard busy; pasting without restoring")
-                outcome = self._paste(text, False, settle_delay, ticket)
+                outcome = self._paste(text, False, settle_delay, ticket, guard)
                 return outcome
             try:
-                outcome = self._paste(text, restore, settle_delay, ticket)
+                outcome = self._paste(text, restore, settle_delay, ticket, guard)
                 return outcome
             finally:
                 _PASTE_LOCK.release()
@@ -590,7 +594,7 @@ class SafePaster:
                 ticket.report(outcome)
 
     def _paste(self, text: str, restore: bool, settle_delay: Optional[float],
-               ticket: Optional[PasteTicket]) -> PasteOutcome:
+               ticket: Optional[PasteTicket], guard=None) -> PasteOutcome:
         started = self._clock()
         # Without Accessibility macOS drops the synthetic keystroke. Say so
         # up front instead of pretending, and keep the words on the clipboard.
@@ -632,6 +636,23 @@ class SafePaster:
         looked = self._clock()
         before = self._read_focus(started)
         look_took = self._clock() - looked
+        if guard is not None:
+            try:
+                still = bool(guard())
+            except Exception:
+                still = True
+            if not still:
+                # The place the words were for is no longer in front: nothing
+                # is typed, and the person's clipboard goes back as it was.
+                restored = False
+                if restore and snap is not None and not snap.skipped:
+                    try:
+                        restored = bool(self.pb.restore(snap, ours))
+                    except Exception:
+                        restored = False
+                on_clipboard = False if restored else self._leave_as_plain_copy(text, ours)
+                self._log("[paste] the place the words were for is no longer in front; not sent")
+                return PasteOutcome(FAILED, "target_gone", restored=restored, on_clipboard=on_clipboard)
         # Someone else wrote the clipboard after our write (Universal Clipboard
         # from a phone, a clipboard manager): Cmd+V would paste theirs, and
         # report it as ours (security review round two, S2-7). Nothing is
@@ -1061,17 +1082,19 @@ def send_paste_keystroke(window_handle=None) -> None:
 
 def paste_text(text: str, window_handle=None, restore: bool = True,
                settle_delay: Optional[float] = None,
-               ticket: Optional[PasteTicket] = None) -> PasteOutcome:
+               ticket: Optional[PasteTicket] = None, guard=None) -> PasteOutcome:
     """Paste ``text`` into the focused app and report what happened.
 
     macOS: the full safe sequence. Windows: the existing copy + Ctrl+V, which
     cannot verify or restore the clipboard (``restore`` is ignored there).
+    ``guard()``: asked right before the keystroke whether the words may still
+    go in; False sends nothing ("target_gone").
     """
     if sys.platform == "darwin":
         return _default_paster().paste(text, restore=restore, settle_delay=settle_delay,
-                                       ticket=ticket)
+                                       ticket=ticket, guard=guard)
     if sys.platform == "win32":
-        return _windows_paste(text, window_handle, settle_delay, ticket)
+        return _windows_paste(text, window_handle, settle_delay, ticket, guard)
     if not copy_text(text):
         return PasteOutcome(FAILED, "clipboard_error")
     return PasteOutcome(FAILED, "unsupported_platform", on_clipboard=True)
@@ -1087,7 +1110,7 @@ def _windows_clipboard_sequence():
         return None
 
 
-def _windows_paste(text: str, window_handle, settle_delay, ticket) -> PasteOutcome:
+def _windows_paste(text: str, window_handle, settle_delay, ticket, guard=None) -> PasteOutcome:
     """The Windows paste: the words on the clipboard, then Ctrl+V, with the
     clipboard held from the one to the other, so nothing Waffler copies (the
     next dictation, "Paste last", a Transform) can come between them, and
@@ -1116,6 +1139,14 @@ def _windows_paste(text: str, window_handle, settle_delay, ticket) -> PasteOutco
             if ours is not None and now is not None and now != ours:
                 _logger("[paste] the clipboard changed before the keystroke; not sent")
                 return PasteOutcome(FAILED, "clipboard_changed", on_clipboard=False)
+            if guard is not None:
+                try:
+                    still = bool(guard())
+                except Exception:
+                    still = True
+                if not still:
+                    _logger("[paste] the place the words were for is no longer in front; not sent")
+                    return PasteOutcome(FAILED, "target_gone", on_clipboard=True)
             if _windows_ctrl_v(window_handle) is False:
                 return PasteOutcome(FAILED, "focus_changed", on_clipboard=True)
         except Exception as e:

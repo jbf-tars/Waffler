@@ -89,11 +89,12 @@ class Timed(H.FakeClipboard):
         self.events = []
         self._lock = threading.Lock()
 
-    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None):
+    def paste_text(self, text, window_handle=None, restore=True, settle_delay=None, ticket=None,
+                   guard=None):
         with self._lock:
             self.events.append(("start", text, time.monotonic()))
         time.sleep(0.05)
-        out = super().paste_text(text, window_handle, restore, settle_delay, ticket)
+        out = super().paste_text(text, window_handle, restore, settle_delay, ticket, guard)
         with self._lock:
             self.events.append(("end", text, time.monotonic()))
         return out
