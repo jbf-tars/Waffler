@@ -3885,6 +3885,23 @@ class WhisperTranscriber:
         _profile = _voice_profile(audio_bytes)
         if _profile is not None and _profile.level_db is not None:
             self.last_speech_dbfs = round(_profile.level_db, 1)
+        # A take with no speech in it is not sent to the model on this
+        # computer: with a Vocabulary it read the list back in a loop for 5 to 8
+        # seconds before the filters below threw that away (the accuracy
+        # benchmark, December 2026). "No speech" is what the filters call near
+        # silence: nothing voiced beyond doubt (_MIN_VOICED_S) and under
+        # _NEAR_SILENCE_S on the loose measure. The words are nothing, as they
+        # were after the filters; the providers answer in well under a second
+        # and are asked as before.
+        if self._backend in LOCAL_BACKENDS and _profile is not None:
+            _voiced_now = _voiced_seconds(_profile)
+            if _voiced_now is not None and _voiced_now < _MIN_VOICED_S \
+                    and _speech_seconds(audio_bytes) < _NEAR_SILENCE_S:
+                self.last_voiced_seconds = _voiced_now
+                self.last_asr_filtered = True
+                _wlog(f"[whisper] no speech in the take ({_voiced_now:.2f}s voiced): "
+                      f"not sent to the model on this computer")
+                return ""
         audio_bytes = boost_quiet_speech(audio_bytes)
         # The silent end goes after the lift (sized on the whole take, as
         # before) and before the padding (3.16.3): see _trim_silent_tail. The

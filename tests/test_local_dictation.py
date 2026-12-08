@@ -162,8 +162,12 @@ def test_the_hallucination_filters_still_run_on_local_text(local):
     _set_mode(local.data, "local")
     t, _cloud = _transcriber()
     local.text = "Thank you."
+    asked = len(local.asked)
     assert t.transcribe_sync(_silent_wav(5.0)) == ""
-    assert t.last_asr_response == "Thank you." and t.last_asr_filtered is True
+    # Since the accuracy benchmark (December 2026) a take with no speech is
+    # not sent to the model here at all (tests/test_trust2_silent_take_local.py):
+    # the result is the same nothing, without the seconds it took.
+    assert len(local.asked) == asked and t.last_asr_filtered is True
     local.text = "So that is the plan for the sprint. Thanks for watching!"
     assert t.transcribe_sync(_wav(12.0)) == "So that is the plan for the sprint."
 
