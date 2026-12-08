@@ -42,6 +42,47 @@ def test_a_check_can_start_again_once_that_moment_has_passed(monkeypatch):
     assert wait_for(lambda: pf._current.phase != "running", timeout=20)
 
 
+def test_a_meeting_that_failed_to_start_never_holds_a_check_back(monkeypatch):
+    """No microphone could be opened, say: the person may well want the check
+    then, to find out why."""
+    w = make(monkeypatch)
+    pf.yield_to_meeting(wait_s=0.1)
+    pf.meeting_start_over()                    # meetings_ctl.after_recording_start: it did not start
+    out = pf.start(w.deps)
+    assert out.get("ok") is not False, out
+    assert wait_for(lambda: pf._current.phase != "running", timeout=20)
+
+
+def test_every_way_a_meeting_starts_ends_the_moment_started_or_not(monkeypatch):
+    import meetings_bridge
+    import meetings_ctl
+    src = Path(meetings_bridge.__file__).read_text()
+    route = src[src.index('if seg == ["record", "start"]'):src.index('if seg == ["record", "stop"]')]
+    assert route.index('"before_recording"') < route.index("svc.start_recording(") < route.index(
+        '"after_recording_start"'), "the page's record button"
+    calls = []
+    monkeypatch.setattr(pf, "yield_to_meeting", lambda *a, **k: calls.append("starting"))
+    monkeypatch.setattr(pf, "meeting_start_over", lambda: calls.append("over"))
+
+    class Svc:
+        store = None
+
+        def state(self):
+            return {"recording": False}
+
+        def start_recording(self, **k):
+            calls.append("start")
+            raise RuntimeError("No audio input could be opened. Check your microphone.")
+    c = meetings_ctl.MeetingsController.__new__(meetings_ctl.MeetingsController)
+    monkeypatch.setattr(c, "_engine_or_reason", lambda: (Svc(), ""), raising=False)
+    monkeypatch.setattr(c, "_log", lambda *a: None, raising=False)
+    monkeypatch.setattr(c, "state", lambda: {}, raising=False)
+    import types
+    monkeypatch.setitem(sys.modules, "meetings.note_templates", types.SimpleNamespace(default_id=lambda s: "general"))
+    out = c.start()
+    assert out["ok"] is False and calls == ["starting", "start", "over"], calls
+
+
 def test_a_check_and_a_meeting_starting_at_once_never_both_go_on(monkeypatch):
     """Started together, either the check gives way or it never starts."""
     gate = threading.Event()

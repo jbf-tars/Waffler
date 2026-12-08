@@ -310,6 +310,20 @@ class MeetingsController:
                 except Exception:  # noqa: BLE001
                     pass
 
+    @staticmethod
+    def after_recording_start() -> None:
+        """The meeting's start is over, started or not: from now on whether
+        it records says whether a check may start (src/preflight.py
+        meeting_start_over), so a start that failed never holds a check
+        back. Never raises."""
+        for name in ("preflight", "src.preflight"):
+            mod = sys.modules.get(name)
+            if mod is not None:
+                try:
+                    mod.meeting_start_over()
+                except Exception:  # noqa: BLE001
+                    pass
+
     def start(self) -> dict:
         svc, why = self._engine_or_reason()
         if svc is None:
@@ -328,6 +342,8 @@ class MeetingsController:
         except Exception as e:  # noqa: BLE001 — a plain sentence for the person, the type for the log
             self._log(f"[meetings] start failed: {type(e).__name__}: {e}")
             return {"ok": False, "error": str(e) or "The recording couldn't start.", **self.state()}
+        finally:
+            self.after_recording_start()
         self._log(f"[meetings] recording started ({note['id']})")
         self._on_change()
         return {"ok": True, **self.state()}

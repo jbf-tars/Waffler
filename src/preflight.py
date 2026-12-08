@@ -1738,6 +1738,15 @@ def yield_to_meeting(wait_s: float = 1.5) -> None:
         pass
 
 
+def meeting_start_over() -> None:
+    """The meeting's start is over (src/meetings_ctl.py after_recording_start),
+    started or not: whether it records decides from now on, so a meeting that
+    failed to start never holds a check back (to find out why, say)."""
+    global _meeting_at
+    with _lock:
+        _meeting_at = 0.0
+
+
 def set_opener(fn: Optional[Callable[[str], None]]) -> None:
     """app.py: how to bring the window up on the check (the menu bar or
     tray item, and the calendar offer's Check button)."""

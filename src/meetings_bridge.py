@@ -448,6 +448,8 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             raise _Reply(404, "That note no longer exists.") from None
         except RuntimeError as e:
             raise _Reply(409, str(e) or "The recording couldn't start.") from None
+        finally:
+            getattr(ctl, "after_recording_start", lambda: None)()   # started or not: whether it records decides
         ctl._log(f"[meetings] recording started ({note['id']})")
         ctl._on_change()
         return {"note": full(note["id"]), "state": state()}
