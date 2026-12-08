@@ -70,14 +70,21 @@ def sentence_spans(text: str, start_s: float, end_s: float, track=None, rate: in
     return out
 
 
+# A piece that begins within this of the start of its track is the first of
+# a recording: the helper opened a moment (up to a couple of seconds of the
+# script at --speed 4) into the meeting's first words.
+FIRST_PIECE_S = 3.0
+
+
 def pick(spans: list[tuple[str, float, float]], off: float, length: float) -> tuple[str, float, float] | None:
     """The sentences of one line whose middle is inside [off, off + length),
     as one piece of text with its start and end in the piece's own time
-    (within the piece), or None. The middle, not the start: the first piece
-    of a meeting begins when the helper opened, a moment into the first
-    sentence, which a model still writes down whole; a cut falls at a pause,
-    so a sentence is in one piece or the other."""
-    inside = [s for s in spans if off <= (s[1] + s[2]) / 2 < off + length]
+    (within the piece), or None. A cut falls at a pause, so a sentence is in
+    one piece or the other. The first piece of a recording also gets the
+    sentence it begins inside (FIRST_PIECE_S), which a model still writes
+    down: no piece before it could."""
+    inside = [s for s in spans if off <= (s[1] + s[2]) / 2 < off + length
+              or (off < FIRST_PIECE_S and s[1] < off < s[2])]
     if not inside:
         return None
     return " ".join(s[0] for s in inside), max(0.0, inside[0][1] - off), min(length, inside[-1][2] - off)

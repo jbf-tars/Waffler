@@ -47,11 +47,14 @@ def test_a_piece_cut_at_that_pause_gets_its_own_sentence_and_the_other_the_rest(
 
 
 def test_a_sentence_the_first_piece_begins_a_moment_into_is_still_given_whole():
-    """The helper opens a moment after the meeting's first word: the first
-    piece begins inside "Good.", and a model still writes it down."""
-    track = _voice([(2.0, 2.4), (3.1, 6.0)])
-    spans = standin.sentence_spans(LINE, 2.0, 6.0, track, RATE)
-    assert standin.pick(spans, 2.05, 20.0)[0] == LINE
+    """The helper opens a moment after the meeting's first word (even past
+    its middle): the first piece begins inside "Good.", and a model still
+    writes it down. Later pieces go by the middle only."""
+    track = _voice([(1.0, 1.4), (2.1, 5.0)])
+    spans = standin.sentence_spans(LINE, 1.0, 5.0, track, RATE)
+    assert standin.pick(spans, 1.3, 20.0)[0] == LINE
+    later = standin.sentence_spans(LINE, 21.0, 25.0, _voice([(21.0, 21.4), (22.1, 25.0)], 30.0), RATE)
+    assert standin.pick(later, 21.3, 20.0)[0] == "And who answers the support inbox during launch week?"
 
 
 def test_the_check_joins_a_split_line_back_before_counting():
