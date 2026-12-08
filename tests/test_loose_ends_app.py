@@ -28,7 +28,9 @@ def app(monkeypatch):
     A._last_sweep[0] = 0.0
     A._catching_up.clear()
     A._nudge_pending.set()                 # no reminder timers unless a test asks for one
-    stored = {}
+    # Loose Ends is off by default until James approves it; these tests are
+    # about what it does once switched on (test_off_by_default_* checks off).
+    stored = {"loose_ends": {"on": True}}
     A._ctx.read_settings = lambda: dict(stored)
     A._ctx.store_setting = lambda key, value: stored.__setitem__(key, value)
     js = []
@@ -397,6 +399,7 @@ def test_the_reminder_is_a_tip_pill_with_show_and_show_opens_the_list(app):
 def test_the_connector_reads_promises_and_writes_nothing(app, monkeypatch):
     from src import claude_connector as cc
     A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow.", "app": "Notes"})
+    data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}}), encoding="utf-8")
     before = data_file(S.FILE).read_bytes()
     reply = cc.call_tool("get_loose_ends", {})
     body = json.loads(reply["content"][0]["text"])
@@ -412,7 +415,8 @@ def test_the_connector_respects_the_switches(app):
     from src import claude_connector as cc
     A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."})
     settings = data_file("settings.json")
-    settings.write_text(json.dumps({"claude_dictations": False}), encoding="utf-8")
+    settings.write_text(json.dumps({"claude_dictations": False, "loose_ends": {"on": True}}),
+                        encoding="utf-8")
     body = json.loads(cc.call_tool("get_loose_ends", {})["content"][0]["text"])
     assert body["count"] == 0 and "left out" in body["note"]
     settings.write_text(json.dumps({"loose_ends": {"on": False}}), encoding="utf-8")
@@ -429,3 +433,13 @@ def test_delete_all_my_data_takes_loose_ends_with_it(app):
     assert "loose_ends.json" in privacy_data.DATA_FILES
     assert privacy_data.delete_my_data(data_file("x").parent)["ok"]
     assert not data_file(S.FILE).exists() and S.open_items() == []
+
+
+def test_off_by_default_nothing_is_read_kept_or_shown(app):
+    """With no setting stored, Loose Ends finds nothing and keeps nothing:
+    it stays off until the person (or a release) switches it on."""
+    app.settings.clear()
+    assert A.settings()["on"] is False
+    assert A.view().get("on") is False
+    A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."})
+    assert S.open_items() == [] and not data_file(S.FILE).exists()
