@@ -15,8 +15,9 @@ import numpy as np
 from . import audio_decode, audioproc, llm, speakers, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
-from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, failure_text,
-                       finish_waiting, retranscribe, save_chunks, waiting_files)
+from .paths import safe_note_id
+from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, _move_into, _stem,
+                       failure_text, finish_waiting, held_dir, retranscribe, save_chunks, waiting_files)
 from .store import Store
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 
@@ -106,12 +107,14 @@ class Service:
         self.llm_backend = llm_backend
         self.transcribe_backend = transcribe_backend
         self._name_the_microphone()
+        held = self._take_held()                   # first: a meeting cut short may have audio there
         interrupted = self._take_interrupted()
         self._drop_old_tails()
         self._note_waiting()
         self.recorder = Recorder(self.store, source_factory=source_factory,
                                  transcribe_backend=transcribe_backend, on_idle=self._after_recording,
                                  on_stuck=self._schedule_retry, on_warning=self._changed)
+        self.recorder.adopt_held(held)             # still no room for these: the recorder keeps trying
         # Called when something the page shows changes on its own (a warning
         # during a recording): src/meetings_ctl.py passes the app's.
         self.on_change = None
@@ -191,6 +194,51 @@ class Service:
             self.store.set_settings({"mic_device": names.get(chosen) or ""})
         except Exception:  # noqa: BLE001
             pass
+
+    def _take_held(self) -> list:
+        """Audio the recorder held in the system's temporary folder (the
+        disk was full, recorder.held_dir) when Waffler closed: moved into its
+        meeting's folder now, as a chunk waiting to be written down. One
+        already there (Waffler closed between copying it and removing the
+        copy) just goes; one of a deleted meeting goes with it; a half-saved
+        one (.tmp) goes. Returns the files that still cannot be moved (no
+        room yet), for the recorder to keep trying. Never raises."""
+        left = []
+        try:
+            root = held_dir()
+            if not root.is_dir():
+                return left
+            for f in sorted(root.glob("*/*")):
+                try:
+                    if f.name.endswith(".tmp"):
+                        f.unlink(missing_ok=True)
+                        continue
+                    if not _CHUNK.match(f.name):
+                        continue
+                    note_id = safe_note_id(f.parent.name)
+                    note = self.store.get_note(note_id)
+                    if note and note["deleted"]:
+                        f.unlink(missing_ok=True)
+                        continue
+                    folder = audio_dir(note_id)
+                    stem = _stem(f)
+                    if (folder / (stem + ".flac")).exists() or (folder / (stem + ".wait.flac")).exists():
+                        f.unlink(missing_ok=True)
+                        continue
+                    _move_into(f, folder / (stem + ".wait.flac"))
+                except ValueError:
+                    continue                           # not a meeting's folder: left alone
+                except OSError:
+                    left.append(f)                     # no room yet
+            for d in root.iterdir():
+                try:
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        return left
 
     def _take_interrupted(self) -> list[str]:
         """Meetings Waffler closed in the middle of (recording, or being

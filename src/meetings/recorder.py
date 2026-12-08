@@ -24,7 +24,7 @@ import numpy as np
 
 from . import audioproc, speakers
 from .audioproc import RATE
-from .paths import audio_dir
+from .paths import audio_dir, data_dir, safe_note_id
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, uses_plus
 
 CHUNK_MIN_S = 15.0
@@ -831,20 +831,130 @@ def save_chunks(note_id: str, session_n: int, start_s, audio: dict) -> tuple[dic
 UNSAVED_WARNING = "Couldn't save the meeting's audio to disk. Check there is free space."
 UNSAVED = ("Part of this meeting's audio couldn't be saved: the disk may be full. Keep Waffler "
            "open and free some space, and it is saved and written down then.")
+# Audio that cannot be saved is held as 16-bit samples, what its file would
+# hold anyway: half the room of the 32-bit floats the recorder works in
+# (460 MB an hour of a meeting's two sources was 230 MB). Past a ceiling for
+# this computer (held_ceiling) the oldest goes to the system's temporary
+# folder (held_dir), which may be another disk, or a disk with room the
+# meeting's own folder lacks; it is saved with its meeting from there once
+# there is room, or found on the next start if Waffler closes first. With
+# nowhere to put it, it stays in memory and the person is told: never dropped.
+HELD_SPILLED = ("The disk is full, so some of this meeting's audio is kept in the system's temporary "
+                "folder until there is room.")
+HELD_IN_MEMORY = ("The disk is full and this meeting's audio can't be saved anywhere, so Waffler is "
+                  "keeping it in memory. Free some space, and keep Waffler open until then.")
+
+
+def _physical_memory() -> int:
+    """This computer's memory in bytes, or 0 when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
+                            ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong),
+                            ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                            ("avail_extended", ctypes.c_ulonglong)]
+            st = _Status()
+            st.length = ctypes.sizeof(_Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return int(st.total)
+            return 0
+        import os
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def held_ceiling() -> int:
+    """How much audio that cannot be saved is held in memory before the
+    oldest goes to the temporary folder: a sixteenth of this computer's
+    memory, between 128 MB (an hour of one source) and 1 GB.
+    WAFFLER_HELD_CEILING_MB sets it (the soak)."""
+    import os
+    try:
+        override = os.environ.get("WAFFLER_HELD_CEILING_MB")
+        if override:
+            return int(float(override) * 1e6)
+    except ValueError:
+        pass
+    return int(min(1e9, max(128e6, (_physical_memory() or 8e9) / 16)))
+
+
+def held_dir() -> Path:
+    """Where held audio goes past the ceiling: a folder of the system's
+    temporary folder, one for each meetings folder (so tests and a second
+    copy of Waffler never share it), a folder per meeting inside.
+    WAFFLER_HELD_DIR moves it (tests)."""
+    import hashlib
+    import os
+    import tempfile
+    override = os.environ.get("WAFFLER_HELD_DIR")
+    if override:
+        return Path(override)
+    key = hashlib.sha1(str(data_dir()).encode("utf-8", "replace")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / "Waffler held audio" / key
+
+
+def _pcm16(samples) -> np.ndarray:
+    """Audio as the 16-bit samples its file holds."""
+    a = np.asarray(samples)
+    if a.dtype == np.int16:
+        return a
+    return np.clip(np.round(a.astype(np.float32) * 32767.0), -32768, 32767).astype(np.int16)
+
+
+def _float(samples) -> np.ndarray:
+    """Audio as the recorder works with it (float32, -1..1)."""
+    a = np.asarray(samples)
+    if a.dtype == np.int16:
+        return a.astype(np.float32) / 32767.0
+    return a.astype(np.float32, copy=False)
+
+
+def _move_into(src: Path, dest: Path) -> None:
+    """A held file moved to where it belongs, whole or not at all: copied
+    beside `dest`, put on the disk, renamed into place, and only then is
+    `src` removed (closing between the two leaves both; the next start
+    keeps the one with its meeting). Works across disks."""
+    import os
+    import shutil
+    tmp = dest.with_name(dest.name + ".tmp")
+    shutil.copyfile(src, tmp)
+    with open(tmp, "rb+") as fh:
+        os.fsync(fh.fileno())
+    tmp.replace(dest)
+    try:
+        src.unlink()
+    except OSError:
+        pass                                   # in a temporary folder: the next start removes it
 
 
 @dataclass(eq=False)
 class _Unsaved:
-    """Audio of a chunk that could not be saved, held until it can be."""
+    """Audio of a chunk that could not be saved with its meeting, held until
+    it can be: in memory as 16-bit `samples`, or (past the ceiling, or once
+    saved) in a `file` of its own."""
     note_id: str
     session_n: int
     start_s: float
     source: str
-    samples: np.ndarray
+    samples: np.ndarray | None
+    file: Path | None = None
 
     @property
     def stem(self) -> str:
         return chunk_name(self.session_n, self.start_s, self.source)
+
+    def audio(self) -> np.ndarray:
+        """Its audio to write down, from memory or its file. Raises when it
+        has neither any more (its file moved on: written down from there)."""
+        samples = self.samples
+        if samples is not None:
+            return _float(samples)
+        return audioproc.read_audio(self.file)
 
 
 @dataclass
@@ -999,7 +1109,8 @@ class Recorder:
         with self._pending_lock:
             if self._pending > 0 or self._finishing:
                 return True
-        return bool(self._unsaved)
+        with self._unsaved_lock:            # held audio in the temporary folder is safe on a disk
+            return any(u.samples is not None for u in self._unsaved)
 
     # start / stop ------------------------------------------------------------
     def start(self, note_id: str) -> dict:
@@ -1196,9 +1307,81 @@ class Recorder:
             return
         with self._unsaved_lock:
             for name, samples in audio.items():
-                u = _Unsaved(note_id, session_n, _start_of(start_s, name), name, samples)
+                if isinstance(samples, _Unsaved):
+                    continue                           # held already (or saved since)
+                u = _Unsaved(note_id, session_n, _start_of(start_s, name), name, _pcm16(samples))
                 if not any(h.note_id == note_id and h.stem == u.stem for h in self._unsaved):
                     self._unsaved.append(u)
+        self._keep_under_ceiling()
+
+    def _keep_under_ceiling(self) -> None:
+        """Past held_ceiling(), the oldest audio held in memory goes to the
+        system's temporary folder (held_dir), and the person is told; with
+        nowhere to put it, it stays in memory and they are told that. Never
+        raises. Not while a flush runs (it may be saving the same audio):
+        the next hold tries again."""
+        try:
+            ceiling = held_ceiling()
+            with self._unsaved_lock:
+                in_memory = [u for u in self._unsaved if u.samples is not None]
+            total = sum(u.samples.nbytes for u in in_memory if u.samples is not None)
+            if total <= ceiling or not self._flush_lock.acquire(blocking=False):
+                return
+            spilled = stuck = False
+            try:
+                for u in in_memory:                    # the oldest first
+                    samples = u.samples
+                    if total <= ceiling:
+                        break
+                    if samples is None:
+                        continue
+                    try:
+                        folder = held_dir() / safe_note_id(u.note_id)
+                        folder.mkdir(parents=True, exist_ok=True)
+                        path = folder / (u.stem + ".wait.flac")
+                        _save(path, _float(samples))
+                    except Exception:  # noqa: BLE001 - no room there either: it stays in memory
+                        stuck = True
+                        break
+                    u.file, u.samples = path, None
+                    total -= samples.nbytes
+                    spilled = True
+            finally:
+                self._flush_lock.release()
+            if spilled:
+                self._warn(HELD_SPILLED, drop=HELD_IN_MEMORY)
+            if stuck and HELD_IN_MEMORY not in self.warnings:
+                self._warn(HELD_IN_MEMORY)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def adopt_held(self, files) -> None:
+        """Held audio Waffler left in the temporary folder that still cannot
+        go to its meeting (the disk is still full): kept and tried again as
+        if it had just been held. Never raises."""
+        for f in files or []:
+            try:
+                m = _CHUNK.match(f.name)
+                if not m:
+                    continue
+                u = _Unsaved(safe_note_id(f.parent.name), int(m.group(1)), int(m.group(2)) / 1000,
+                             m.group(3), None, f)
+                with self._unsaved_lock:
+                    if not any(h.note_id == u.note_id and h.stem == u.stem for h in self._unsaved):
+                        self._unsaved.append(u)
+            except Exception:  # noqa: BLE001
+                continue
+
+    @staticmethod
+    def _let_go(u: "_Unsaved") -> None:
+        """Held audio no longer wanted (its meeting deleted, its words in and
+        the audio not kept): its copy in the temporary folder goes too."""
+        f = u.file
+        try:
+            if f is not None and u.samples is None and held_dir() in f.parents:
+                f.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
 
     def unsaved(self, note_id: str | None = None, waiting_only: bool = False) -> int:
         """How many chunks of audio are held in memory because they could not
@@ -1238,13 +1421,21 @@ class Recorder:
             try:
                 note = self.store.get_note(u.note_id)
                 if not note or note["deleted"]:
-                    saved.append(u)                    # the meeting is gone: nothing to keep
+                    self._let_go(u)                    # the meeting is gone: nothing to keep
+                    saved.append(u)
                     continue
                 written = bool(self.store.chunks_written(u.note_id, [u.stem]))
                 if written and not self.store.settings().get("keep_audio", True):
+                    self._let_go(u)
                     saved.append(u)
                     continue
-                _save(audio_dir(u.note_id) / (u.stem + (".flac" if written else ".wait.flac")), u.samples)
+                dest = audio_dir(u.note_id) / (u.stem + (".flac" if written else ".wait.flac"))
+                samples, file = u.samples, u.file
+                if samples is not None:
+                    _save(dest, _float(samples))
+                else:
+                    _move_into(file, dest)             # from the temporary folder
+                u.samples, u.file = None, dest         # memory freed; a job still to come reads it there
                 saved.append(u)
                 if not written:
                     finished.add(u.note_id)
@@ -1253,6 +1444,9 @@ class Recorder:
         with self._unsaved_lock:
             self._unsaved = [u for u in self._unsaved if not any(u is s for s in saved)]
             left = len(self._unsaved)
+            in_memory = any(u.samples is not None for u in self._unsaved)
+        said = [w for w in ((HELD_IN_MEMORY,) if not in_memory else ()) + (
+            (UNSAVED_WARNING, HELD_SPILLED) if not left else ()) if w in self.warnings]
         if not left:
             for tail in list(self._kept_tails):        # their audio is in chunks on disk now
                 try:
@@ -1260,9 +1454,11 @@ class Recorder:
                     self._kept_tails.discard(tail)
                 except OSError:
                     pass
-            if UNSAVED_WARNING in self.warnings:
-                self.warnings.remove(UNSAVED_WARNING)  # all of it is on disk now
-                self._changed()
+        if said:
+            for w in said:                             # all of it (or all in memory) is on disk now
+                if w in self.warnings:
+                    self.warnings.remove(w)
+            self._changed()
         recording = self._state.note_id if self._state.recording else ""
         for note_id in finished - {recording}:
             if note_id not in self._finishing and not self.unsaved(note_id, waiting_only=True):
@@ -1629,6 +1825,15 @@ class Recorder:
         be saved) is also kept for flush_unsaved, so a failed transcription
         never drops it."""
         self._hold(job.note_id, job.session_n, {n: job.start_of(n) for n in job.audio}, job.audio)
+        # The job keeps the held audio itself, not a copy of it: in memory
+        # once, as 16-bit samples, and it follows the audio to the temporary
+        # folder or to its meeting.
+        with self._unsaved_lock:
+            for name in list(job.audio):
+                stem = chunk_name(job.session_n, job.start_of(name), name)
+                u = next((h for h in self._unsaved if h.note_id == job.note_id and h.stem == stem), None)
+                if u is not None:
+                    job.audio[name] = u
         with self._pending_lock:
             self._pending += 1
         self._jobs.put(job)
@@ -1775,7 +1980,7 @@ class Recorder:
         sources = list(job.files.items()) + [(n, None) for n in held]
         for name, path in sources:
             try:
-                audio = audioproc.read_audio(path) if path is not None else job.audio[name]
+                audio = audioproc.read_audio(path) if path is not None else _held_audio(job.audio[name])
             except Exception:  # noqa: BLE001 - gone already (the note was deleted, say)
                 continue
             heard[name] = audio
@@ -1784,7 +1989,7 @@ class Recorder:
             except TranscribeError as e:
                 failed = e                            # a file keeps waiting; audio in memory stays held
                 if path is None:
-                    self._hold(job.note_id, job.session_n, {name: job.start_of(name)}, {name: audio})
+                    self._hold(job.note_id, job.session_n, {name: job.start_of(name)}, {name: job.audio[name]})
                 if e.kind in _SERVICE_KINDS:
                     self._live_rest_until = time.monotonic() + LIVE_REST_S
                 continue
@@ -1810,6 +2015,14 @@ class Recorder:
             # audio is kept and the page says what to do (SPEECH_NEEDS_SETUP).
             why = SPEECH_NEEDS_SETUP if failed.kind in ("no_key", "no_local") else str(failed)
             self.store.update_note(job.note_id, touch=False, error=why)
+
+
+def _held_audio(value) -> np.ndarray:
+    """A job's audio that was not saved: held (in memory, in the temporary
+    folder, or with its meeting by now), or the samples themselves."""
+    if isinstance(value, _Unsaved):
+        return value.audio()
+    return _float(value)
 
 
 def failure_text(e: Exception) -> str:
