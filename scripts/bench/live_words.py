@@ -291,8 +291,20 @@ def last_texts(res: dict, as_shown: bool = False) -> list[dict]:
                 if not shown:
                     continue                                 # taken before it ever showed
                 r = shown[-1]
-        out.append({"source": r["source"], "start": r["start_s"], "end": r["end_s"], "text": r["text"]})
+        out.append({"source": r["source"], "start": r["start_s"], "end": r["end_s"], "text": _shown(r["text"])})
     return sorted(out, key=lambda x: (x["source"], x["start"]))
+
+
+def _shown(text: str) -> str:
+    """A draft's words as this checkout's live words would show them: its
+    last tidy (live._once) applied again, which changes only what is shown,
+    never when; so a run made before a change to it is scored as it shows now."""
+    try:
+        sys.path.insert(0, str(HERE.parent.parent))
+        from src.meetings import live
+        return live._once(text)
+    except Exception:  # noqa: BLE001
+        return text
 
 
 def agreement(truth: dict, res: dict, as_shown: bool = False) -> dict:
