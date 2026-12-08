@@ -84,7 +84,8 @@ def test_the_card_uses_the_shared_tokens_not_new_colours():
 
 
 def node(script):
-    out = subprocess.run([NODE, "-e", script], cwd=str(UI), capture_output=True, text=True, timeout=60)
+    out = subprocess.run([NODE, "-e", script], cwd=str(UI), capture_output=True, text=True,
+                         encoding="utf-8", timeout=60)       # not the Windows code page
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

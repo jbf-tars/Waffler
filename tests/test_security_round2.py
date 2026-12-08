@@ -56,7 +56,7 @@ def test_the_desktop_listens_on_no_new_socket():
     only listeners are the ones reviewed on 7 December (the Granola sign-in's
     one-shot callback on 127.0.0.1 and the local writing model's port probe)."""
     listener = re.compile(r"HTTPServer\(|serve_forever|socketserver|create_server\(|\.listen\(|\.bind\(\(")
-    found = sorted(str(p.relative_to(ROOT)) for p in list((ROOT / "src").rglob("*.py")) + [ROOT / "app.py"]
+    found = sorted(p.relative_to(ROOT).as_posix() for p in list((ROOT / "src").rglob("*.py")) + [ROOT / "app.py"]
                    if listener.search(p.read_text(encoding="utf-8", errors="replace")))
     assert found == ["src/local_llm_server.py", "src/meetings/granola_import.py"]
 
