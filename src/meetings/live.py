@@ -80,7 +80,7 @@ LOAD_PAUSE, LOAD_RESUME = 1.2, 0.9   # load average per core (Mac): rest above, 
 BUSY_PAUSE, BUSY_RESUME = 0.92, 0.8  # the processor's busy share (Windows): the same
 FAILS_BEFORE_REST = 3
 FAIL_REST_S = 60.0
-CLOUD_PER_MIN = 10            # with a key: at most this many windows a minute (rate limits are shared)
+CLOUD_PER_MIN = 8             # with a key: at most this many windows a minute (its limits are the transcript's too)
 CLOUD_RATE_REST_S = 600.0     # the provider said "too many": live words with the key rest this long
 # ── what the page is given ──────────────────────────────────────────────────
 GRACE_S = 8.0                 # a line covered by the transcript stays this long, for the page to swap it
