@@ -46,6 +46,30 @@ FRAME = 400            # 25 ms
 HOP = 160              # 10 ms
 NFFT = 512
 MIN_VOICED_S = 0.8     # less speech than this gives no voiceprint
+# Which frames are speech is judged against the line itself (`voiced`): a
+# frame is speech when it is within 30 dB of the line's loudest part, above
+# the line's own background (its quietest frames: the noise between words)
+# by up to NOISE_MARGIN_DB, and never below SILENT_DB (digital silence, a
+# 16-bit recording's own floor). The margin is full when the line's loudest
+# part is at least MARGIN_FULL_DB above its background (it has pauses with
+# only the background in them) and nothing below MARGIN_FROM_DB: a line
+# whose loudness hardly varies is speech from end to end, or speech barely
+# above a loud background, and leaving out its quieter frames would leave
+# too little to measure (round one's synthetic sets, 8-15 dB below the
+# speech: diarisation error 8% -> 22% with the full margin always).
+# Until December 2026 a fixed -55 dBFS floor did this: a quiet call side
+# then had too little "speech" to measure (in the accuracy benchmark's
+# quiet meetings 40 in 100 of the other side's words had no speaker), while
+# on a noisy call the noise between words passed and became part of "the
+# voice", so one person's lines with more pauses sounded like someone else.
+NOISE_MARGIN_DB = 6.0
+MARGIN_FROM_DB, MARGIN_FULL_DB = 10.0, 16.0
+SILENT_DB = -90.0
+# The spectral measurement is taken as if each line's loud part were at this
+# loudness (log_mel's frame loudness; a normal call line is about here), so
+# the fixed floor of its logarithm sits as far below a quiet line's speech
+# as below a loud one's.
+LEVEL_DB = -33.0
 
 
 def _mel_filters(n_mels: int, lo: float = 60.0, hi: float = 7600.0) -> np.ndarray:
@@ -79,25 +103,36 @@ def frames(audio: np.ndarray) -> np.ndarray:
     return emph[idx] * np.hamming(FRAME).astype(np.float32)
 
 
-def log_mel(audio: np.ndarray, n_mels: int = 40) -> tuple[np.ndarray, np.ndarray]:
-    """(log mel energies [frames, n_mels], frame loudness [frames])."""
+def log_mel(audio: np.ndarray, n_mels: int = 40, level_db: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(log mel energies [frames, n_mels], frame loudness [frames]).
+    `level_db`: the energies are taken as if the clip's loud part (its
+    95th-percentile frame) were at this loudness (a clip that is all
+    silence is left as it is); the loudness returned is the clip's own."""
     fr = frames(audio)
     if not len(fr):
         return np.zeros((0, n_mels), dtype=np.float32), np.zeros(0, dtype=np.float32)
     power = (np.abs(np.fft.rfft(fr, NFFT)) ** 2) / NFFT
+    loud = 10 * np.log10(np.maximum((fr ** 2).mean(axis=1), 1e-12))
+    if level_db is not None:
+        top = float(np.percentile(loud, 95))
+        if top > SILENT_DB:
+            power = power * 10 ** ((level_db - top) / 10)
     fb = _FILTERS.setdefault(n_mels, _mel_filters(n_mels))
     mel = np.log(np.maximum(power @ fb.T, 1e-10))
-    loud = 10 * np.log10(np.maximum((fr ** 2).mean(axis=1), 1e-12))
     return mel.astype(np.float32), loud.astype(np.float32)
 
 
 def voiced(loud: np.ndarray) -> np.ndarray:
-    """Frames with speech in them: within 30 dB of the loudest part and not
-    near silence."""
+    """Frames with speech in them, judged against the line itself: within
+    30 dB of its loudest part (95th-percentile frame), above its background
+    (10th-percentile frame) by the margin its range allows, and above
+    SILENT_DB."""
     if not len(loud):
         return np.zeros(0, dtype=bool)
     top = float(np.percentile(loud, 95))
-    return (loud > top - 30.0) & (loud > -55.0)
+    floor = float(np.percentile(loud, 10))
+    share = min(1.0, max(0.0, (top - floor - MARGIN_FROM_DB) / (MARGIN_FULL_DB - MARGIN_FROM_DB)))
+    return (loud > top - 30.0) & (loud > floor + NOISE_MARGIN_DB * share) & (loud > SILENT_DB)
 
 
 def _dct(n_in: int, n_out: int) -> np.ndarray:
@@ -151,7 +186,7 @@ class SpectralEmbedder(Embedder):
 
     def raw(self, audio: np.ndarray):
         """The measurements before they are centred and scaled."""
-        mel, loud = log_mel(audio)
+        mel, loud = log_mel(audio, level_db=LEVEL_DB)
         keep = voiced(loud)
         if keep.sum() * HOP / RATE < MIN_VOICED_S:
             return None
