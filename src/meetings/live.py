@@ -64,8 +64,12 @@ PAD_S = 0.25                  # audio kept before an utterance's first voice
 PAUSE_S = 0.6                 # this long with no voice ends an utterance
 MAX_UTTER_S = 9.0             # an utterance longer than this is ended at a pause of its own
 FIRST_SPEECH_S = 0.45         # pitched speech before an utterance is first written down
+# With a key, each window is a request against limits the transcript shares
+# (8 a minute here): a turn is written down at its end, and only a long one
+# is looked at on the way, once it holds this much speech, then each STEP_S.
+FIRST_SPEECH_CLOUD_S = 2.5
 LAST_SPEECH_S = 0.2           # ... and for a short one, once it has ended ("Yes.")
-STEP_S = {"local": 0.9, "test": 0.9, "cloud": 3.0, "plus": 3.0}   # more speech before it is written again
+STEP_S = {"local": 0.9, "test": 0.9, "cloud": 4.0, "plus": 4.0}   # more speech before it is written again
 # ── the meeting first ───────────────────────────────────────────────────────
 TICK_S = 0.2
 DUTY_WINDOW_S = 12.0
@@ -791,7 +795,7 @@ class LiveWords:
                 if 0 <= lo < i_at <= hi:
                     close_at = ctx_start + _own_pause(audio, i_at, lo, hi) / RATE
                 return self._closing(side, u_start, close_at, "long", next_from=close_at)
-            if speech_s < FIRST_SPEECH_S:
+            if speech_s < (FIRST_SPEECH_CLOUD_S if s.engine in ("cloud", "plus") else FIRST_SPEECH_S):
                 return None
             step = STEP_S.get(s.engine, 1.0)
             if side.line is not None and end_s - side.decoded_to < step:
