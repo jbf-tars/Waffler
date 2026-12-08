@@ -661,3 +661,27 @@ def test_a_cut_behind_the_last_decode_is_written_down_again_to_the_cut_so_no_wor
     first = _lines(live)[0]
     assert abs(first["end_s"] - 3.0) < 0.05 and not first["open"], "the line ends at the cut"
     assert any(abs(c - 3.0) < 0.3 for c in backend.calls), "written down again, to the cut"
+
+
+def test_a_split_the_transcript_has_already_taken_is_not_written_down_again():
+    busy = {"on": False}
+    backend = _say(_varied)
+    live, clock = _live(_Store(transcribe_provider="local"), backend=backend, pending=lambda: busy["on"])
+    talk = speech(8.0)
+    before = None
+    for i in range(0, len(talk), int(0.2 * R)):
+        t = (i + int(0.2 * R)) / R
+        clock.advance(0.2)
+        live.feed("mic", talk[i:i + int(0.2 * R)], t)
+        live.feed("system", _silence(0.2), t)
+        if abs(t - 3.0) < 1e-6:
+            live.cut({"mic": 3.0, "system": 3.0}, 3.0)
+            busy["on"] = True                                # the chunk on the model...
+            before = dict(_lines(live)[0])
+        if abs(t - 5.0) < 1e-6:
+            live.written({"mic": 3.0, "system": 3.0})       # ... written down, and the model free
+            busy["on"] = False
+        live.step()
+    old = next(ln for ln in live._session.lines if ln.id == before["id"])
+    assert old.text == before["text"], "the transcript had its stretch: no decode was spent on it"
+    assert any(ln["start_s"] >= 2.95 for ln in _lines(live)), "the words after the cut went on at once"

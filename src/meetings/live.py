@@ -767,6 +767,13 @@ class LiveWords:
         if done and side.line is not None:
             self._finish(side, next_from)
             return None
+        if side.written >= end - 0.1:
+            # The transcript's own lines have its stretch already (with the
+            # transcript on this model, the chunk is written down before the
+            # model is free again): writing it again would only hold up the
+            # words that follow.
+            self._finish(side, next_from)
+            return None
         job = _Job(side.name, start, end, True, reason)
         job.next_from = next_from                         # type: ignore[attr-defined]
         return job
