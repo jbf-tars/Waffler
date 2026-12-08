@@ -9199,7 +9199,9 @@ class WafflerPipeline:
             # even then we do not alarm the user on audio alone — a speaker who
             # stops talking before releasing the hotkey also ends on silence.
             # The warning is deferred until the transcript can confirm it.
-            self._mic_dropout = None
+            # This take's own (a take processed at the same time has its own;
+            # it used to be kept on the pipeline, where one overwrote the other).
+            _mic_dropout = None
             try:
                 import numpy as _np
                 from src.quality import mic_dropout_signal as _mic_signal
@@ -9233,7 +9235,7 @@ class WafflerPipeline:
                         self.audio.force_rebuild()
                     except Exception as _e:
                         _log_to_file(f"force_rebuild (partial) failed: {_e}")
-                    self._mic_dropout = _sig
+                    _mic_dropout = _sig
                 del _arr
             except Exception:
                 pass
@@ -9668,10 +9670,10 @@ class WafflerPipeline:
             # "please re-record" toast would be a false alarm — which is what
             # every previous firing of this warning turned out to be.
             try:
-                if getattr(self, "_mic_dropout", None):
+                if _mic_dropout:
                     _live_s = max(
                         0.1,
-                        recording_duration * (1.0 - self._mic_dropout["dead_fraction"]),
+                        recording_duration * (1.0 - _mic_dropout["dead_fraction"]),
                     )
                     _wps = len((transcript or "").split()) / _live_s
                     if _wps < 1.0:
