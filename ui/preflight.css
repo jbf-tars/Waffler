@@ -1,0 +1,146 @@
+/* Check before a meeting (ui/preflight.js): one sheet over the window, and
+   its row in Settings, General, Meetings. Every colour, size and shadow is a
+   token of tokens.css, so it wears the light and the night theme like the
+   rest of the window (tests/test_preflight_ui.py keeps it free of colours of
+   its own). Hover changes colour only; the one thing that moves on its own
+   is the level while Waffler listens. */
+
+.pf { position: fixed; inset: 0; z-index: 9400; display: flex; align-items: center; justify-content: center;
+  padding: var(--s6); animation: modal-in var(--dur-ui) var(--ease-out); }
+.pf[hidden] { display: none; }
+.pf-scrim { position: absolute; inset: 0; background: var(--scrim);
+  -webkit-backdrop-filter: blur(6px) saturate(1.1); backdrop-filter: blur(6px) saturate(1.1); }
+body.pf-open { overflow: hidden; }
+
+.pf-card { position: relative; width: min(560px, 100%); max-height: calc(100vh - 48px); overflow: auto;
+  display: flex; flex-direction: column; background: var(--card); color: var(--text);
+  border-radius: var(--r-card-lg); box-shadow: var(--shadow-window), 0 0 0 1px var(--ring);
+  padding: var(--s6) var(--s8) var(--s6); }
+
+/* ── the head: the waffle fills with syrup as the check goes ─────────────── */
+.pf-head { display: flex; align-items: center; gap: var(--s4); padding-right: var(--s8); }
+.pf-mark { flex: none; width: 44px; height: 44px; display: block; filter: drop-shadow(0 2px 6px var(--line)); }
+.pf-mark svg { display: block; width: 44px; height: 44px; }
+.pf-head-t { min-width: 0; }
+.pf-title { margin: 0; font: var(--t-heading); font-size: 22px; letter-spacing: -0.01em; outline: 0; }
+.pf-sub { margin: 2px 0 0; font: var(--t-desc); color: var(--muted); }
+.pf-x { position: absolute; top: 18px; right: 18px; width: 32px; height: 32px; display: grid; place-items: center;
+  border: 0; border-radius: var(--r-pill); background: transparent; color: var(--muted); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease); }
+.pf-x:hover { background: var(--surface-2); color: var(--text); }
+.pf-x .ic { width: 16px; height: 16px; }
+
+.pf-body { margin-top: var(--s5); }
+.pf-foot { margin-top: var(--s6); }
+.pf-btns { display: flex; align-items: center; justify-content: flex-end; gap: var(--s3); }
+
+/* ── before: the phrase, the plan, the one warning ───────────────────────── */
+.pf-say { position: relative; padding: var(--s5) var(--s5) var(--s5) calc(var(--s5) + 4px); border-radius: var(--r-card-sm);
+  background: var(--stage); box-shadow: inset 0 0 0 1px var(--stage-edge); overflow: hidden; }
+.pf-say::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 0 3px 3px 0;
+  background: var(--honey); }
+.pf-say-k, .pf-hero-k { font: var(--t-label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent-ink); }
+.pf-say-t { margin-top: var(--s2); font: 390 25px/32px var(--f-display); letter-spacing: -0.015em; color: var(--text);
+  text-wrap: balance; }
+
+.pf-plan { list-style: none; margin: var(--s5) 0 0; padding: 0; display: grid; gap: var(--s3); }
+.pf-plan li { display: flex; align-items: flex-start; gap: var(--s3); }
+.pf-plan b { display: block; font: 500 14px/20px var(--f-ui); color: var(--text); }
+.pf-plan span:not(.pf-tile) { display: block; font: var(--t-desc); color: var(--muted); }
+.pf-tile { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--r-input);
+  background: var(--surface); color: var(--text-2); box-shadow: inset 0 0 0 1px var(--ring); }
+.pf-tile .ic { width: 16px; height: 16px; }
+
+.pf-warn { display: flex; align-items: flex-start; gap: var(--s2); margin: var(--s5) 0 0; padding: 10px var(--s3);
+  border-radius: var(--r-tile); background: var(--honey-wash); color: var(--text-2); font: var(--t-desc); }
+.pf-warn .ic { flex: none; width: 15px; height: 15px; margin-top: 1px; color: var(--accent-ink); }
+.pf-err { margin: var(--s3) 0 0; padding: 10px var(--s3); border-radius: var(--r-tile); background: var(--danger-tint);
+  color: var(--danger); font: var(--t-desc); }
+.pf-last { margin: var(--s3) 0 0; font: var(--t-accent); color: var(--muted); }
+.pf-offer { margin: 0 0 var(--s3); font: var(--t-desc); color: var(--muted); text-align: right; }
+.pf-offer .link-btn { font: inherit; }
+
+/* ── while it runs: what is happening now, then each line ────────────────── */
+.pf-hero { padding: var(--s5); border-radius: var(--r-card-sm); background: var(--stage);
+  box-shadow: inset 0 0 0 1px var(--stage-edge); text-align: center; }
+.pf-hero .pf-say-t { margin-top: var(--s2); }
+.pf-hero-d { margin-top: var(--s3); font: var(--t-desc); color: var(--muted); font-variant-numeric: tabular-nums; }
+.pf-hero.is-sound .pf-hero-k, .pf-hero.is-working .pf-hero-k { font: 500 15px/22px var(--f-ui); text-transform: none;
+  letter-spacing: 0; color: var(--text); margin-top: var(--s2); }
+
+.pf-meter { height: 56px; margin: var(--s4) auto 0; max-width: 380px; display: flex; align-items: center;
+  justify-content: center; gap: 4px; }
+.pf-meter i { flex: 1; max-width: 6px; min-height: 4px; border-radius: 3px; background: var(--honey);
+  transition: height 90ms linear; }
+.pf-meter i:nth-last-child(-n+6) { background: var(--honey-deep); }
+
+.pf-wave { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-pill);
+  background: var(--honey-tint); color: var(--accent-ink); animation: pf-breathe 1.2s var(--ease) infinite; }
+.pf-wave .ic { width: 22px; height: 22px; }
+.pf-spin { display: inline-block; width: 26px; height: 26px; border-radius: var(--r-pill);
+  border: 2.5px solid var(--honey-tint); border-top-color: var(--honey); animation: pf-turn 0.9s linear infinite; }
+@keyframes pf-turn { to { transform: rotate(360deg); } }
+@keyframes pf-breathe { 0%, 100% { box-shadow: 0 0 0 0 var(--honey-tint); } 50% { box-shadow: 0 0 0 9px transparent; } }
+
+.pf-list { list-style: none; margin: var(--s4) 0 0; padding: 0; }
+.pf-row { position: relative; display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s3) 0; }
+.pf-row + .pf-row::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px;
+  background: radial-gradient(circle, var(--dots) 0 1px, transparent 1.2px) 0 0 / 6px 2px repeat-x; }
+.pf-row-m { flex: 1; min-width: 0; }
+.pf-row-t { font: 500 14px/20px var(--f-ui); color: var(--text); }
+.pf-row-d { margin-top: 1px; font: var(--t-desc); color: var(--muted); overflow-wrap: anywhere; }
+.pf-row.is-small { padding: 7px 0; }
+.pf-row.is-small .pf-row-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.pf-row.is-small .pf-row-d { margin-top: 0; font: var(--t-body); font-size: 13.5px; color: var(--text-2); }
+.pf-row.is-waiting .pf-row-d, .pf-row.is-skip .pf-row-d { color: var(--faint); }
+.pf-how { display: block; margin-top: 2px; font: var(--t-desc); color: var(--muted); }
+.pf-fix { margin-top: var(--s3); }
+.pf-group { margin-top: var(--s5); font: var(--t-label); text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--muted); }
+.pf-group + .pf-list { margin-top: var(--s1); }
+
+/* A line's state: a small round mark, the same in every list. */
+.pf-st { flex: none; position: relative; width: 20px; height: 20px; margin-top: 0; border-radius: var(--r-pill);
+  display: grid; place-items: center; font: 600 12px/1 var(--f-ui); }
+.pf-row:not(.is-small) .pf-st { width: 22px; height: 22px; }
+.pf-st .ic { width: 12px; height: 12px; stroke-width: 2.6; }
+.pf-st.is-ok { background: var(--ok-tint); color: var(--ok); }
+.pf-st.is-warn { background: var(--honey-tint); color: var(--accent-ink); }
+.pf-st.is-fail { background: var(--danger-tint); color: var(--danger); }
+.pf-st.is-waiting { box-shadow: inset 0 0 0 1.5px var(--ring-strong); }
+.pf-st.is-skip::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--faint); }
+.pf-st.is-running { border: 2px solid var(--honey-tint); border-top-color: var(--honey); animation: pf-turn 0.9s linear infinite; }
+
+/* ── after: the verdict, what to fix, what works ─────────────────────────── */
+.pf-verdict { display: flex; align-items: center; gap: var(--s4); padding: var(--s5); border-radius: var(--r-card-sm);
+  background: var(--stage); box-shadow: inset 0 0 0 1px var(--stage-edge); }
+.pf-card[data-kind="ready"] .pf-verdict { background: var(--ok-tint); box-shadow: none; }
+.pf-card[data-kind="fix"] .pf-verdict { background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring); }
+.pf-card[data-kind="notes"] .pf-verdict { background: var(--honey-wash); box-shadow: inset 0 0 0 1px var(--stage-edge); }
+.pf-vmark { flex: none; width: 40px; height: 40px; border-radius: var(--r-pill); display: grid; place-items: center;
+  font: 600 20px/1 var(--f-ui); background: var(--card); box-shadow: var(--shadow-bubble); }
+.pf-vmark .ic { width: 20px; height: 20px; stroke-width: 2.4; }
+.pf-vmark.is-ok { color: var(--ok); }
+.pf-vmark.is-warn { color: var(--accent-ink); }
+.pf-vmark.is-fail { color: var(--danger); }
+.pf-v-t { margin: 0; font: var(--t-heading); font-size: 21px; letter-spacing: -0.01em; color: var(--text); }
+.pf-v-d { margin: 2px 0 0; font: var(--t-desc); color: var(--text-2); }
+.pf-problems .pf-row { padding: var(--s4) 0; }
+
+/* ── Settings, General, Meetings ─────────────────────────────────────────── */
+.pf-srow .pf-srow-last { color: var(--text-2); }
+.pf-srow .pf-srow-last[data-kind]:not([data-kind=""])::before { content: ""; display: inline-block; width: 7px; height: 7px;
+  margin: 0 7px 1px 0; border-radius: var(--r-pill); vertical-align: middle; background: var(--ok); }
+.pf-srow .pf-srow-last[data-kind="notes"]::before { background: var(--honey); }
+.pf-srow .pf-srow-last[data-kind="fix"]::before { background: var(--danger); }
+.pf-srow .pf-srow-cost { font-size: 12px; }
+
+@media (max-width: 620px) {
+  .pf { padding: var(--s3); }
+  .pf-card { padding: var(--s5); }
+  .pf-say-t { font-size: 21px; line-height: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pf, .pf-wave, .pf-spin, .pf-st.is-running { animation: none; }
+  .pf-meter i { transition: none; }
+}
