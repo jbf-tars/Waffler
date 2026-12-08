@@ -314,7 +314,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if method == "GET":
             return full(note_id)
         if method == "PATCH":
-            note_or_404(note_id)
+            before = note_or_404(note_id)
             fields = {k: body[k] for k in _NOTE_FIELDS if body.get(k) is not None}
             if body.get("clear_folder"):
                 fields["folder_id"] = None
@@ -324,7 +324,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             if body.get("clear_folder"):
                 with store._write:
                     store.db.execute("UPDATE notes SET folder_id=NULL WHERE id=?", (note_id,))
-            if "summary" in fields:
+            if "summary" in fields and str(fields["summary"]) != str(before.get("summary") or ""):
                 # The notes were changed by hand: where it went says so (route.py).
                 rt = _engine("route")
                 rt.note(store, note_id, rt.EDITED, "you")

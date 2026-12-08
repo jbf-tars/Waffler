@@ -298,6 +298,9 @@ def test_the_meeting_says_where_it_went_and_deleting_its_audio_is_kept(machine, 
     assert page["route"]["audio"] == "kept" and page["route"]["sync"] == "not_synced"
     page = call(ctl, "DELETE", f"/notes/{nid}/audio")["body"]
     assert page["has_audio"] is False and page["route"]["audio"] == "deleted"
+    svc.store.update_note(nid, summary="- Written by the writer")
+    page = call(ctl, "PATCH", f"/notes/{nid}", {"summary": "- Written by the writer"})["body"]
+    assert page["route"]["edited"] is False                 # saved unchanged: not an edit
     page = call(ctl, "PATCH", f"/notes/{nid}", {"summary": "- My own words"})["body"]
     assert page["route"]["edited"] is True
     other = svc.store.create_note()["id"]                    # no audio ever: it is not called deleted
