@@ -67,6 +67,8 @@ import text_context  # noqa: E402
 import transform_action  # noqa: E402
 import transforms  # noqa: E402
 import tray_state  # noqa: E402
+import transcribe_parts  # noqa: E402
+import transcribe_whisper  # noqa: E402
 import unsent  # noqa: E402
 import user_messages  # noqa: E402
 import wedge_recovery  # noqa: E402
@@ -162,6 +164,8 @@ PIPELINE_METHODS = (
     "_new_take_guard", "_end_runaway_take", "_say_stopped_listening",
     # The providers connected while the person speaks (src/provider_link.py).
     "_warm_connections",
+    # A long take sent for text in parts while it records (src/transcribe_parts.py).
+    "_start_take_parts", "_take_parts_for", "_drop_take_parts",
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
@@ -533,7 +537,8 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         hold_hint_message=user_messages.hold_hint_message,
         _history_ids=history_ids, _history_meta=history_meta, _history_ops=history_ops,
         _take_marker=take_marker, _take_spool=take_spool, _take_limit=take_limit,
-        _take_guard=take_guard,
+        _take_guard=take_guard, _transcribe_parts=transcribe_parts,
+        _transcribe_whisper=transcribe_whisper,
         _double_tap=double_tap,
         _mic_supervisor=mic_supervisor, _mic_ranking=mic_ranking, _mic_hotplug=mic_hotplug,
         _text_context=text_context,
@@ -580,6 +585,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
     p._take_spools = {}
     p._spool_lock = threading.Lock()
     p._paste_turns = paste_order.PasteOrder()
+    p._take_parts = {}
     p._stop_reasons = {}
     p._processing_cancelled = threading.Event()
     p._processing_id = 1

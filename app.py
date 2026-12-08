@@ -212,6 +212,7 @@ except Exception:       # noqa: BLE001
 import snippets_io as _snippets_io
 import table_io as _table_io
 import transcribe_whisper as _transcribe_whisper
+import transcribe_parts as _transcribe_parts
 import local_stt as _local_stt
 import local_llm as _local_llm
 import gpu_pack as _gpu_pack
@@ -6476,6 +6477,9 @@ class WafflerPipeline:
         # loses none of it (src/take_spool.py), by press id.
         self._take_spools = {}
         self._spool_lock = threading.Lock()
+        # A long take sent for text in parts while it records
+        # (src/transcribe_parts.py), by press id.
+        self._take_parts = {}
         # Dictations go into the app in the order they were said: an older one
         # overtaken by a newer take waits its turn instead of being left out
         # (src/paste_order.py).
@@ -7745,6 +7749,9 @@ class WafflerPipeline:
             discard = getattr(self, "_discard_take_spool", None)
             if discard is not None:
                 discard(cancelled_press)
+            drop = getattr(self, "_drop_take_parts", None)
+            if drop is not None:
+                drop(cancelled_press)
             self.overlay.hide()
             notify_js_status("idle")
             _log_to_file("Recording cancelled by user")
@@ -8180,6 +8187,9 @@ class WafflerPipeline:
         # The take goes to disk while it records, a piece every couple of
         # seconds, so a crash loses none of it (src/take_spool.py).
         self._start_take_spool(press_id)
+        # A long one goes for text in parts while it records, so the wait at
+        # the end stays short (src/transcribe_parts.py).
+        self._start_take_parts(press_id)
         # The check on this take's microphone (src/mic_supervisor.py), and a
         # look at the lid, off this thread.
         mic = getattr(self, "_mic", None)
@@ -8342,6 +8352,56 @@ class WafflerPipeline:
                 spool.discard()
         except Exception as e:
             _log_to_file(f"[spool] not removed ({type(e).__name__})")
+
+    # ── A long take in parts while it records (src/transcribe_parts.py) ───
+
+    def _start_take_parts(self, press_id):
+        """Send take ``press_id`` for text in parts while it records, once it
+        is long enough to have any (src/transcribe_parts.py), so the wait at
+        the end stays near a short take's. Only through a provider with a key
+        (WhisperTranscriber.parts_allowed); only while this press is still the
+        take being recorded. Never raises: a take with no parts is sent whole
+        at the end, as it always was."""
+        try:
+            reader = getattr(self.audio, "take_chunks", None)
+            allowed = getattr(self.transcriber, "parts_allowed", None)
+            if reader is None or allowed is None or not allowed():
+                return None
+            session = _transcribe_parts.PartsSession(
+                reader, self.transcriber.piece_hearer(), _speech_seconds,
+                sample_rate=int(getattr(self.audio, "sample_rate", 16000) or 16000),
+                log=_log_to_file, interval=_transcribe_parts.READ_EVERY_S)
+            with self._processing_lock:
+                current = self.is_recording and self._current_press_id == press_id
+                if current:
+                    with self._spool_lock:
+                        self._take_parts[press_id] = session
+            if not current:
+                return None
+            session.start()
+            return session
+        except Exception as e:
+            _log_to_file(f"[parts] not started ({type(e).__name__})")
+            return None
+
+    def _take_parts_for(self, press_id):
+        """The parts session of take ``press_id``, or None. Never raises."""
+        try:
+            with self._spool_lock:
+                return self._take_parts.get(press_id)
+        except Exception:
+            return None
+
+    def _drop_take_parts(self, press_id):
+        """Take ``press_id`` is over: no more parts are cut or sent for it.
+        Never raises."""
+        try:
+            with self._spool_lock:
+                session = self._take_parts.pop(press_id, None)
+            if session is not None:
+                session.cancel()
+        except Exception as e:
+            _log_to_file(f"[parts] not stopped ({type(e).__name__})")
 
     def _delete_spooled_takes(self) -> int:
         """Settings' "Delete them now" for recent recordings: the takes on
@@ -9117,9 +9177,13 @@ class WafflerPipeline:
             # 20-minute take gets the time its ten pieces need (see
             # pipeline_watchdog.transcribe_deadline_s).
             run.local_stt = self._stt_is_local()
+            # Most of a long take may have gone for text while it was spoken
+            # (src/transcribe_parts.py): then only the rest is sent now.
+            _parts = self._take_parts_for(processing_id)
             _asr = run.call(self._transcribe_with_provenance, audio_bytes,
                             stage=_pw.TRANSCRIBING,
-                            deadline=_pw.transcribe_deadline_s(run.audio_seconds, run.local_stt))
+                            deadline=_pw.transcribe_deadline_s(run.audio_seconds, run.local_stt),
+                            **({"parts": _parts} if _parts is not None else {}))
             if _asr.status == _pw.CANCEL and not run.cancel_keeps:
                 _log_to_file(f"Processing {processing_id} cancelled during transcription")
                 _outcome = _pw.CANCELLED
@@ -9808,10 +9872,12 @@ class WafflerPipeline:
             # recording is kept (_keep_late_recording).
             if not _spool_waits:
                 self._discard_take_spool(processing_id)
+            self._drop_take_parts(processing_id)
 
     # ── Steps the watchdog runs on worker threads ────────────────────────
 
-    def _transcribe_with_provenance(self, audio_bytes: bytes, plus: bool = True, tidy: bool = True):
+    def _transcribe_with_provenance(self, audio_bytes: bytes, plus: bool = True, tidy: bool = True,
+                                    parts=None):
         """transcribe_sync, plus a snapshot of what it recorded about itself,
         taken on the same thread the moment it returns. A request the
         watchdog gave up on can finish later in the background and overwrite
@@ -9821,11 +9887,23 @@ class WafflerPipeline:
         ``plus``: the recording may go through Waffler Plus when that is the
         chosen way (src/transcribe_whisper.py _choose_plus). ``tidy`` False
         is the spoken instruction of a command: Plus hears it and tidies
-        nothing, so no model is asked for it."""
+        nothing, so no model is asked for it. ``parts``: the take's parts
+        session (src/transcribe_parts.py), when it was sent in parts while it
+        recorded; what they came to is handed to transcribe_sync on this
+        thread, which sends only the rest."""
         t = self.transcriber
         t.plus_allowed = bool(plus)
         t.plus_tidy = bool(tidy)
-        text = t.transcribe_sync(audio_bytes)
+        if parts is not None:
+            heard = None
+            try:
+                heard = parts.finish()
+            except Exception as e:
+                _log_to_file(f"[parts] not used ({type(e).__name__})")
+            with _transcribe_whisper.parts_heard(heard):
+                text = t.transcribe_sync(audio_bytes)
+        else:
+            text = t.transcribe_sync(audio_bytes)
         info = {name: getattr(t, name, default) for name, default in (
             ("last_asr_response", ""), ("last_asr_filtered", False),
             ("last_speech_seconds", 0.0), ("last_retry_fired", False),

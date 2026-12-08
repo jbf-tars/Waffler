@@ -2047,6 +2047,39 @@ _GROQ_ERROR_COOLDOWN_S = _nh.ERROR_COOLDOWN_BASE_S
 # which are replaced by fakes with the old signature.
 _ATTEMPT = threading.local()
 
+# The parts of a long take already heard while it was being recorded
+# (src/transcribe_parts.py), handed to the transcribe_sync that runs on this
+# thread for that take (parts_heard). Thread-local, and consumed at once, so a
+# take processed at the same time on another thread can never be given them.
+_PARTS = threading.local()
+
+
+class parts_heard:
+    """``with parts_heard(result): transcriber.transcribe_sync(take)``: the
+    parts of ``take`` heard while it recorded (a transcribe_parts.PartsResult,
+    or None), so only what was said after the last part is sent now. They are
+    used only if they are the same take's (PartsResult.matches)."""
+
+    def __init__(self, result):
+        self._result = result
+        self._before = None
+
+    def __enter__(self):
+        self._before = getattr(_PARTS, "value", None)
+        _PARTS.value = self._result
+        return self
+
+    def __exit__(self, *exc):
+        _PARTS.value = self._before
+        return False
+
+
+def _claim_parts():
+    """The parts handed to this thread's transcribe_sync, once."""
+    value = getattr(_PARTS, "value", None)
+    _PARTS.value = None
+    return value
+
 # Patched by tests so retries do not really wait.
 _retry_sleep = time.sleep
 
@@ -2167,6 +2200,21 @@ def _wav_to_flac(audio_bytes: bytes):
     if not flac or len(flac) >= len(audio_bytes):
         return None
     return flac
+
+
+def _wav_like(template: bytes, samples) -> bytes:
+    """A WAV with ``template``'s format and these 16-bit samples."""
+    import io
+    import wave
+    with wave.open(io.BytesIO(template), "rb") as r:
+        params = r.getparams()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(params.nchannels)
+        w.setsampwidth(params.sampwidth)
+        w.setframerate(params.framerate)
+        w.writeframes(samples.tobytes())
+    return out.getvalue()
 
 
 def _upload_file(audio_bytes: bytes):
@@ -3487,6 +3535,150 @@ class WhisperTranscriber:
         out.uncovered_s = uncovered
         return out
 
+    # ── A long take in parts while it records (src/transcribe_parts.py) ──────
+
+    def parts_allowed(self) -> bool:
+        """May a long take go for text in parts while it is still recorded?
+        Only through a provider with a key: the model on this computer works
+        at its own pace whatever the length, and Waffler Plus takes five
+        minutes in one request (and tidies as it goes). Never raises."""
+        try:
+            if self._refresh_backend() in LOCAL_BACKENDS or self._plus_would_take_it():
+                return False
+            return self._has_client("groq") or self._has_client("openai")
+        except Exception:
+            return False
+
+    def piece_hearer(self):
+        """A function that hears one part of a take still being recorded:
+        ``hear(wav) -> (text, info)``. It works on a copy of this transcriber
+        (the same clients and the same providers, with a record of its own of
+        what it did), so a part never mixes what it did with a take being
+        turned into text at the same time on another thread."""
+        import copy
+        twin = copy.copy(self)
+
+        def hear(wav_bytes):
+            twin.last_failovers = []
+            twin._prompt_sent = False
+            twin._last_cloud_provider = ""
+            return twin._hear_piece(wav_bytes)
+        return hear
+
+    def _hear_piece(self, wav_bytes: bytes):
+        """One part of a long take: lifted, trimmed and padded as a whole take
+        is, sent through the same providers, and filtered as a whole take's
+        end is (a closing thanks said right before the pause stays). ``info``
+        says who heard it, what it found, and ``suspect`` when it came back
+        impossibly short for its speech (the parts are then given up on)."""
+        profile = _voice_profile(wav_bytes)
+        lifted = boost_quiet_speech(wav_bytes)
+        trimmed, trailing = _trim_silent_tail(lifted, profile)
+        padded = _pad_audio_with_silence(trimmed)
+        heard = self._dispatch_one(padded)
+        speech = _speech_seconds(padded)
+        spans = getattr(heard, "spans", None)
+        uncovered = _uncovered_voice(padded, spans) if spans is not None else None
+        verified = bool(getattr(heard, "end_verified", False))
+        voiced = _voiced_seconds(profile) if profile is not None else None
+        text = _strip_hallucinations(
+            heard, speech_seconds=speech, voiced_seconds=voiced,
+            trailing_silence_s=None if verified else trailing,
+            end_said=verified or (trailing is not None and trailing < _TAIL_MIN_S)).strip()
+        words = len(text.split())
+        short = (not _is_unspaced(text) and speech >= _MIN_SPEECH_S_FOR_RETRY
+                 and words / max(speech, 0.1) < _MIN_WORDS_PER_SPEECH_SEC)
+        suspect = short or _ends_on_derailment(text) or (not text and speech >= 5.0)
+        _wlog(f"[whisper] part heard while recording: {speech:.1f}s of speech -> {words} words"
+              + (" (too few: the take will go whole)" if suspect else ""))
+        return text, {
+            "provider": self._last_cloud_provider or "",
+            "failovers": list(getattr(self, "last_failovers", None) or ()),
+            "prompt_sent": bool(getattr(self, "_prompt_sent", False)),
+            "uncovered_s": uncovered,
+            "end_verified": verified and text == str(heard).strip(),
+            "speech_s": speech, "words": words, "suspect": suspect,
+        }
+
+    def _parts_for_take(self, parts, raw_take: bytes):
+        """``parts`` when they can stand for the start of this take: they are
+        this take's (their last samples match), and this take goes to a
+        provider with a key, as they did. Otherwise None: the whole take is
+        sent, as before. Never raises."""
+        try:
+            if self._backend in LOCAL_BACKENDS or self._backend == BACKEND_PLUS:
+                _wlog("[whisper] parts heard while recording not used: this take goes elsewhere")
+                return None
+            import io
+            import wave
+            import numpy as np
+            with wave.open(io.BytesIO(raw_take), "rb") as w:
+                if w.getsampwidth() != 2 or w.getnchannels() != 1 or w.getframerate() != parts.rate:
+                    return None
+                samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+            if not parts.matches(samples):
+                _wlog("[whisper] parts heard while recording not used: they are not this take's")
+                return None
+            return parts
+        except Exception as e:  # noqa: BLE001 - the whole take is sent instead
+            _wlog(f"[whisper] parts heard while recording not used ({type(e).__name__})")
+            return None
+
+    def _join_parts(self, parts, processed: bytes, trailing_s=None):
+        """The words of a take whose start was heard in parts while it
+        recorded: those parts, then what was said after the last one, sent
+        now. ``processed`` is the take lifted, trimmed and padded as
+        transcribe_sync made it; ``trailing_s`` its silent end. What the
+        parts did (a prompt sent, a provider replaced) counts as this take's."""
+        import io
+        import wave
+        import numpy as np
+        with wave.open(io.BytesIO(processed), "rb") as w:
+            rate = w.getframerate()
+            samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        pad = int(rate * 0.3)        # _pad_audio_with_silence's 300 ms at each end
+        tail = samples[pad + parts.offset:]
+        texts = [t for t in parts.texts if t]
+        infos = parts.infos
+        uncovered = 0.0
+        for info in infos:
+            u = info.get("uncovered_s")
+            uncovered = None if uncovered is None or u is None else uncovered + float(u)
+        end_verified = bool(infos[-1].get("end_verified")) if infos else False
+        tail_text = ""
+        if len(tail) > pad + int(rate * 0.25):
+            tail_wav = _wav_like(processed, np.concatenate([np.zeros(pad, dtype=np.int16), tail]))
+            heard = self._dispatch_one(tail_wav)
+            spans = getattr(heard, "spans", None)
+            piece = _uncovered_voice(tail_wav, spans) if spans is not None else None
+            uncovered = None if uncovered is None or piece is None else uncovered + piece
+            verified = bool(getattr(heard, "end_verified", False))
+            tail_text = _strip_hallucinations(
+                heard, speech_seconds=_speech_seconds(tail_wav),
+                end_said=verified or (trailing_s is not None and trailing_s < _TAIL_MIN_S)).strip()
+            end_verified = verified and tail_text == str(heard).strip()
+        else:
+            # The take ended at the last cut: the last part's provider heard its end.
+            self._last_cloud_provider = (infos[-1].get("provider") if infos else "") \
+                or getattr(self, "_last_cloud_provider", "")
+        if tail_text:
+            texts.append(tail_text)
+        events = getattr(self, "last_failovers", None)
+        if events is None:
+            events = self.last_failovers = []
+        for info in infos:
+            if info.get("prompt_sent"):
+                self._prompt_sent = True
+            for event in info.get("failovers") or ():
+                if event not in events:
+                    events.append(event)
+        out = _Heard(" ".join(texts))
+        out.end_verified = end_verified
+        out.uncovered_s = uncovered
+        _wlog(f"[whisper] {len(parts.texts)} part(s) heard while recording, then the last "
+              f"{max(0, len(tail) - pad) / float(rate):.1f}s -> {len(out.split())} words")
+        return out
+
     def _retry_if_incomplete(self, audio_bytes: bytes, transcript: str) -> str:
         """Detect a transcript that is impossibly short for the measured speech
         and retry on the alternate cloud provider.
@@ -3600,6 +3792,9 @@ class WhisperTranscriber:
             return transcript
 
     def transcribe_sync(self, audio_bytes: bytes):
+        # The parts of a long take heard while it recorded, if any (handed
+        # over by parts_heard on this thread; src/transcribe_parts.py).
+        _parts = _claim_parts()
         # On this computer or a provider, as Settings has it for this
         # recording; or, for a dictation, Waffler Plus when it is chosen.
         self.last_plus = None
@@ -3652,6 +3847,9 @@ class WhisperTranscriber:
         # and at the start it still guards a clipped first word.
         audio_bytes, _trailing_s = _trim_silent_tail(audio_bytes, _profile)
         audio_bytes = _pad_audio_with_silence(audio_bytes)
+        # Most of a long take may have been heard already, in parts, while it
+        # was being recorded: then only what came after the last part is sent.
+        _from_parts = self._parts_for_take(_parts, _raw_take) if _parts is not None else None
 
         # Long-recording fix: split clips over ~30 s into <= 25-30 s chunks on
         # silence so Whisper's decoder doesn't terminate early and drop the
@@ -3659,8 +3857,8 @@ class WhisperTranscriber:
         # 'Thank you for watching!' hallucination" bug). Short clips -- the
         # common case -- come back as a single chunk and take the unchanged
         # single-shot path.
-        chunks = _split_audio_on_silence(audio_bytes)
-        if self._backend == BACKEND_PLUS and len(chunks) == 1:
+        chunks = [audio_bytes] if _from_parts is not None else _split_audio_on_silence(audio_bytes)
+        if _from_parts is None and self._backend == BACKEND_PLUS and len(chunks) == 1:
             # Waffler Plus takes five minutes of audio in one request: a
             # longer take goes up in the same pieces a very long one does.
             chunks = _split_audio_on_silence(audio_bytes, max_single_shot_bytes=_PLUS_SINGLE_SHOT_BYTES)
@@ -3679,7 +3877,9 @@ class WhisperTranscriber:
             _wlog(f"[whisper] clip={_clip_s:.1f}s -> {len(chunks)} chunk(s)")
         except Exception:
             pass
-        if len(chunks) > 1:
+        if _from_parts is not None:
+            raw = self._join_parts(_from_parts, audio_bytes, _trailing_s)
+        elif len(chunks) > 1:
             raw = self._dispatch_pieces(chunks)
         else:
             raw = self._dispatch_one(chunks[0])
