@@ -1147,14 +1147,15 @@ class Recorder:
         self.live = None
         Recorder._open.add(self)
 
-    def _live(self, what: str, *args) -> None:
-        """Tell live words (live.py) something. Never raises, never waits:
-        what it does with it is on its own thread."""
+    def _live(self, what: str, *args, build=None) -> None:
+        """Tell live words (live.py) something: `args`, or what `build()`
+        returns, worked out here inside the same guard. Never raises, never
+        waits: what it does with it is on its own thread."""
         live = self.live
         if live is None:
             return
         try:
-            getattr(live, what)(*args)
+            getattr(live, what)(*(build() if build is not None else args))
         except Exception:  # noqa: BLE001
             pass
 
@@ -1634,8 +1635,8 @@ class Recorder:
                     new = self._keep_on_clock(src, drift, new)
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
                 if self.live is not None:              # live words: where this audio ends on the meeting's clock
-                    self._live("feed", src.name, new,
-                               self._state.offset_s + (self._consumed + self._end(src.name)) / RATE)
+                    self._live("feed", build=lambda: (src.name, new, self._state.offset_s
+                                                      + (self._consumed + self._end(src.name)) / RATE))
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
                 if src.name == "mic":
                     self._watch_for_zeros(new)
@@ -1937,7 +1938,7 @@ class Recorder:
             if cut:
                 audio[name] = part
         start_s = self._state.offset_s + self._consumed / RATE
-        self._live("cut", {name: starts[name] + take[name] / RATE for name in names}, start_s + n / RATE)
+        self._live("cut", build=lambda: ({name: starts[name] + take[name] / RATE for name in names}, start_s + n / RATE))
         files, unsaved = save_chunks(self._state.note_id, self._state.session_n, starts, audio)
         for name in names:
             self._buffers[name] = self._buffers[name][take[name]:]
@@ -2146,9 +2147,10 @@ class Recorder:
                              {n: [(job.start_of(n), a)] for n, a in heard.items()}, settings)
         self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs], done)
         if self.live is not None:                      # live words give way to these lines
-            stems = {n: _stem(p) for n, p in job.files.items()} | held
-            self._live("written", {n: job.start_of(n) + len(a) / RATE for n, a in heard.items()
-                                   if stems.get(n) in done})
+            def ends():
+                stems = {n: _stem(p) for n, p in job.files.items()} | held
+                return ({n: job.start_of(n) + len(a) / RATE for n, a in heard.items() if stems.get(n) in done},)
+            self._live("written", build=ends)
         for name, path in job.files.items():
             if _stem(path) in done and path.exists():
                 _written(path, keep)

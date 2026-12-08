@@ -623,3 +623,21 @@ def test_a_line_ended_at_a_pause_waits_for_its_last_words_while_the_model_is_bus
     (line,) = _lines(live)
     assert not line["open"] and line["end_s"] >= 1.9, "its last decode ran once the model was free"
     assert backend.calls[-1] >= 1.8, "over the whole utterance"
+
+
+def test_what_the_recorder_works_out_for_live_words_can_never_raise_into_it():
+    from meetings.store import Store
+    r = Recorder(Store(), source_factory=lambda s: [FastSource("mic")])
+    try:
+        got = []
+
+        class Live:
+            def cut(self, ends, shared):
+                got.append((ends, shared))
+        r.live = Live()
+        r._live("cut", build=lambda: ({"mic": 1 / 0}, 0.0))          # anything going wrong in working it out
+        r._live("nothing_of_the_kind")
+        r._live("cut", build=lambda: ({"mic": 3.0}, 3.0))
+        assert got == [({"mic": 3.0}, 3.0)]
+    finally:
+        r.close()
