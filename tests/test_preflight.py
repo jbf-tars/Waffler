@@ -972,3 +972,62 @@ def test_with_no_default_known_no_other_microphone_is_opened(monkeypatch):
     w = make(monkeypatch, mics=[{"name": "MacBook Pro Microphone"}, {"name": "Studio USB Mic"}])
     run(w)
     assert set(w.made) == set(), "the default could be either of them: none is opened beside it"
+
+
+# ── Windows: the other microphones are other microphones ────────────────────
+
+def _pa(name, channels, api):
+    return {"name": name, "max_input_channels": channels, "max_output_channels": 0, "hostapi": api}
+
+
+# One Windows PC's PortAudio inputs, as it listed them on 8 Dec 2026 (the
+# AirPods' name shortened): one wired headset microphone, the default, under
+# MME (its name cut right after a space), DirectSound and WASAPI; Windows' two
+# stand-ins for the default input; and the WDM-KS list's pins.
+PC_APIS = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"},
+           {"name": "Windows WDM-KS"}]
+PC_INPUTS = [
+    _pa("Microsoft Sound Mapper - Input", 2, 0),
+    _pa("Headset Microphone (Realtek(R) ", 2, 0),
+    _pa("Primary Sound Capture Driver", 2, 1),
+    _pa("Headset Microphone (Realtek(R) Audio)", 2, 1),
+    _pa("Headset Microphone (Realtek(R) Audio)", 2, 2),
+    _pa("Line In (Realtek HD Audio Line input)", 2, 3),
+    _pa("PC Speaker (Realtek HD Audio 2nd output with SST)", 2, 3),
+    _pa("PC Speaker (Realtek HD Audio output with SST)", 2, 3),
+    _pa("Stereo Mix (Realtek HD Audio Stereo input)", 2, 3),
+    _pa("Microphone (Realtek HD Audio Mic input)", 2, 3),
+    _pa("Headset (AirPods Pro Hands-Free)", 1, 3),
+]
+
+
+def _windows_pc(monkeypatch, inputs, **kw):
+    """A check on that PC, with the list of microphones the check makes for
+    itself from what PortAudio lists (no stand-in list)."""
+    md = pf._import("mic_devices")
+    devices = md.devices_from_portaudio(inputs, PC_APIS, default_index=1, primary_api=0)
+    monkeypatch.setattr(md, "current_inputs", lambda: devices)
+    w = make(monkeypatch, platform="win32", outputs=lambda: ("Speakers", "Speakers"), **kw)
+    w.deps.microphones = None
+    return w
+
+
+@pytest.mark.parametrize("chosen", [None, "Headset Microphone (Realtek(R) Audio)"])
+def test_on_windows_the_default_is_never_opened_again_under_another_name(monkeypatch, chosen):
+    """That PC's check opened "Microsoft Sound Mapper - Input" and "Primary
+    Sound Capture Driver" beside its microphone: the same microphone twice
+    more, each in a helper of its own, and no other one to compare."""
+    w = _windows_pc(monkeypatch, PC_INPUTS, settings={"mic_device": chosen} if chosen else None)
+    view = run(w)
+    assert set(w.made) == set(), sorted(map(str, w.made))
+    assert line(view, "mic")["state"] == "ok"
+
+
+def test_on_windows_a_second_microphone_is_listened_to_once_under_one_name(monkeypatch):
+    usb = Mic(voice(), name="mic")
+    inputs = PC_INPUTS + [_pa("Microphone (Yeti Nano)", 2, 0), _pa("Microphone (Yeti Nano)", 2, 1),
+                          _pa("Microphone (Yeti Nano)", 2, 2)]
+    w = _windows_pc(monkeypatch, inputs, others={"Microphone (Yeti Nano)": usb})
+    run(w)
+    assert set(w.made) == {"Microphone (Yeti Nano)"}, sorted(map(str, w.made))
+    assert usb.started == 1 and not usb.running

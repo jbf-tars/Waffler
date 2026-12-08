@@ -33,6 +33,10 @@ WIN_APIS = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows 
     ("USB Mic", "USB Mic (3)"),
     ("Café Mic", "Café Mic"),                     # one accent, written two ways
     ("Microphone (Realtek High Defini", "Microphone (Realtek High Definition Audio)"),
+    # The cut fell right after a space: 31 characters ending in one, which
+    # PortAudio's list keeps and every name here is trimmed of.
+    ("Headset Microphone (Realtek(R) ", "Headset Microphone (Realtek(R) Audio)"),
+    ("Headset Microphone (Realtek(R)", "Headset Microphone (Realtek(R) Audio)"),
 ])
 def test_one_microphone_under_other_spellings(a, b):
     assert md.same_name(a, b) and md.same_name(b, a)
@@ -59,6 +63,9 @@ def test_norm_name_is_safe_on_anything():
     "VB-Cable", "CABLE Output (VB-Audio Virtual Cable)", "Aggregate Device",
     "Multi-Output Device", "Stereo Mix (Realtek Audio)", "ZoomAudioDevice", "OBS Virtual Camera",
     "Krisp Microphone", "Voicemeeter Out B1",
+    # Windows' two stand-ins for whichever input is the default: not a
+    # microphone of their own.
+    "Microsoft Sound Mapper - Input", "Primary Sound Capture Driver",
 ])
 def test_virtual_devices_are_known_by_name(name):
     assert md.is_virtual(name) is True
@@ -186,6 +193,34 @@ def test_windows_lists_a_device_once_for_each_host_api_and_it_is_shown_once():
     assert [d.name for d in one] == ["Microphone (Realtek High Definition Audio)", "Headset Microphone (USB)"]
     assert one[0].is_default and not one[1].is_default
     assert [d.index for d in one] == [1, 3]
+
+
+# One Windows PC's PortAudio inputs, as it listed them on 8 Dec 2026 (the
+# AirPods' name shortened): one wired headset microphone, under MME (its name
+# cut right after a space), DirectSound and WASAPI, beside Windows' two
+# stand-ins for the default input and the WDM-KS list's pins.
+PC_APIS = [{"name": "MME"}, {"name": "Windows DirectSound"}, {"name": "Windows WASAPI"},
+           {"name": "Windows WDM-KS"}]
+PC_INFOS = [
+    info("Microsoft Sound Mapper - Input", 2, 0),
+    info("Headset Microphone (Realtek(R) ", 2, 0),
+    info("Primary Sound Capture Driver", 2, 1),
+    info("Headset Microphone (Realtek(R) Audio)", 2, 1),
+    info("Headset Microphone (Realtek(R) Audio)", 2, 2),
+    info("Line In (Realtek HD Audio Line input)", 2, 3),
+    info("PC Speaker (Realtek HD Audio output with SST)", 2, 3),
+    info("Stereo Mix (Realtek HD Audio Stereo input)", 2, 3),
+    info("Microphone (Realtek HD Audio Mic input)", 2, 3),
+    info("Headset (AirPods Pro Hands-Free)", 1, 3),
+]
+
+
+def test_a_name_cut_after_a_space_is_still_one_microphone_and_shown_once():
+    devs = md.devices_from_portaudio(PC_INFOS, PC_APIS, default_index=1, primary_api=0)
+    headset = [d for d in md.distinct(devs) if md.same_name(d.name, "Headset Microphone (Realtek(R) Audio)")]
+    assert [(d.name, d.host_api, d.is_default) for d in headset] == [("Headset Microphone (Realtek(R)", "MME", True)]
+    assert [d.name for d in md.distinct(devs) if d.virtual] == [
+        "Microsoft Sound Mapper - Input", "Primary Sound Capture Driver", "Stereo Mix (Realtek HD Audio Stereo input)"]
 
 
 def test_distinct_keeps_the_order_the_list_came_in():

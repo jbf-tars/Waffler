@@ -38,12 +38,15 @@ BUILTIN_TRANSPORT = "bltn"
 
 # The Windows multimedia API cuts a device's name at 31 characters, so the
 # same microphone is "Microphone (Realtek High Defini" in one list and
-# "Microphone (Realtek High Definition Audio)" in another.
+# "Microphone (Realtek High Definition Audio)" in another. A cut right after a
+# space is one character shorter once trimmed: "Headset Microphone
+# (Realtek(R)" for "Headset Microphone (Realtek(R) Audio)".
 MME_NAME_LIMIT = 31
 
-# Microphones that are not a microphone: software that makes a device, or one
-# that listens to what the computer plays. Hidden from "Add a microphone"
-# unless "Show other devices" is open. By name, since PortAudio gives nothing
+# Microphones that are not a microphone: software that makes a device, one
+# that listens to what the computer plays, or Windows' stand-ins for whichever
+# input is the default (MME's and DirectSound's). Hidden from "Add a
+# microphone" unless "Show other devices" is open. By name, since PortAudio gives nothing
 # else; CoreAudio's transport type adds to it where there is one.
 _VIRTUAL_PATTERNS = tuple(re.compile(p) for p in (
     r"virtual", r"aggregate", r"loopback", r"blackhole", r"soundflower", r"vb-audio",
@@ -52,6 +55,7 @@ _VIRTUAL_PATTERNS = tuple(re.compile(p) for p in (
     r"background music", r"\bndi\b", r"\bobs\b", r"\beqmac\b", r"\bkrisp\b",
     r"rogue amoeba", r"audio hijack", r"\bsoundsource\b", r"\bairfoil\b",
     r"\bsteam streaming\b", r"monitor of ",
+    r"^microsoft sound mapper\b", r"^primary sound capture driver\b",
 ))
 _BUILTIN_PATTERNS = tuple(re.compile(p) for p in (
     r"\bmacbook\b", r"built-?in", r"\bimac\b", r"\bmac (?:mini|studio|pro)\b",
@@ -76,14 +80,15 @@ def norm_name(name) -> str:
 
 def same_name(a, b) -> bool:
     """Whether two names are one microphone. Equal after ``norm_name``, or one
-    is the other cut at the Windows limit."""
+    is the other cut at the Windows limit (and trimmed, as every name here is:
+    a cut right after a space leaves one character fewer)."""
     na, nb = norm_name(a), norm_name(b)
     if not na or not nb:
         return False
     if na == nb:
         return True
     short, long_ = (na, nb) if len(na) <= len(nb) else (nb, na)
-    return len(short) == MME_NAME_LIMIT and long_.startswith(short)
+    return len(short) <= MME_NAME_LIMIT and long_[:MME_NAME_LIMIT].rstrip() == short
 
 
 def is_bluetooth(name) -> bool:

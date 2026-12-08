@@ -185,6 +185,15 @@ def _import(name: str):
         return importlib.import_module(name)
 
 
+def _same_mic(a, b) -> bool:
+    """Whether two names are one microphone (mic_devices.same_name: Windows
+    cuts a name at 31 characters in one of its lists)."""
+    try:
+        return bool(_import("mic_devices").same_name(a, b))
+    except Exception:  # noqa: BLE001
+        return a == b
+
+
 def _engine_mod(svc, name: str):
     """A module of the meetings engine: the copy the running engine came
     from (src.meetings or meetings), so a stand-in for Waffler Plus or a key
@@ -784,8 +793,16 @@ class Check:
             except Exception:  # noqa: BLE001
                 return []
         try:
+            md = _import("mic_devices")
+            devices = md.current_inputs()
+            if self.deps.platform == "win32":
+                # Windows lists a microphone once for each of its sound
+                # systems (and WDM-KS adds pins that are no microphone): one
+                # entry each, from the default system's list, the one the
+                # Meetings page shows.
+                devices = md.distinct([d for d in devices if getattr(d, "primary_api", True)])
             out = []
-            for d in _import("mic_devices").current_inputs():
+            for d in devices:
                 out.append({"name": d.name, "default": bool(getattr(d, "is_default", False)),
                             "bluetooth": bool(getattr(d, "bluetooth", False)),
                             "virtual": bool(getattr(d, "virtual", False))})
@@ -845,8 +862,9 @@ class Check:
         used = chosen or default_name
         # The other microphones, listened to at the same moment so a louder
         # one can be offered. Never a Bluetooth one (opening its microphone
-        # puts a headset in call mode) and never a virtual one.
-        others = [m["name"] for m in mics if m.get("name") and m["name"] != used
+        # puts a headset in call mode), never a virtual one, and never the
+        # chosen one again under another spelling.
+        others = [m["name"] for m in mics if m.get("name") and not _same_mic(m["name"], used)
                   and not m.get("bluetooth") and not m.get("virtual")][:MAX_OTHERS]
         if not used:
             others = []           # which one the default is is not known: never the same device twice

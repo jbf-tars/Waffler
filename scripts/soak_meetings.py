@@ -214,7 +214,14 @@ def _child(run: Path, spec: dict) -> int:
         status.update(kw)
         tmp = run / "status.json.tmp"
         tmp.write_text(json.dumps(status))
-        tmp.replace(run / "status.json")
+        for attempt in range(100):
+            try:
+                tmp.replace(run / "status.json")
+                break
+            except PermissionError:      # Windows: the parent is reading it (8 Dec 2026)
+                if attempt == 99:
+                    raise
+                time.sleep(0.01)
 
     def die():
         say(phase="dying")
