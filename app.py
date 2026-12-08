@@ -202,6 +202,10 @@ import dictionary as _dictionary
 import vocab_rank as _vocab_rank
 import vocab_review as _vocab_review
 import vocab_sync as _vocab_sync
+try:                    # Loose Ends (src/loose_ends_app.py): never stops Waffler starting
+    import loose_ends_app as _loose_ends
+except Exception:       # noqa: BLE001
+    _loose_ends = None
 import snippets_io as _snippets_io
 import table_io as _table_io
 import transcribe_whisper as _transcribe_whisper
@@ -810,10 +814,25 @@ def append_history_safely(item: dict) -> bool:
     failure and returns False instead of raising."""
     try:
         append_history(item)
-        return True
     except Exception as e:
         _log_to_file(f"[history] not saved ({type(e).__name__}: {e})")
         return False
+    try:                # Loose Ends (src/loose_ends_app.py) reads it on its own thread
+        _loose_ends.after_dictation(item)
+    except Exception:   # noqa: BLE001 - never touches the dictation
+        pass
+    return True
+
+
+def _loose_ends_call(name: str, *args):
+    """One call into Loose Ends (src/loose_ends_app.py), guarded: a failure
+    there never touches a dictation, a meeting or the window."""
+    try:
+        if _loose_ends is not None:
+            return getattr(_loose_ends, name)(*args)
+    except Exception:   # noqa: BLE001
+        pass
+    return None
 
 
 # ── PyWebView API ─────────────────────────────────────────────────────
@@ -1486,6 +1505,13 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] sync_now failed: {type(e).__name__}")
             return {"ok": False, "error": "That didn't work. Try again.", "reason": "failed"}
+
+    # ── Loose Ends (src/loose_ends_app.py; ui/loose_ends.js) ────────────────
+    def loose_ends(self, action="", args=None) -> dict:
+        """Home's Loose Ends card and its Settings row: "view", "answer",
+        "draft", "source", "catch_up", "settings". Never raises."""
+        out = _loose_ends_call("handle", action, args)
+        return out if isinstance(out, dict) else {"ok": False, "error": "Loose Ends isn't available just now."}
 
     # ── Meetings ────────────────────────────────────────────────────────────
     def meetings_state(self) -> dict:
@@ -7575,6 +7601,8 @@ class WafflerPipeline:
         elif str(action).startswith("meeting_"):
             import meeting_assist as _ma        # "Record", "Finish", "Not now"
             _ma.answer(action)
+        elif str(action).startswith("loose_ends_"):
+            _loose_ends_call("on_pill_action", action)     # Loose Ends' morning reminder: "Show"
         elif action == _quiet_mic.OPEN_SOUND_ACTION:
             # The quiet-microphone tip's button: Sound settings at Input (on
             # Windows, the Sound page), off the overlay's reader thread.
@@ -11528,6 +11556,12 @@ def main():
     _account_begin_sync(delay_s=5.0)
     # Meetings left unfinished (Waffler closed during one) are finished now.
     _warm_up_meetings(delay_s=3.0)
+    # Loose Ends (src/loose_ends_app.py): what it may use of the app. Nothing runs until later.
+    _loose_ends_call("start", dict(
+        read_settings=_read_settings_now, store_setting=_store_setting, log=_log_to_file, post_js=_post_js,
+        meetings=lambda: getattr(_meetings, "_service", None), pipeline=lambda: _pipeline,
+        try_command=api.try_command, writer_ready=lambda: bool(api.try_it_status().get("ready")),
+        try_it_hooks=api._try_it_hooks))
 
     print("Waffler window launching...")
     # Start webview — this blocks until window is closed

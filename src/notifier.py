@@ -199,6 +199,9 @@ _REGISTRY = (
     # "Meeting in a minute" from the calendar, and "Finish?" when a meeting
     # seems over. Offers, not tips: they ignore the tips switch, and each has
     # its own switch in Settings.
+    # Loose Ends (src/loose_ends_app.py): at most one quiet reminder a morning, as
+    # a tip (it waits for a quiet moment, and the tips switch turns it off too).
+    Kind("loose_ends_morning", TIP, min_gap_s=18 * _HOUR, category="loose_ends", hold_s=12),
     Kind("meeting_call_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),

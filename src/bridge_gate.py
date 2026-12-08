@@ -118,6 +118,7 @@ ALLOWED = frozenset({
     "local_stt_download",
     "local_stt_remove",
     "local_stt_status",
+    "loose_ends",
     "meetings_api",
     "meetings_ask",
     "meetings_delete",

@@ -2061,6 +2061,7 @@ function makeCard(item, isNew) {
   if (item && item.kind === 'meeting' && window.makeMeetingCard) return window.makeMeetingCard(item.meeting);
   const div = document.createElement('article');
   div.className = 'transcript-card j-ent' + (isNew ? ' new' : '');
+  if (item && item.id) div.dataset.id = String(item.id);    // Loose Ends' "Show in your Journal" (ui/loose_ends.js)
 
   const displayText = WL.finalText(item);          // the person's version, if they edited it
   const rawText     = WL.originalText(item);
