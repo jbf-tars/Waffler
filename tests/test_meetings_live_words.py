@@ -727,3 +727,25 @@ def test_live_words_are_paced_evenly_so_long_speech_never_waits_seconds_for_its_
     gaps = [b - a for a, b in zip(at, at[1:])]
     assert max(gaps) < 2.6, max(gaps)                        # bursts then a stall gave gaps of 5 s and more
     assert len(at) * 0.4 / (clock() - began) <= lw.DUTY["cpu"] + 0.03
+
+
+def test_a_new_turns_first_words_go_ahead_of_writing_a_shown_line_again():
+    clock = FakeClock(1000.0)
+
+    def decode(audio, language):
+        clock.advance(0.3)                                   # a quick decode on a processor
+        decode.n += 1
+        return [{"start": 0.0, "end": len(audio) / R, "text": SENTENCES[decode.n % len(SENTENCES)],
+                 "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+    decode.n = 0
+    live = lw.LiveWords(_Store(), backend=decode, clock=clock, run=False)
+    live.begin("n1", 1, 0.0, ["mic", "system"])
+    seen = {}
+
+    def watch(t, st):
+        if "mic" not in seen and any(ln["source"] == "mic" for ln in st["lines"]):
+            seen["mic"] = t
+    them = speech(9.0)                                       # they talk on...
+    me = np.concatenate([_silence(4.0), speech(5.0)])        # ... and Me starts while they do
+    _play(live, clock, {"mic": me, "system": them}, on_block=watch)
+    assert seen["mic"] - 4.0 <= 2.2, seen                    # behind their line it waited for it to end

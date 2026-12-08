@@ -579,7 +579,10 @@ class LiveWords:
         if not jobs:
             s.behind = behind
             return
-        jobs.sort(key=lambda j: (not j.closing, j.side != "system", j.start_s))
+        # A line being finished first, then a new turn's first words (before
+        # a line already on screen is written again), the other side before
+        # the microphone (so an echo is known for what it is).
+        jobs.sort(key=lambda j: (not j.closing, j.reason != "first", j.side != "system", j.start_s))
         job = jobs[0]
         if not self._may_decode(s, now):
             self.stats["skipped"] += 1
