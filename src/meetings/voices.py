@@ -47,6 +47,36 @@ FRAME = 400            # 25 ms
 HOP = 160              # 10 ms
 NFFT = 512
 MIN_VOICED_S = 0.8     # less speech than this gives no voiceprint
+# Which frames are speech is judged against the line itself (`voiced`): a
+# frame is speech when it is within 30 dB of the line's loudest part, above
+# the line's own background (its quietest frames: the noise between words)
+# by up to NOISE_MARGIN_DB, and never below SILENT_DB (digital silence, a
+# 16-bit recording's own floor). The margin is full when the line's loudest
+# part is at least MARGIN_FULL_DB above its background (it has pauses with
+# only the background in them) and nothing below MARGIN_FROM_DB: a line
+# whose loudness hardly varies is speech from end to end, or speech barely
+# above a loud background, and leaving out its quieter frames would leave
+# too little to measure (round one's synthetic sets, 8-15 dB below the
+# speech: diarisation error 8% -> 22% with the full margin always). The
+# margin starts only well above the range of ordinary lines: over a steady
+# background one person's louder lines stand further above it than their
+# quieter ones, and a margin that came and went between them measured the
+# two on different frames, so one person became two (round one's sets with
+# the margin from 10 dB: a person split in 3.3% of dev calls, against 1.7%
+# with none; from 13 dB, 1.7%).
+# Until December 2026 a fixed -55 dBFS floor did this: a quiet call side
+# then had too little "speech" to measure (in the accuracy benchmark's
+# quiet meetings 40 in 100 of the other side's words had no speaker), while
+# on a noisy call the noise between words passed and became part of "the
+# voice", so one person's lines with more pauses sounded like someone else.
+NOISE_MARGIN_DB = 6.0
+MARGIN_FROM_DB, MARGIN_FULL_DB = 13.0, 20.0
+SILENT_DB = -90.0
+# The spectral measurement is taken as if each line's loud part were at this
+# loudness (log_mel's frame loudness; a normal call line is about here), so
+# the fixed floor of its logarithm sits as far below a quiet line's speech
+# as below a loud one's.
+LEVEL_DB = -33.0
 
 
 def _mel_filters(n_mels: int, lo: float = 60.0, hi: float = 7600.0) -> np.ndarray:
@@ -80,25 +110,36 @@ def frames(audio: np.ndarray) -> np.ndarray:
     return emph[idx] * np.hamming(FRAME).astype(np.float32)
 
 
-def log_mel(audio: np.ndarray, n_mels: int = 40) -> tuple[np.ndarray, np.ndarray]:
-    """(log mel energies [frames, n_mels], frame loudness [frames])."""
+def log_mel(audio: np.ndarray, n_mels: int = 40, level_db: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(log mel energies [frames, n_mels], frame loudness [frames]).
+    `level_db`: the energies are taken as if the clip's loud part (its
+    95th-percentile frame) were at this loudness (a clip that is all
+    silence is left as it is); the loudness returned is the clip's own."""
     fr = frames(audio)
     if not len(fr):
         return np.zeros((0, n_mels), dtype=np.float32), np.zeros(0, dtype=np.float32)
     power = (np.abs(np.fft.rfft(fr, NFFT)) ** 2) / NFFT
+    loud = 10 * np.log10(np.maximum((fr ** 2).mean(axis=1), 1e-12))
+    if level_db is not None:
+        top = float(np.percentile(loud, 95))
+        if top > SILENT_DB:
+            power = power * 10 ** ((level_db - top) / 10)
     fb = _FILTERS.setdefault(n_mels, _mel_filters(n_mels))
     mel = np.log(np.maximum(power @ fb.T, 1e-10))
-    loud = 10 * np.log10(np.maximum((fr ** 2).mean(axis=1), 1e-12))
     return mel.astype(np.float32), loud.astype(np.float32)
 
 
 def voiced(loud: np.ndarray) -> np.ndarray:
-    """Frames with speech in them: within 30 dB of the loudest part and not
-    near silence."""
+    """Frames with speech in them, judged against the line itself: within
+    30 dB of its loudest part (95th-percentile frame), above its background
+    (10th-percentile frame) by the margin its range allows, and above
+    SILENT_DB."""
     if not len(loud):
         return np.zeros(0, dtype=bool)
     top = float(np.percentile(loud, 95))
-    return (loud > top - 30.0) & (loud > -55.0)
+    floor = float(np.percentile(loud, 10))
+    share = min(1.0, max(0.0, (top - floor - MARGIN_FROM_DB) / (MARGIN_FULL_DB - MARGIN_FROM_DB)))
+    return (loud > top - 30.0) & (loud > floor + NOISE_MARGIN_DB * share) & (loud > SILENT_DB)
 
 
 def _dct(n_in: int, n_out: int) -> np.ndarray:
@@ -110,17 +151,47 @@ def _dct(n_in: int, n_out: int) -> np.ndarray:
 _DCT = _dct(40, 20)
 
 
-def _pitch(fr: np.ndarray) -> float:
-    """Median speaking pitch in Hz (autocorrelation over 70-400 Hz), or 0."""
+def _frame_pitch(fr: np.ndarray) -> np.ndarray:
+    """Each frame's pitch in Hz (autocorrelation over 70-400 Hz), 0 where
+    the frame has none."""
     if not len(fr):
-        return 0.0
+        return np.zeros(0)
     lo, hi = RATE // 400, RATE // 70
     spec = np.fft.rfft(fr, 2 * FRAME)
     ac = np.fft.irfft(np.abs(spec) ** 2)[:, :FRAME]
     peak = ac[:, lo:hi].max(axis=1)
     lag = ac[:, lo:hi].argmax(axis=1) + lo
     ok = peak > 0.3 * np.maximum(ac[:, 0], 1e-12)
-    return float(np.median(RATE / lag[ok])) if ok.sum() >= 5 else 0.0
+    return np.where(ok, RATE / lag, 0.0)
+
+
+def _pitch(fr: np.ndarray) -> float:
+    """Median speaking pitch in Hz, or 0 with fewer than five pitched frames."""
+    f0 = _frame_pitch(fr)
+    f0 = f0[f0 > 0]
+    return float(np.median(f0)) if len(f0) >= 5 else 0.0
+
+
+def _measures(cep: np.ndarray, f0: np.ndarray) -> np.ndarray:
+    """The spectral measurements of some voiced frames: their cepstra's
+    averages and spread, how fast they move, and the median pitch."""
+    delta = np.diff(cep, axis=0) if len(cep) > 1 else np.zeros_like(cep)
+    f0 = f0[f0 > 0]
+    hz = float(np.median(f0)) if len(f0) >= 5 else 0.0
+    pitch = np.array([math.log(hz / 150.0) * 8.0 if hz else 0.0], dtype=np.float32)
+    return np.concatenate([cep.mean(axis=0), cep.std(axis=0), delta.std(axis=0), pitch])
+
+
+# A line that holds two people (the transcriber's lines do not follow turns)
+# is found by `SpectralEmbedder.change`: the line's speech is split in two
+# at every CHANGE_STEP_S, each side with at least CHANGE_SIDE_S of speech,
+# and each side measured by itself; where the two sides sound least alike
+# is where one voice would hand over to the other. Measured on the accuracy
+# benchmark's lines (1,324 lines of one person, 36 of two, 3 s or longer):
+# two sides less alike than 0.4 (speakers.CHANGE_BAR) found 21 of the 36
+# and 10 of the 1,324.
+CHANGE_SIDE_S = 1.2
+CHANGE_STEP_S = 0.25
 
 
 class Embedder:
@@ -146,22 +217,56 @@ class Embedder:
         norm = float(np.linalg.norm(v))
         return v / norm if norm > 0 else None
 
+    def change(self, audio: np.ndarray):
+        """Where in the line one voice may hand over to another: (how alike
+        the two sides sound, seconds into the line, the share of the line's
+        speech before it), or None when it is not looked for or the line is
+        too short to hold two people. Not looked for by default."""
+        return None
+
 
 class SpectralEmbedder(Embedder):
     name = "spectral"
 
     def raw(self, audio: np.ndarray):
         """The measurements before they are centred and scaled."""
-        mel, loud = log_mel(audio)
+        mel, loud = log_mel(audio, level_db=LEVEL_DB)
         keep = voiced(loud)
         if keep.sum() * HOP / RATE < MIN_VOICED_S:
             return None
         cep = mel[keep] @ _DCT.T                     # [frames, 20]
         cep = cep[:, 1:]                             # c0 is loudness, not voice
-        delta = np.diff(cep, axis=0) if len(cep) > 1 else np.zeros_like(cep)
-        f0 = _pitch(frames(audio)[keep])
-        pitch = np.array([math.log(f0 / 150.0) * 8.0 if f0 else 0.0], dtype=np.float32)
-        return np.concatenate([cep.mean(axis=0), cep.std(axis=0), delta.std(axis=0), pitch])
+        return _measures(cep, _frame_pitch(frames(audio)[keep]))
+
+    def change(self, audio: np.ndarray):
+        """The lowest-alike split of the line's speech into two sides of at
+        least CHANGE_SIDE_S each (CHANGE_STEP_S apart), each side measured
+        by itself: (cosine of the two sides' voiceprints, seconds into the
+        line, share of the speech before it), or None."""
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+        mel, loud = log_mel(audio, level_db=LEVEL_DB)
+        keep = voiced(loud)
+        need = int(math.ceil(CHANGE_SIDE_S * RATE / HOP))
+        total = int(keep.sum())
+        if total < 2 * need:
+            return None
+        cep = (mel @ _DCT.T)[:, 1:]
+        f0 = _frame_pitch(frames(audio))
+        before = np.cumsum(keep)
+        step = max(1, int(round(CHANGE_STEP_S * RATE / HOP)))
+        best = None
+        for i in range(step, len(keep), step):
+            if before[i - 1] < need or total - before[i - 1] < need:
+                continue
+            a, b = keep[:i], keep[i:]
+            pa = self.print_of(_measures(cep[:i][a], f0[:i][a]))
+            pb = self.print_of(_measures(cep[i:][b], f0[i:][b]))
+            if pa is None or pb is None:
+                continue
+            alike = float(pa @ pb)
+            if best is None or alike < best[0]:
+                best = (alike, i * HOP / RATE, float(before[i - 1]) / total)
+        return best
 
     def embed(self, audio: np.ndarray):
         raw = self.raw(audio)

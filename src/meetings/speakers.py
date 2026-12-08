@@ -24,6 +24,15 @@ they are one person close by, or with the only voice heard so far;
 otherwise it gets no speaker and reads "Them" ("Me"): a short "Yes."
 between two people could be either, and no name beats a wrong one.
 
+The transcriber's lines do not follow turns: one can hold the end of one
+person and the start of the next, and its measurement would average the
+two into a third, phantom voice. A line whose two sides sound like two
+people (`_two_voices`) is cut at a sentence end where the voice changes,
+each part measured by itself; with no sentence end near the change it
+stays whole and is measured by its larger side. Accuracy benchmark (8 Dec
+2026, the run's own lines): words under the wrong person 5.0 -> 3.9 in
+100, the right number of people 41 -> 47 of 55 meetings.
+
 Measured with scripts/eval_speakers.py on synthetic sets (macOS voices,
 look-alike voices, short turns, overlaps, phone audio, noise, loudness
 differences), voices never used for tuning. The ordinary set (1 to 6
@@ -40,10 +49,13 @@ Computer sound ("system": the other side of a call) is split by default.
 The microphone ("Me") is split only with the setting `split_room_voices`
 (several people in the room): off by default, because a voice wrongly taken
 for someone else would put the person's own words under another name.
-Measured (eval_speakers.py room, held-out synthetic sets): a one-person
-recording is never split, but with others in the room 9% (1 to 6 voices)
-to 16% (4 to 8) of the owner's speech would go under another name with the
-built-in measurement, so it stays off; measure again with the voice model.
+Measured again on 8 Dec 2026 with the built-in measurement: with others in
+the room 6-7% (1 to 6 voices) to 17-21% (4 to 8) of the owner's speech
+would go under another name (eval_speakers.py room, round one's synthetic
+sets), and on the accuracy benchmark, where the microphone holds the owner
+alone, 3.9% of it still would, in 8 of 55 meetings (63-75% in the office
+noise ones; replay.py room). So it stays off; measure again with the voice
+model.
 When it is on, the microphone voice that sounds like the owner
 (people_memory.py) is "Me", else the one heard most. Lines of the
 microphone too long to be a reply are measured either way (a few a
@@ -99,6 +111,8 @@ SPLIT_ROOM = "split_room_voices"     # ... and the microphone (off)
 
 JUDGE_MIN_S = 1.0    # a line shorter than this is not judged by its voice (_fill_unsure)
 UNSURE_GAP_S = 2.0   # ... it goes with the person on both sides of it only when they are this close
+CHANGE_BAR = 0.4     # a line whose two sides sound less alike than this holds two people (_two_voices)
+CUT_NEAR = 0.2       # ... it is cut at a sentence end this near (share of its words) to where the voice changes
 JOIN = 0.55          # voiceprints this alike are one voice (meetings labelled before speaker_lines)
 MERGE = 0.65         # ... settle joins two such speakers (the older way, no speaker_lines)
 SMALL_S = 4.0        # a speaker heard for less than this ...
@@ -502,6 +516,61 @@ def _save_voices(store, note_id: str, side: str, lines: list[dict], emb) -> None
             (note_id, sid, side, _dumps(_unit(vec)), secs))
 
 
+_SENTENCE_END = re.compile(r"[.?!…][\"'”’)\]]*\s+")
+
+
+def _cut_at(text: str, share: float):
+    """`text` cut so about `share` of it comes first, at a sentence end no
+    further than CUT_NEAR (a share of the text) from that point: (first,
+    second), or None."""
+    size = len(text)
+    ends = [m.end() for m in _SENTENCE_END.finditer(text) if 0 < m.end() < len(text.rstrip())]
+    if not size or not ends:
+        return None
+    at = min(ends, key=lambda e: abs(e / size - share))
+    first, second = text[:at].strip(), text[at:].strip()
+    if abs(at / size - share) > CUT_NEAR or not any(c.isalpha() for c in first) \
+            or not any(c.isalpha() for c in second):
+        return None
+    return first, second
+
+
+def _two_voices(segs: list, pieces: list, emb) -> list:
+    """The chunk's lines, with a line that holds two people (its two sides
+    sound less alike than CHANGE_BAR: voices.py `change`) cut in two at a
+    sentence end near where the voice changes, each part then measured by
+    itself. With no sentence end near the change the line stays whole and
+    is measured by its larger side, so it never makes a third, phantom
+    voice of the two. A line stored already (it has an id) is never cut."""
+    find = getattr(emb, "change", None)
+    if not callable(find):
+        return list(segs)
+    out = []
+    for s in segs:
+        found = None
+        a, b = float(s["start_s"]), float(s["end_s"])
+        if not s.get("id") and b - a >= 2 * voices.CHANGE_SIDE_S:
+            clip = _clip(pieces, a, b)
+            try:
+                found = find(clip) if clip is not None and len(clip) else None
+            except Exception:  # noqa: BLE001 - this line stays whole; the chunk is still labelled
+                found = None
+        if not found or found[0] >= CHANGE_BAR:
+            out.append(s)
+            continue
+        _, at, share = found
+        cut = _cut_at(str(s.get("text", "")), share)
+        if cut:
+            first, second = dict(s), dict(s)
+            first.update(text=cut[0], end_s=round(a + at, 3))
+            second.update(text=cut[1], start_s=round(a + at, 3))
+            out += [first, second]
+        else:
+            s["_side"], s["_side_at"] = ("first" if share >= 0.5 else "second"), at
+            out.append(s)
+    return out
+
+
 def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -> None:
     """The chunk's lines are measured and kept (speaker_lines); then every
     line of the meeting on this side is grouped again (diarize.py) and each
@@ -510,9 +579,14 @@ def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -
     put right, if needed, when the meeting ends (settle)."""
     ensure(store)
     kind = getattr(emb, "name", "")
+    segs[:] = _two_voices(segs, pieces, emb)
     feats = []
     for s in segs:
         clip = _clip(pieces, float(s["start_s"]), float(s["end_s"]))
+        larger, at = s.pop("_side", None), s.pop("_side_at", 0.0)
+        if clip is not None and larger:                  # a line of two people, measured by its larger side
+            i = int(round(at * voices.RATE))
+            clip = clip[:i] if larger == "first" else clip[i:]
         f = emb.features(clip) if clip is not None and len(clip) else None
         feats.append(None if f is None else np.asarray(f, dtype=np.float32))
     with store._write:

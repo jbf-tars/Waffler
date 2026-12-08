@@ -8,6 +8,11 @@ this does the same, in the same order).
     python scripts/bench/replay.py speakers --repo REPO --results RUN_RESULTS --out DIR [--only m8]
     python scripts/bench/replay.py people   --repo REPO --results RUN_RESULTS --out FILE
                                             [--learn clean --test phone,room_noise]
+    python scripts/bench/replay.py room     --repo REPO --results RUN_RESULTS --out FILE
+
+`room`: every meeting with the microphone split into voices too
+(split_room_voices): how much of the owner's microphone speech goes under a
+name that is not "Me", and in how many meetings it happens at all.
 
 `speakers`: one result file per meeting in DIR, in the same shape as the
 run's, so score.py scores it. `people`: the meetings in order in one store
@@ -236,12 +241,52 @@ def cmd_people(a) -> None:
                                           "different_pct_50_90_99_max", "embedder")}))
 
 
+def cmd_room(a) -> None:
+    """Every meeting with the microphone split into voices (split_room_voices
+    on): the microphone holds only the owner, so any of their speech under a
+    name that is not "Me" is the harm the setting risks."""
+    import re
+    repo = Path(a.repo).resolve()
+    tmp = setup(repo)
+    from src.meetings.store import Store
+    audio, results = Path(a.audio), Path(a.results)
+    c = {"meetings": 0, "owner_s": 0.0, "owner_misnamed_s": 0.0, "meetings_split": 0, "per_meeting_pct": {}}
+    for p in sorted(results.glob("*__*.json")):
+        if p.stem.startswith("dictation"):
+            continue
+        res = json.loads(p.read_text())
+        if res.get("error") or a.only not in p.stem:
+            continue
+        truth, tracks = tracks_for(audio, res["id"], res.get("start_pads", {}))
+        store = Store(tmp / f"{res['id']}.db")
+        store.set_settings({"split_call_voices": True, "split_room_voices": True, "auto_enhance": False})
+        nid = replay_meeting(store, res, tracks, res["id"])
+        ref = [r for r in truth["lines"] if r["channel"] == "mic"]
+        own = bad = 0.0
+        for ln in lines_of(store, nid):
+            if ln["source"] != "mic" or not re.search(r"\w", ln["text"]):
+                continue
+            o = sum(max(0.0, min(ln["end"], r["end"]) - max(ln["start"], r["start"])) for r in ref)
+            own += o
+            bad += o if ln["who"] not in ("Me", "") else 0.0
+        store.close()
+        c["meetings"] += 1
+        c["owner_s"] += own
+        c["owner_misnamed_s"] += bad
+        c["meetings_split"] += bad > 0
+        c["per_meeting_pct"][res["id"]] = round(100 * bad / max(own, 1e-9), 1)
+    c["owner_misnamed_pct"] = round(100 * c["owner_misnamed_s"] / max(c["owner_s"], 1e-9), 2)
+    c["repo_head"] = os.popen(f"git -C '{repo}' rev-parse --short HEAD").read().strip()
+    Path(a.out).write_text(json.dumps(c, indent=1))
+    print(json.dumps({k: v for k, v in c.items() if k != "per_meeting_pct"}))
+
+
 def main(argv=None) -> None:
     sys.path.insert(0, str(HERE))
     import generate
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("speakers", "people"):
+    for name in ("speakers", "people", "room"):
         s = sub.add_parser(name)
         s.add_argument("--repo", required=True)
         s.add_argument("--audio", default=str(generate.default_out()))
@@ -251,7 +296,7 @@ def main(argv=None) -> None:
         s.add_argument("--learn", default="clean")
         s.add_argument("--test", default="phone,room_noise")
     a = p.parse_args(argv)
-    {"speakers": cmd_speakers, "people": cmd_people}[a.cmd](a)
+    {"speakers": cmd_speakers, "people": cmd_people, "room": cmd_room}[a.cmd](a)
 
 
 if __name__ == "__main__":
