@@ -551,7 +551,10 @@ def _two_voices(segs: list, pieces: list, emb) -> list:
         a, b = float(s["start_s"]), float(s["end_s"])
         if not s.get("id") and b - a >= 2 * voices.CHANGE_SIDE_S:
             clip = _clip(pieces, a, b)
-            found = find(clip) if clip is not None and len(clip) else None
+            try:
+                found = find(clip) if clip is not None and len(clip) else None
+            except Exception:  # noqa: BLE001 - this line stays whole; the chunk is still labelled
+                found = None
         if not found or found[0] >= CHANGE_BAR:
             out.append(s)
             continue

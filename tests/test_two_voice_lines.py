@@ -106,3 +106,13 @@ def test_the_owners_microphone_is_never_cut_when_the_room_is_not_split(store):
     lines = _label(store, nid, TURNS + [((A, B), 2.5, "We can ship it on Friday. Friday works for me.")],
                    source="mic")
     assert len(lines) == len(TURNS) + 1
+
+
+def test_a_change_search_that_fails_leaves_the_line_whole_and_the_chunk_labelled(store):
+    class Broken(V.SpectralEmbedder):
+        def change(self, audio):
+            raise RuntimeError("measurement failed")
+    nid = store.create_note("Call")["id"]
+    audio, lines = _call(TURNS)
+    S.label_chunk(store, nid, {"system": lines}, {"system": [(0.0, audio)]}, settings={}, embedder_=Broken())
+    assert len(lines) == len(TURNS) and all(ln.get("speaker") for ln in lines)
