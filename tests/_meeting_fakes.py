@@ -104,3 +104,126 @@ def wait_for(pred, timeout=20.0, step=0.05):
             return True
         time.sleep(step)
     return bool(pred())
+
+
+# ── long meetings in seconds: a clock that runs fast, and tones that say ────
+# which second of the meeting they are (as scripts/soak_meetings.py does)
+
+ME_HZ, THEM_HZ, STEP_HZ, CYCLE = 300.0, 2000.0, 12.5, 128
+TONE_S = 0.65
+SIDE_HZ = (ME_HZ + CYCLE * STEP_HZ + THEM_HZ) / 2
+
+
+class VirtualClock:
+    """time.monotonic() running `speed` times faster than the real one, for
+    the recorder (monkeypatch recorder.time with it): a quarter of an hour
+    of meeting in a few seconds, every step of the recorder's own timing
+    (tails, stalls, the clock it keeps sources in step with) on its clock."""
+
+    def __init__(self, speed: float = 60.0):
+        self.speed = speed
+        self.t0 = time.monotonic()
+        self.base = 10_000.0
+
+    def monotonic(self) -> float:
+        return self.base + (time.monotonic() - self.t0) * self.speed
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def tone_stream(start: int, n: int, base: float, ppm: float = 0.0, phase_s: float = 0.0) -> np.ndarray:
+    """Samples [start, start + n) of one side: second k is a TONE_S tone at
+    a frequency that names k, then quiet. `ppm`: the device's clock that
+    much fast. `phase_s`: the side's seconds begin this much later."""
+    idx = np.arange(start, start + n, dtype=np.int64)
+    t = idx / (RATE * (1.0 + ppm * 1e-6)) - phase_s
+    k = np.floor(t).astype(np.int64)
+    within = t - k
+    freq = base + (k % CYCLE) * STEP_HZ
+    on = (within < TONE_S) & (t >= 0)
+    fade = np.clip(np.minimum(within, TONE_S - within) / 0.01, 0, 1)
+    return (0.25 * np.sin(2 * np.pi * freq * within) * on * fade).astype(np.float32)
+
+
+class ToneSide(Source):
+    """A source playing tone_stream, paced by `clock` (a VirtualClock):
+    what was said while it was closed is never heard, as with a device."""
+
+    def __init__(self, name: str, clock, base: float, ppm: float = 0.0, phase_s: float = 0.0):
+        self.name, self.clock, self.base, self.ppm, self.phase_s = name, clock, base, ppm, phase_s
+        self.t0 = None
+        self.pos = 0
+        self.problem = ""
+        self.drop_s = 0.0                # set to lose this much audio at once (a hiccup)
+        self.given: list = []            # every block handed over, in order
+
+    def _target(self) -> int:
+        return int((self.clock.monotonic() - self.t0) * RATE * (1.0 + self.ppm * 1e-6))
+
+    def start(self):
+        if self.t0 is None:
+            self.t0 = self.clock.monotonic()
+        self.pos = self._target()
+
+    def stop(self):
+        pass
+
+    def pull(self):
+        target = self._target()
+        if self.drop_s:
+            self.pos += int(self.drop_s * RATE)
+            self.drop_s = 0.0
+        n = max(0, target - self.pos)
+        out = tone_stream(self.pos, n, self.base, self.ppm, self.phase_s)
+        self.pos += n
+        if len(out):
+            self.given.append(out)
+        return out
+
+
+def decode_tones(audio: np.ndarray) -> list[dict]:
+    """A transcriber's answer for tone audio: one line a tone, "me 017"."""
+    w = int(RATE * 0.03)
+    n = len(audio) // w
+    if n == 0:
+        return []
+    rms = np.sqrt((audio[:n * w].reshape(n, w).astype(np.float64) ** 2).mean(axis=1))
+    on = rms > 0.02
+    out, i = [], 0
+    while i < n:
+        if not on[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and on[j]:
+            j += 1
+        if j - i >= 8:                               # a burst of 0.24 s or more
+            a, b = i * w, j * w
+            seg = audio[a:b].astype(np.float64)
+            spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg)), 1 << 14))
+            f = np.argmax(spec) * RATE / (1 << 14)
+            side, base = ("them", THEM_HZ) if f >= SIDE_HZ else ("me", ME_HZ)
+            k = int(round((f - base) / STEP_HZ)) % CYCLE
+            out.append({"start": a / RATE, "end": b / RATE, "text": f"{side} {k:03d}",
+                        "avg_logprob": -0.1, "no_speech_prob": 0.01})
+        i = j
+    return out
+
+
+def tone_backend(audio, provider, model, language):
+    return decode_tones(audio)
+
+
+def seconds_heard(lines: list[dict], side: str, phase_s: float = 0.0) -> dict:
+    """{second of the meeting: [where its line starts, ...]} for one side:
+    which second a tone line is, from its number and where it sits."""
+    out: dict = {}
+    for ln in lines:
+        if not ln["text"].startswith(side + " "):
+            continue
+        k = int(ln["text"].split()[1])
+        guess = ln["start_s"] - phase_s
+        j = int(round((guess - k) / CYCLE)) * CYCLE + k
+        out.setdefault(j, []).append(ln["start_s"])
+    return out
