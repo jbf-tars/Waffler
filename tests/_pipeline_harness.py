@@ -58,6 +58,7 @@ import recent_audio  # noqa: E402
 import snippets  # noqa: E402
 import style_layer  # noqa: E402
 import sounds  # noqa: E402
+import take_guard  # noqa: E402
 import take_limit  # noqa: E402
 import take_marker  # noqa: E402
 import take_spool  # noqa: E402
@@ -156,6 +157,8 @@ PIPELINE_METHODS = (
     "_start_take_spool", "_take_spool_for", "_discard_take_spool", "_delete_spooled_takes",
     # Dictations pasted in the order they were said (src/paste_order.py).
     "_turns", "_type_in_turn", "_paste_later", "_target_gone",
+    # A take whose key-up was missed, or left running in silence (src/take_guard.py).
+    "_new_take_guard", "_end_runaway_take", "_say_stopped_listening",
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
@@ -526,6 +529,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         hold_hint_message=user_messages.hold_hint_message,
         _history_ids=history_ids, _history_meta=history_meta, _history_ops=history_ops,
         _take_marker=take_marker, _take_spool=take_spool, _take_limit=take_limit,
+        _take_guard=take_guard,
         _double_tap=double_tap,
         _mic_supervisor=mic_supervisor, _mic_ranking=mic_ranking, _mic_hotplug=mic_hotplug,
         _text_context=text_context,
@@ -572,6 +576,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
     p._take_spools = {}
     p._spool_lock = threading.Lock()
     p._paste_turns = paste_order.PasteOrder()
+    p._stop_reasons = {}
     p._processing_cancelled = threading.Event()
     p._processing_id = 1
     p._current_press_id = 1

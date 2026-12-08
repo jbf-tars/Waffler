@@ -129,6 +129,10 @@ _REGISTRY = (
     # A dictation finished after a newer take had started, so it was kept in
     # the Journal and not pasted: said once that take is over (app.py).
     Kind("superseded_kept", ERROR, min_gap_s=30, hold_s=8),
+    # Waffler stopped a take itself: nothing was said for a long while (its
+    # key-up was missed, or hands-free was left on). Its words were kept, not
+    # typed (src/take_guard.py).
+    Kind("stopped_listening", ERROR, hold_s=10),
     Kind("clipboard_copy_failed", ERROR, hold_s=None),
     # The microphone and the recording.
     Kind("no_audio", ERROR, hold_s=None),

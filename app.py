@@ -190,6 +190,7 @@ import pill as _pill
 import sounds as _sound_cues
 import hold_hint as _hold_hint
 import take_limit as _take_limit
+import take_guard as _take_guard
 import double_tap as _double_tap
 import usage_log as _usage_log
 import history_ids as _history_ids
@@ -6478,6 +6479,9 @@ class WafflerPipeline:
         # overtaken by a newer take waits its turn instead of being left out
         # (src/paste_order.py).
         self._paste_turns = _paste_order.PasteOrder()
+        # Takes the app stopped itself because their key-up never came
+        # (src/take_guard.py), by press id: why, for _process.
+        self._stop_reasons = {}
 
         # One watchdog over every dictation's processing (src/pipeline_watchdog.py):
         # the working pill, the "still working" offer, deadlines, cancel.
@@ -6827,18 +6831,25 @@ class WafflerPipeline:
             _log_to_file(f"[paste] app check skipped ({type(e).__name__})")
             return False
 
-    def _keep_on_clipboard(self, run, text: str) -> bool:
-        """The person moved to another app while the dictation was turned into
-        text: put the words on the clipboard (nothing is typed) and say so.
-        True when they are on the clipboard. They are in the Journal either
-        way (the caller saves them)."""
+    def _keep_on_clipboard(self, run, text: str, why: str = "moved_on") -> bool:
+        """The words are not to be typed: the person moved to another app while
+        the dictation was turned into text (``why`` "moved_on"), or Waffler
+        stopped the take itself after a long silence ("stopped",
+        src/take_guard.py). Put them on the clipboard and say so. True when
+        they are on the clipboard. They are in the Journal either way (the
+        caller saves them)."""
         _copy = run.call(self.clipboard.copy, text, stage=_pw.PASTING,
                          deadline=_pw.PASTE_DEADLINE_S)
         copied = bool(_copy.ok and _copy.value)
         platform = "darwin" if _platform.system() == "Darwin" else "win32"
-        heading, body = _user_messages.dictation_moved_on_message(platform, copied)
+        if why == "stopped":
+            heading, body = _user_messages.stopped_listening_message(platform, copied)
+            kind = "stopped_listening"
+        else:
+            heading, body = _user_messages.dictation_moved_on_message(platform, copied)
+            kind = "paste_moved_on"
         try:
-            if self._toast_allowed("paste_moved_on"):
+            if self._toast_allowed(kind):
                 self.overlay.show_toast(style="warn", heading=heading, body=body,
                                         buttons=[{"label": "Show in Journal", "action": "open_journal",
                                                   "kind": "primary"},
@@ -6925,6 +6936,13 @@ class WafflerPipeline:
             # Only a newer take could have gone in, and this is the newest.
             _log_to_file(f"Processing {gen} not pasted: a newer dictation went in first")
             return not_pasted
+        if job.get("stopped") and auto:
+            # Waffler stopped this take itself after a long silence
+            # (src/take_guard.py): nobody is waiting at the cursor for these
+            # words, which may be minutes old. On the clipboard, not typed.
+            written = self._keep_on_clipboard(run, text, why="stopped")
+            return ((_history_meta.PASTE_COPIED if written else _history_meta.PASTE_NOT_PASTED),
+                    written, False, written)
         if auto and self._moved_on(job.get("release_ctx")):
             # Another app is in front now than when the take ended: the
             # person moved on while it was turned into text. Nothing is typed
@@ -8502,6 +8520,9 @@ class WafflerPipeline:
         session = self._recording_session
         press = self._current_press_id
         mic = getattr(self, "_mic", None)
+        # A take whose key-up never came, or that hears nothing for long, is
+        # stopped (src/take_guard.py).
+        guard = self._new_take_guard()
         while self.is_recording and self._recording_session == session:
             lvl = self.audio.get_level()
             try:
@@ -8514,7 +8535,68 @@ class WafflerPipeline:
             if mic is not None and mic.tick(press) == _mic_supervisor.LOST:
                 break
 
+            if guard is not None:
+                try:
+                    # A paused take is quiet on purpose: not silence.
+                    verdict = guard.tick(1.0 if self._is_paused else lvl)
+                except Exception:
+                    verdict = _take_guard.NOTHING
+                if verdict != _take_guard.NOTHING:
+                    self._end_runaway_take(press, session, verdict, guard)
+                    break
+
             _time.sleep(0.033)  # ~30 fps
+
+    def _new_take_guard(self):
+        """The watch over the take that has just begun (src/take_guard.py):
+        the hotkey's physical state, read from the listener, and whether the
+        take is locked on. None when it cannot be made (the take then runs
+        as it always did). Never raises."""
+        try:
+            listener = getattr(self, "hotkey_listener", None)
+            key_down = getattr(listener, "key_is_down", None)
+            locked = getattr(listener, "is_hands_free", None)
+            return _take_guard.TakeGuard(
+                key_down=key_down,
+                hands_free=(lambda: bool(locked())) if locked is not None else None)
+        except Exception as e:
+            _log_to_file(f"[guard] not started ({type(e).__name__})")
+            return None
+
+    def _end_runaway_take(self, press, session, verdict, guard):
+        """The guard says take ``press`` is running on: its key-up was missed
+        (``KEY_UP``: it ends as a release and its words are pasted, about
+        half a second late), or it has heard nothing for long (``SILENCE``:
+        it ends, and its words go on the clipboard and into the Journal, not
+        typed: nobody is waiting for them). The listener is told the take is
+        over (and, unless the key reads as held, that the key is up), so the
+        next press starts a new take. Only while ``press`` is still the take
+        being recorded. Never raises."""
+        try:
+            with self._processing_lock:
+                current = (self.is_recording and self._current_press_id == press
+                           and self._recording_session == session)
+                if current and verdict == _take_guard.SILENCE:
+                    self._stop_reasons[press] = verdict
+            if not current:
+                return
+            if verdict == _take_guard.KEY_UP:
+                _log_to_file(f"[guard] the hotkey has been up {_take_guard.KEY_UP_S:.1f}s and its "
+                             f"key-up was missed: the take ends as if it had come")
+            else:
+                _log_to_file(f"[guard] {guard.silent_for():.0f}s with no voice "
+                             f"({'hands-free' if guard.silence_limit() == _take_guard.HANDS_FREE_SILENCE_S else 'held'}): "
+                             f"the take is stopped, its words kept, nothing typed")
+            listener = getattr(self, "hotkey_listener", None)
+            missed = getattr(listener, "release_was_missed", None)
+            if missed is not None:
+                try:
+                    missed(key_up=not guard.key_verified_held)
+                except Exception as e:
+                    _log_to_file(f"[guard] the listener was not told ({type(e).__name__})")
+            self.on_hotkey_release()
+        except Exception as e:
+            _log_to_file(f"[guard] the take was not stopped ({type(e).__name__})")
 
     def _warn_take_limit(self):
         """One minute left: say so once, through the notifier. On a thread of
@@ -8550,6 +8632,23 @@ class WafflerPipeline:
                 listener.reset_state()
             except Exception:
                 pass
+
+    def _say_stopped_listening(self):
+        """Waffler stopped a take itself after a long silence and nothing was
+        said in it (src/take_guard.py): say so, without blaming the
+        microphone. On a thread of its own. Never raises."""
+        def say():
+            try:
+                if self._toast_allowed("stopped_listening"):
+                    platform = "darwin" if _platform.system() == "Darwin" else "win32"
+                    heading, body = _user_messages.stopped_listening_message(platform)
+                    self.overlay.show_toast(style="info", heading=heading, body=body)
+            except Exception as e:
+                _log_to_file(f"[guard] message not shown ({type(e).__name__})")
+        try:
+            threading.Thread(target=say, daemon=True, name="StoppedListening").start()
+        except RuntimeError:
+            pass
 
     def _show_no_audio_toast(self):
         """Show 'We couldn't hear you' toast on the overlay.
@@ -8602,6 +8701,12 @@ class WafflerPipeline:
         # (src/paste_order.py); the finally settles it, or the thread that
         # types it later does.
         self._turns().begin(processing_id)
+        # Stopped by Waffler itself after a long silence (src/take_guard.py)?
+        # Then its words are kept, not typed.
+        with self._processing_lock:
+            _reasons = getattr(self, "_stop_reasons", None)
+            _stopped_for_silence = bool(_reasons) and \
+                _reasons.pop(processing_id, None) == _take_guard.SILENCE
         _turn_handed_on = False    # its words wait for a newer take's recording to end
         _turn_worker = False       # ...and the thread that types them has started
         # Where this dictation's time goes, from the key coming up: one line
@@ -8857,7 +8962,11 @@ class WafflerPipeline:
                             self.audio.force_rebuild()
                         except Exception as _e:
                             _log_to_file(f"force_rebuild failed: {_e}")
-                    if recording_duration >= 1.0:
+                    if _stopped_for_silence and not rms_is_dead:
+                        # Waffler stopped it after a long silence: nothing is
+                        # wrong with the microphone, nothing was said.
+                        self._say_stopped_listening()
+                    elif recording_duration >= 1.0:
                         if rms_is_dead:
                             if self._toast_allowed("mic_reset"):
                                 threading.Thread(
@@ -9031,7 +9140,9 @@ class WafflerPipeline:
                     _outcome = _pw.NOT_SENT
                     return
                 # Only show error toast if recording was held for > 1 second
-                if recording_duration >= 1.0:
+                if _stopped_for_silence:
+                    self._say_stopped_listening()
+                elif recording_duration >= 1.0:
                     _log_to_file("Showing 'couldn't hear you' toast")
                     threading.Thread(target=self._show_no_audio_toast, daemon=True).start()
                 else:
@@ -9260,7 +9371,8 @@ class WafflerPipeline:
             _turn_job = None
             if _policy["paste"]:
                 _turn_job = {"gen": processing_id, "text": styled, "release_ctx": _release_ctx,
-                             "window": _target_window, "settings": self._read_settings()}
+                             "window": _target_window, "settings": self._read_settings(),
+                             "stopped": _stopped_for_silence}
             if _turn_job is not None and _in_turn and _newer_recording:
                 # A newer take is being recorded: these words wait for it to
                 # end and then go in, before its own (src/paste_order.py). The

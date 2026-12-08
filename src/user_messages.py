@@ -355,6 +355,23 @@ def dictation_moved_on_message(platform: str, copied: bool):
             "They're in the Journal.")
 
 
+def stopped_listening_message(platform: str, copied=None):
+    """(heading, body) when Waffler stopped a take itself because nothing was
+    said for a long while (src/take_guard.py): its key-up was probably missed,
+    or hands-free was left on. Its words, if any, were not typed: they are on
+    the clipboard when ``copied``, and in the Journal either way. ``copied``
+    None: there were no words."""
+    heading = "Stopped listening"
+    if copied is None:
+        return heading, "Nothing was said for a while, so Waffler stopped listening."
+    if copied:
+        return heading, ("Nothing was said for a while, so Waffler stopped. Your words are on "
+                         f"the clipboard and in the Journal: press {paste_keys(platform)} "
+                         "where you want them.")
+    return heading, ("Nothing was said for a while, so Waffler stopped. Your words are in "
+                     "the Journal.")
+
+
 def superseded_kept_message(why: str = ""):
     """(heading, body) for a dictation that was not pasted because a newer
     one started before its words were ready. They are in the Journal.
