@@ -79,6 +79,10 @@ QUOTE_MAX = 220              # a longer sentence is cut around the promise (stil
 ACTION_MAX_WORDS = 10
 MAX_TEXT = 60_000            # characters of one text looked at (a dictation is far shorter)
 MAX_FOUND = 12               # promises taken from one text, at most
+# Openers ("I'll", "let me") tried in one sentence, at most. Each reads the
+# rest of its sentence, so a long run-on line of them (an imported or synced
+# meeting's) once took 40 s of a processor (security review, 8 Dec 2026).
+MAX_OPENERS = 8
 
 
 @dataclass
@@ -741,7 +745,9 @@ class English(Rules):
             got = self._at(text, low, a, b, said_at, source, "none", a + bare.start("bare"), a + bare.end("bare"), None)
             if got is not None:
                 return got
-        for m in _EN_OPENERS.finditer(sent_low):
+        for tried, m in enumerate(_EN_OPENERS.finditer(sent_low)):
+            if tried >= MAX_OPENERS:
+                break                                      # each one reads the rest of the sentence
             who = next(k for k in ("i", "letme", "remind", "we", "leave", "onit", "promise", "prog") if m.group(k))
             got = self._at(text, low, a, b, said_at, source, who, a + m.start(), a + m.end(), m)
             if got is not None:

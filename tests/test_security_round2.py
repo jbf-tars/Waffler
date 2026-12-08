@@ -258,3 +258,9 @@ def test_the_connector_never_gives_out_a_promise_from_something_deleted(loose_en
     data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}, "history_keep_days": 30}))
     assert all("passport" not in r["said"] for r in cc.get_loose_ends()["loose_ends"])   # past the Journal's keeping
     store.close()
+
+
+def test_a_long_run_on_line_of_openers_is_read_quickly():
+    started = time.monotonic()
+    LE.find("let me " * 9000, datetime(2026, 12, 7, 10), "en", "meeting")
+    assert time.monotonic() - started < 2.0                      # was about 40 s
