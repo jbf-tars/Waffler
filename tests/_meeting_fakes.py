@@ -132,6 +132,47 @@ class VirtualClock:
         return getattr(time, name)
 
 
+class StepClock:
+    """The recorder's clock (monkeypatch recorder.time with it) that moves
+    only when the test moves it: with recorder._TICK_S set out of reach and
+    the test calling Recorder._tick itself (run_stepped), a meeting runs the
+    same on every machine, whatever its timers or its load."""
+
+    def __init__(self, t: float = 10_000.0):
+        self.t = float(t)
+
+    def monotonic(self) -> float:
+        return self.t
+
+    def advance(self, seconds: float) -> None:
+        self.t += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def run_stepped(recorder, clock, seconds: float, tick: float = 0.2, step: float = 0.0,
+                late: tuple | None = None, at=(), seed: int = 0) -> None:
+    """The recording's own loop, run by the test: the clock moved one `tick`
+    (rounded up to the timer's `step`; `late`: (most, chance of a 0.4 s
+    stall), a busy computer's thread waking late), then Recorder._tick.
+    `at`: [(seconds in, do)] done when the meeting reaches them."""
+    import random
+    rng = random.Random(seed)
+    began = clock.t
+    todo = sorted(at, key=lambda x: x[0])
+    while clock.t < began + seconds:
+        dt = tick
+        if late:
+            dt += rng.uniform(0.0, late[0]) + (0.4 if rng.random() < late[1] else 0.0)
+        clock.advance(dt)
+        if step:
+            clock.t = -(-clock.t // step) * step
+        while todo and clock.t - began >= todo[0][0]:
+            todo.pop(0)[1]()
+        recorder._tick()
+
+
 def tone_stream(start: int, n: int, base: float, ppm: float = 0.0, phase_s: float = 0.0) -> np.ndarray:
     """Samples [start, start + n) of one side: second k is a TONE_S tone at
     a frequency that names k, then quiet. `ppm`: the device's clock that
@@ -147,11 +188,16 @@ def tone_stream(start: int, n: int, base: float, ppm: float = 0.0, phase_s: floa
 
 
 class ToneSide(Source):
-    """A source playing tone_stream, paced by `clock` (a VirtualClock):
-    what was said while it was closed is never heard, as with a device."""
+    """A source playing tone_stream, paced by `clock` (a StepClock or a
+    VirtualClock): what was said while it was closed is never heard, as
+    with a device. `block`/`delay`: handed over as Windows does, in blocks
+    of that many samples, each `delay(i)` seconds after it was made (a
+    pipe, a timer step, a helper late for a moment)."""
 
-    def __init__(self, name: str, clock, base: float, ppm: float = 0.0, phase_s: float = 0.0):
+    def __init__(self, name: str, clock, base: float, ppm: float = 0.0, phase_s: float = 0.0,
+                 block: int = 0, delay=None):
         self.name, self.clock, self.base, self.ppm, self.phase_s = name, clock, base, ppm, phase_s
+        self.block, self.delay = block, delay
         self.t0 = None
         self.pos = 0
         self.problem = ""
@@ -159,7 +205,18 @@ class ToneSide(Source):
         self.given: list = []            # every block handed over, in order
 
     def _target(self) -> int:
-        return int((self.clock.monotonic() - self.t0) * RATE * (1.0 + self.ppm * 1e-6))
+        made = int((self.clock.monotonic() - self.t0) * RATE * (1.0 + self.ppm * 1e-6))
+        if not self.block:
+            return made
+        # Whole blocks only, each once it was made and its delay has passed.
+        rate = RATE * (1.0 + self.ppm * 1e-6)
+        i = made // self.block
+        while i > 0:
+            ready = self.t0 + i * self.block / rate + (self.delay(i) if self.delay else 0.0)
+            if ready <= self.clock.monotonic():
+                break
+            i -= 1
+        return max(self.pos, i * self.block)
 
     def start(self):
         if self.t0 is None:

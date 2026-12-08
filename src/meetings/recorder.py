@@ -156,41 +156,59 @@ def _own_pause(audio: np.ndarray, at: int, lo: int, hi: int) -> int:
 # samples as the meeting's clock put the two sides' lines a second apart at
 # the end of a long meeting, a quick answer before its question. So each
 # source is kept on the computer's own clock, which every source shares
-# (time.monotonic): its lead on that clock (where its audio ends, against
-# where the clock says the meeting is) is taken every DRIFT_WINDOW_S, at its
-# highest in the window, which jitter in delivery cannot raise; once it has
-# moved DRIFT_DEADBAND_S from where it settled (DRIFT_SETTLE_S after it
-# opened), its audio is played that little faster or slower (DRIFT_FIX at
-# most, a tenth of a percent: no one hears it and no word changes) until it
-# is back. Smoothly, never a sample dropped or doubled: a jump in the wave a
-# few dozen times a second puts a buzz beside every tone. A lead that
-# moves faster than any device clock runs off (DRIFT_MAX_PPM, with
-# DRIFT_SLACK_S for jitter) is a jump, not a clock: a gap filled with
-# silence, a stall, a moment of audio lost, a test's own fast source. It is
-# taken as the new normal and nothing is fixed.
+# (time.monotonic).
+#
+# What is measured is the source's lead on that clock (where its audio ends,
+# against where the clock says the meeting is), at its highest in each
+# DRIFT_WINDOW_S (the least delayed moment). That moves for two reasons:
+# the device's clock (a steady trend, a few milliseconds a minute) and the
+# way audio arrives (blocks of 64 ms, timers in 15.6 ms steps, a helper late
+# for a moment, a thread put aside): tens of milliseconds either way, with
+# no trend. The first is drift; the second never is. So drift is a trend: a
+# line through the windows of up to DRIFT_HISTORY_S (Theil-Sen: the median of
+# the slopes between them, which a few odd windows cannot move), trusted
+# only over DRIFT_MIN_SPAN_S or more and when its slope is DRIFT_SURE of its
+# own standard errors, and DRIFT_MIN_PPM, away from none. The correction
+# follows that line, never a window: once it says the source has moved
+# DRIFT_DEADBAND_S, the audio is played that little faster or slower
+# (DRIFT_FIX at most, a tenth of a percent: no one hears it, no word moves),
+# smoothly, until it is back. A window far off the line twice running
+# (DRIFT_JUMP_S: a gap filled with silence, a second of audio lost, a stall)
+# starts a new line from there; what was corrected stays corrected. A slope
+# beyond any clock (DRIFT_MAX_PPM: a test's own fast source) is not a clock,
+# and nothing is corrected.
 DRIFT_SETTLE_S = 10.0
 DRIFT_WINDOW_S = 5.0
+DRIFT_HISTORY_S = 900.0
+DRIFT_MIN_SPAN_S = 180.0
+DRIFT_SURE = 5.0
+DRIFT_MIN_PPM = 20.0
+DRIFT_MAX_PPM = 1000.0
 DRIFT_DEADBAND_S = 0.02
 DRIFT_DONE_S = 0.002
-DRIFT_MAX_PPM = 1000.0
-DRIFT_SLACK_S = 0.05
+DRIFT_JUMP_S = 0.25
 DRIFT_FIX = 0.001
 
 
 class _Drift:
-    """One source's lead on the computer's clock, and what is owed to keep
-    it where it settled."""
+    """One source's drift on the computer's clock, as a trend, and what is
+    owed to keep it where it opened."""
 
     def __init__(self, now: float):
         self.since = now                  # when it opened (or opened again)
-        self.base: float | None = None    # the lead it settled at, seconds
         self.top: float | None = None     # this window's highest lead
         self.window_end = now + DRIFT_WINDOW_S
-        self.last = 0.0                   # its clock's drift at the last window, seconds
-        self.last_at = now
+        self.points: list[tuple[float, float]] = []   # (when, its own lead: what was fixed taken out)
+        self.line: tuple[float, float] | None = None   # (slope s/s, intercept s) through the points
+        self.sigma = 0.0                  # the scatter around that line, seconds
+        self.trusted = False              # the line is clearly a clock, not scatter
+        self.trend_at = None              # when this line's points began
+        self.trend_fixed = 0              # `fixed` then
+        self.ref: float | None = None     # the device's own lead then, from the first line through it
+        self.strikes = 0
         self.owed = 0.0                   # samples still to take out (+) or put in (-)
         self.carry = 0.0
-        self.fixed = 0                    # samples put in (+) or taken out (-) since `base`
+        self.fixed = 0                    # samples put in (+) or taken out (-) since it opened
         self.fixing = False
 
     def note(self, lead_s: float, now: float) -> None:
@@ -200,19 +218,68 @@ class _Drift:
             return
         top, self.top = self.top, None
         self.window_end = now + DRIFT_WINDOW_S
-        if self.base is None:
-            if now - self.since >= DRIFT_SETTLE_S:
-                self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+        if now - self.since < DRIFT_SETTLE_S:
             return
-        drift = top - self.base - self.fixed / RATE        # the device's clock against the computer's
-        if abs(drift - self.last) > DRIFT_MAX_PPM * 1e-6 * (now - self.last_at) + DRIFT_SLACK_S:
-            self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+        own = top - self.fixed / RATE                     # the device's own lead, corrections taken out
+        if self.points and abs(own - self._expected(now)) > max(DRIFT_JUMP_S, 6.0 * self.sigma):
+            self.strikes += 1
+            if self.strikes < 2:
+                return                                    # once: a stall that came right
+            self._new_line()                              # twice: a jump; a new line from here
+        self.strikes = 0
+        if not self.points:
+            self.trend_at, self.trend_fixed = now, self.fixed
+        self.points.append((now, own))
+        while now - self.points[0][0] > DRIFT_HISTORY_S:
+            self.points.pop(0)
+        self._fit()
+        self._owe(now)
+
+    def _new_line(self) -> None:
+        self.points, self.line, self.sigma, self.trusted, self.ref = [], None, 0.0, False, None
+        self.owed, self.fixing, self.carry = 0.0, False, 0.0
+
+    def _expected(self, now: float) -> float:
+        if self.line is not None:
+            return self.line[0] * now + self.line[1]
+        return float(np.median([p[1] for p in self.points[-5:]]))
+
+    def _fit(self) -> None:
+        """Theil-Sen through the points (pairs at least a quarter of the
+        shortest span apart), its scatter and whether it is a clock."""
+        t = np.array([p[0] for p in self.points])
+        y = np.array([p[1] for p in self.points])
+        if t[-1] - t[0] < DRIFT_MIN_SPAN_S:
+            self.line, self.trusted = None, False
+            return
+        dt = t[None, :] - t[:, None]
+        far = dt >= DRIFT_MIN_SPAN_S / 4
+        slope = float(np.median((y[None, :] - y[:, None])[far] / dt[far]))
+        intercept = float(np.median(y - slope * t))
+        res = y - (slope * t + intercept)
+        self.sigma = float(1.4826 * np.median(np.abs(res - np.median(res))))
+        se = max(self.sigma, 0.001) / float(np.sqrt(np.sum((t - t.mean()) ** 2)))
+        self.line = (slope, intercept)
+        if self.ref is None:                              # where the line began, from points around it
+            self.ref = slope * self.trend_at + intercept
+        if abs(slope) > DRIFT_MAX_PPM * 1e-6:             # not a clock: nothing is corrected
+            self.trusted = False
+            return
+        self.trusted = abs(slope) >= max(DRIFT_MIN_PPM * 1e-6, DRIFT_SURE * se)
+
+    def _owe(self, now: float) -> None:
+        """What the line says is owed now: the device's drift since the line
+        began (where the line puts it now, against where it began), taken
+        out. Where it is now comes from the line through the last quarter of
+        an hour, so an error in the slope never grows with the meeting."""
+        if not self.trusted:
             self.owed, self.fixing, self.carry = 0.0, False, 0.0
             return
-        self.last, self.last_at = drift, now
-        off = top - self.base                              # where it is now, what was fixed included
-        if abs(off) >= DRIFT_DEADBAND_S or (self.fixing and abs(off) > DRIFT_DONE_S):
-            self.owed, self.fixing = off * RATE, True
+        position = self.line[0] * now + self.line[1]
+        wanted = self.trend_fixed - (position - self.ref) * RATE
+        gap = self.fixed - wanted                         # + : still to take out; - : to put in
+        if abs(gap) >= DRIFT_DEADBAND_S * RATE or (self.fixing and abs(gap) > DRIFT_DONE_S * RATE):
+            self.owed, self.fixing = gap, True
         else:
             self.owed, self.fixing, self.carry = 0.0, False, 0.0
 

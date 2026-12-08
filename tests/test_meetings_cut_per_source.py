@@ -16,7 +16,7 @@ Waffler Plus parts).
 import numpy as np
 import soundfile as sf
 
-from _meeting_fakes import ME_HZ, THEM_HZ, ToneSide, VirtualClock, isolate, seconds_heard, speech, \
+from _meeting_fakes import ME_HZ, THEM_HZ, StepClock, ToneSide, isolate, run_stepped, seconds_heard, speech, \
     tone_backend, tone_stream, wait_for
 from meetings import audioproc
 from meetings import recorder as rec
@@ -26,22 +26,22 @@ from meetings.service import Service
 from meetings.store import Store
 
 RATE = 16000
-SPEED = 60.0
 
 
 def _meeting(monkeypatch, sides, seconds: float):
-    """A meeting of `seconds` (on the fast clock) with these ToneSides,
-    written down by the tone reader. Returns (store, note)."""
+    """A meeting of `seconds` with these ToneSides, written down by the tone
+    reader, the recorder ticked by the test on a clock of its own (no real
+    timer or scheduling in it: the same on every machine). Returns (store,
+    note)."""
     isolate(monkeypatch)
     clock = sides[0].clock
     monkeypatch.setattr(rec, "time", clock)
-    monkeypatch.setattr(rec, "_TICK_S", 0.2 / clock.speed)
+    monkeypatch.setattr(rec, "_TICK_S", 3600.0)          # its own loop never ticks: the test does
     store = Store()
     store.set_settings({"auto_enhance": False, "split_call_voices": False})
     svc = Service(store=store, source_factory=lambda s: list(sides), transcribe_backend=tone_backend)
     note = svc.start_recording()
-    end = clock.monotonic() + seconds
-    assert wait_for(lambda: clock.monotonic() >= end, timeout=seconds / clock.speed + 30)
+    run_stepped(svc.recorder, clock, seconds)
     svc.stop_recording()
     assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=60)
     return store, note
@@ -61,7 +61,7 @@ def _check_sides(lines, seconds, sides=(("me", 0.0), ("them", 0.0))):
 
 
 def test_two_sources_with_no_pause_in_common_double_and_lose_no_word(monkeypatch):
-    clock = VirtualClock(SPEED)
+    clock = StepClock()
     me = ToneSide("mic", clock, ME_HZ)
     them = ToneSide("system", clock, THEM_HZ, phase_s=0.5)        # Them's pauses never fall in Me's
     store, note = _meeting(monkeypatch, [me, them], 600.0)
@@ -72,7 +72,7 @@ def test_two_sources_with_no_pause_in_common_double_and_lose_no_word(monkeypatch
 def test_each_source_keeps_every_sample_once_in_order(monkeypatch):
     """The chunks of each source, laid end to end, are exactly what it
     gave: none missing between two chunks, none in two."""
-    clock = VirtualClock(SPEED)
+    clock = StepClock()
     me = ToneSide("mic", clock, ME_HZ)
     them = ToneSide("system", clock, THEM_HZ, phase_s=0.5)
     store, note = _meeting(monkeypatch, [me, them], 300.0)
