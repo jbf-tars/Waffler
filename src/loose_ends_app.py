@@ -110,9 +110,17 @@ def start(hooks: dict | None = None, **more) -> None:
         _st.set_log(_say)
         if settings()["on"]:
             _st.start_watching()
-        threading.Timer(START_SWEEP_DELAY_S, lambda: soon(_sweep, True)).start()
+        _later(START_SWEEP_DELAY_S, lambda: soon(_sweep, True))
     except Exception as e:  # noqa: BLE001
         _say(f"[loose ends] not started ({type(e).__name__})")
+
+
+def _later(seconds: float, fn) -> None:
+    """Run ``fn`` once, ``seconds`` from now, on a thread that never keeps
+    Waffler from quitting."""
+    t = threading.Timer(seconds, fn)
+    t.daemon = True
+    t.start()
 
 
 def settings() -> dict:
@@ -663,10 +671,10 @@ def _schedule_nudge() -> None:
             if maybe_nudge() or left <= 0 or _st.nudged_on() == date.today().isoformat():
                 _nudge_pending.clear()
                 return
-            threading.Timer(NUDGE_RETRY_S, lambda: attempt(left - 1)).start()
+            _later(NUDGE_RETRY_S, lambda: attempt(left - 1))
         except Exception:  # noqa: BLE001
             _nudge_pending.clear()
-    threading.Timer(NUDGE_DELAY_S, lambda: attempt(NUDGE_RETRIES)).start()
+    _later(NUDGE_DELAY_S, lambda: attempt(NUDGE_RETRIES))
 
 
 def on_pill_action(action) -> None:

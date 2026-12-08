@@ -1507,19 +1507,19 @@
           <h2 class="sh2">Loose ends</h2>
           <div class="sheet" id="leSettings">
             <div class="row">
-              <div class="row-main"><div class="row-t"><label for="leOn">Keep a list of things I said I'd do</label></div><div class="row-d">It runs on this device and only looks at your own words.</div></div>
+              <div class="row-main"><div class="row-t"><label for="leOn">Find my promises</label></div><div class="row-d">It runs on this device and reads only your words.</div></div>
               <input type="checkbox" class="tog" role="switch" id="leOn" checked data-onchange="leSetting('on', this.checked)">
             </div>
             <div class="row" id="leNudgeRow">
-              <div class="row-main"><div class="row-t"><label for="leNudge">Morning reminder</label></div><div class="row-d">One quiet reminder a day, never while you dictate or record.</div></div>
+              <div class="row-main"><div class="row-t"><label for="leNudge">Morning reminder</label></div><div class="row-d">One a day, never while you dictate or record.</div></div>
               <input type="checkbox" class="tog" role="switch" id="leNudge" checked data-onchange="leSetting('nudge', this.checked)">
             </div>
             <div class="row" id="leLookRow">
-              <div class="row-main"><div class="row-t" id="leLookTitle">Look back over the last 14 days</div><div class="row-d" id="leLookDesc">Once, now: your dictations and meetings from the last 14 days. Nothing in them is changed.</div></div>
+              <div class="row-main"><div class="row-t" id="leLookTitle">Look back 14 days</div><div class="row-d" id="leLookDesc">Reads your last two weeks once. Changes nothing.</div></div>
               <button type="button" class="btn btn-sec btn-sm" id="leLookBtn" aria-describedby="leLookTitle" data-onclick="leLookBack(this)">Look back</button>
             </div>
             <div class="row" id="leCheckRow" hidden>
-              <div class="row-main"><div class="row-t"><label for="leCheck">Double-check with my writing model</label></div><div class="row-d">Off unless you turn it on. It can only agree or disagree, and must quote your exact words.</div></div>
+              <div class="row-main"><div class="row-t"><label for="leCheck">Ask my writing model</label></div><div class="row-d">It can only agree or disagree, quoting your exact words.</div></div>
               <input type="checkbox" class="tog" role="switch" id="leCheck" data-onchange="leSetting('model_check', this.checked)">
             </div>
           </div>

@@ -478,8 +478,8 @@
       look.textContent = state.catching_up ? 'Looking back…' : (state.caught_up_at ? 'Look again' : 'Look back');
     }
     const lookD = $('leLookDesc');
-    if (lookD) lookD.textContent = state.caught_up_at ? 'Done. Waffler looked through your last 14 days of dictations and meetings.'
-      : 'Once, now: your dictations and meetings from the last 14 days. Nothing in them is changed.';
+    if (lookD) lookD.textContent = state.caught_up_at ? 'Done. Your last two weeks were read.'
+      : 'Reads your last two weeks once. Changes nothing.';
   }
 
   async function setSetting(key, value) {

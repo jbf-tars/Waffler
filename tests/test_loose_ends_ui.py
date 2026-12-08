@@ -38,7 +38,7 @@ def test_settings_privacy_has_the_switch_and_its_one_sentence():
     html = read("index.html")
     sec = html[html.index('id="secPrivacy"'):html.index('id="secAbout"')]
     rows = sec[sec.index('id="leSettings"'):sec.index('<h2 class="sh2">Help</h2>')]
-    assert "It runs on this device and only looks at your own words." in rows
+    assert "It runs on this device and reads only your words." in rows
     assert 'id="leOn" checked' in rows and "leSetting('on', this.checked)" in rows
     for row in ("leNudgeRow", "leLookRow", "leCheckRow"):
         assert f'id="{row}"' in rows
