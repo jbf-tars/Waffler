@@ -116,3 +116,14 @@ def test_an_unsure_line_over_them_that_shares_their_words_is_still_dropped():
              "source": "system"}]
     me = [{"start_s": 10.5, "end_s": 13.5, "text": "moved the launch", "source": "mic", "logprob": -0.8}]
     assert drop_echo(me, them, _them_speaking([(10.0, 14.0)]), 0.0) == []
+
+
+def test_a_long_echo_over_their_lines_is_dropped_even_where_their_audio_reads_quiet():
+    """Computer sound that resumed after a silence can sit a little apart on
+    the timeline: a long line of their words lying over their lines' time is
+    still their echo, though their audio reads quiet under it."""
+    them = [{"start_s": 10.0, "end_s": 14.0, "text": "We moved the launch to the twenty eighth of March this year.",
+             "source": "system"}]
+    me = [{"start_s": 10.3, "end_s": 14.2, "text": "we moved the launch to the twenty eighth of March this year",
+           "source": "mic"}]
+    assert drop_echo(me, them, _them_speaking([(16.0, 18.0)]), 0.0) == []

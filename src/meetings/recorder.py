@@ -739,8 +739,9 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
 
     A microphone line is dropped when nearly all of its words are in what the
     system audio said around the same time, and it was said while the other
-    side was being played: their audio speaking through at least half of it
-    (`system_audio`, this chunk's samples), or, without their audio, their
+    side was being played: their audio speaking through some of it
+    (`system_audio`, this chunk's samples), or, for a line of more than six
+    words, their lines covering most of its time; without their audio, their
     lines covering most of its time. Saying back what they said, after them
     ("Yes, we move the launch to the twenty eighth"; "Sorry, the old
     database?" at once after "...still points at the old database"), is a
@@ -765,7 +766,10 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
         if mask is not None:
             a, b = m["start_s"] - chunk_start_s, m["end_s"] - chunk_start_s
             covered = audioproc.voiced_between(mask, a, b) / max(0.3, b - a)
-            in_their_time = covered >= 0.5          # their audio is the evidence when it is here
+            # Their audio is the evidence when it is here: a line said while
+            # they were quiet is theirs only when it is long and lies over
+            # their lines' time (an echo the audio placed a little apart).
+            in_their_time = not (covered < 0.3 and (len(words) <= 6 or _in_their_time(m, system) < 0.5))
         else:
             in_their_time = _in_their_time(m, system) >= 0.5
         if len(words) >= 3 and share >= 0.75 and in_their_time:
