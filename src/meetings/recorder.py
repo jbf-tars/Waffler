@@ -2158,12 +2158,23 @@ def _parts(files: list[Path], span_s: float) -> list[tuple[int, float, dict]]:
         if m:
             chunks.append((int(m.group(1)), int(m.group(2)) / 1000, m.group(3), f))
     chunks.sort(key=lambda c: (c[0], c[1]))
-    reach = max(PAIR_S, span_s - CHUNK_MAX_S)
-    parts: list[tuple[int, float, dict]] = []
+    # A chunk's sources first, together: one source's part of it begins
+    # within PAIR_S of the other's when it was cut at a pause of its own, and
+    # the two never go to different parts (its echo is checked against it).
+    groups: list[tuple[int, float, dict]] = []
     for session_n, start_s, source, f in chunks:
+        if groups and groups[-1][0] == session_n and start_s - groups[-1][1] <= PAIR_S \
+                and source not in groups[-1][2]:
+            groups[-1][2][source] = (start_s, f)
+        else:
+            groups.append((session_n, start_s, {source: (start_s, f)}))
+    reach = max(0.0, span_s - CHUNK_MAX_S)
+    parts: list[tuple[int, float, dict]] = []
+    for session_n, start_s, members in groups:
         if not parts or parts[-1][0] != session_n or start_s - parts[-1][1] > reach:
             parts.append((session_n, start_s, {}))
-        parts[-1][2].setdefault(source, []).append((start_s, f))
+        for source, piece in members.items():
+            parts[-1][2].setdefault(source, []).append(piece)
     return parts
 
 

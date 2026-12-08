@@ -162,3 +162,22 @@ def test_transcribe_again_still_drops_the_echo_of_a_chunk_cut_at_its_own_pause(m
     rec.retranscribe(store, note["id"], backend=same_words)
     sources = [s["source"] for s in store.segments(note["id"])]
     assert sources == ["system"], f"the microphone's echo is dropped: {sources}"
+
+
+def test_a_chunks_two_sources_stay_in_one_part_at_a_plus_part_boundary(tmp_path):
+    """With Waffler Plus a meeting goes in parts of twelve minutes. A source
+    cut at a pause of its own begins up to SPLIT_S after the other: its part
+    of the chunk at a part's edge must not fall into the next part, or the
+    microphone's echo of it is no longer checked against it."""
+    files = []
+    t = 0.0
+    while t < 760.0:                                   # one chunk at 690 s: its other half at 693 s
+        files.append(tmp_path / (chunk_name(1, t, "mic") + ".wait.flac"))
+        files.append(tmp_path / (chunk_name(1, t + 3.0, "system") + ".wait.flac"))
+        t += 23.0
+    parts = rec._parts(files, 720.0)
+    assert len(parts) == 2
+    for _, _, sources in parts:
+        mic = sorted(round(s, 1) for s, _ in sources.get("mic", []))
+        system = sorted(round(s - 3.0, 1) for s, _ in sources.get("system", []))
+        assert mic == system, f"a chunk's two sources went to different parts: {mic[-2:]} / {system[-2:]}"
