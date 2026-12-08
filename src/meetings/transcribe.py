@@ -58,6 +58,27 @@ _MIN_LETTERS_TO_JUDGE = 20
 # Whisper's own bar for a decode that went round in a loop: the text squeezes
 # to less than 1/2.4 of its size (openai-whisper compression_ratio_threshold).
 _LOOP_RATIO = 2.4
+# An answer with no words for audio in which someone clearly speaks is not
+# taken at its word: Whisper sometimes answers a chunk with nothing, or with
+# one phrase looping that clean_segments rightly throws away, and what was
+# said in that chunk was then missing with nothing to say so. "Clearly
+# speaks" is at least this much of the audio sounding like a voice
+# (speech_seconds): a few words. Such a chunk is tried again once, another
+# way when there is one; still nothing, and it is treated as a chunk the
+# service refused (kind "empty"): it waits, is tried again by itself, and is
+# set aside with a line saying which stretch couldn't be transcribed.
+EMPTY_SPEECH_S = 1.5
+EMPTY_ANSWER = ("Part of this meeting came back with no words, although someone was speaking. "
+                "Waffler tries it again by itself.")
+# A voice repeats itself 80 to 400 times a second for a syllable at a time;
+# typing, taps and rustling do not (audioproc._has_pitch, the same bars).
+_PITCH_LAGS = np.arange(max(1, RATE // 400), RATE // 80 + 1)
+_PITCH_STRENGTH = 0.4
+_PITCH_RUN = 3
+# What a model writes for a sound that is not words: an answer of only these
+# says nobody spoke, and is taken at its word.
+_SOUNDS = frozenset({"music", "applause", "laughter", "laughing", "laughs", "silence", "blank audio",
+                     "blank_audio", "noise", "background noise", "inaudible", "no speech", "static"})
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
@@ -99,6 +120,67 @@ def is_outro(text) -> bool:
 
 def _get(obj, name, default=None):
     return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+def speech_seconds(audio: np.ndarray) -> float:
+    """Seconds of `audio` that sound like someone speaking: loud above the
+    audio's own floor (the voice meter, voiced_mask) and pitched as a voice
+    is, in runs of a syllable or more (the pitch test audioproc makes before
+    it lifts a quiet take). Typing, taps, rustling and knocks are loud but
+    not pitched, and count as nothing. Never raises (0.0 when it cannot tell)."""
+    try:
+        audio = np.asarray(audio, dtype=np.float32)
+        mask = voiced_mask(audio)
+        w = int(RATE * 0.03)
+        span = 2 * w
+        idx = np.flatnonzero(mask)
+        idx = idx[idx * w + span <= len(audio)]
+        if not len(idx):
+            return 0.0
+        pitched = np.zeros(len(mask), dtype=bool)
+        lags = _PITCH_LAGS
+        for batch in np.array_split(idx, len(idx) // 512 + 1):
+            if not len(batch):
+                continue
+            frames = np.stack([audio[i * w:i * w + span] for i in batch]).astype(np.float64)
+            frames -= frames.mean(axis=1, keepdims=True)
+            c = np.cumsum(frames * frames, axis=1)
+            f = np.fft.rfft(frames, 2 * span, axis=1)
+            ac = np.fft.irfft(f * np.conj(f), axis=1)[:, lags]
+            energy = np.maximum(c[:, span - 1 - lags] * (c[:, -1:] - c[:, lags - 1]), 1e-30)
+            pitched[batch] = (ac / np.sqrt(energy)).max(axis=1) > _PITCH_STRENGTH
+        # Only runs of _PITCH_RUN windows or more: a knock repeats for an instant.
+        edges = np.diff(np.concatenate([[0], pitched.astype(np.int8), [0]]))
+        starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+        runs = ends - starts
+        return float(runs[runs >= _PITCH_RUN].sum()) * 0.03
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _only_sounds(raw) -> bool:
+    """Is a model's answer only a sound, not words ("[Music]", "(applause)",
+    music notes)? Then it says nobody spoke, and is taken at its word."""
+    texts = [str(_get(s, "text", "") or "").strip() for s in raw or []]
+    texts = [t for t in texts if t]
+    if not texts:
+        return False
+    for t in texts:
+        if t.strip("♪♫ .,") == "" and any(ch in t for ch in "♪♫"):
+            continue
+        words = re.sub(r"[\[\]\(\)\*.,!?:;\-]+", " ", t).strip().lower()
+        if words not in _SOUNDS:
+            return False
+    return True
+
+
+def _heard_nothing(raw, segs, audio: np.ndarray) -> bool:
+    """An answer with no words (none left once the made-up ones are thrown
+    away) for audio in which someone clearly speaks? An answer that is only
+    a sound ([Music]) is not one: the model says nobody spoke."""
+    if segs or _only_sounds(raw):
+        return False
+    return speech_seconds(audio) >= EMPTY_SPEECH_S
 
 
 def _loop_ratio(text: str) -> float:
@@ -193,9 +275,13 @@ def strip_signoffs(text: str) -> str:
 
 
 def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
-    """Model segments → [{start_s, end_s, text}], hallucinations removed."""
+    """Model segments → [{start_s, end_s, text}], hallucinations removed.
+    A line dropped only for having no voice under its time (the model dated
+    it wrong) is moved onto voice no kept line covers, when it fits there
+    (_moved_onto_voice): a real line, not an invented one."""
     mask = voiced_mask(audio)
     out: list[dict] = []
+    homeless: list[dict] = []                 # no voice under its time: perhaps only misdated
     repeats = 0
     for seg in raw_segments or []:
         text = " ".join(str(_get(seg, "text", "") or "").split())
@@ -213,9 +299,18 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
             continue
         if is_outro(text) and (voiced < _SEGMENT_MIN_VOICED_S or no_speech > _NO_SPEECH_PROB):
             continue
+        near = voiced_between(mask, start - _EDGE_S, end + _EDGE_S)
+        # Dated from the start of the audio, with no voice there: perhaps the
+        # model's way with a line said after a silence (_moved_onto_voice).
+        misdated = start <= _MISDATED_FROM_S and near < _SEGMENT_MIN_VOICED_S and not is_outro(text) \
+            and _loop_ratio(text) <= _LOOP_RATIO
         if voiced < _SEGMENT_MIN_VOICED_S and no_speech > 0.8:
+            if misdated:
+                homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
-        if invented(text, voiced_between(mask, start - _EDGE_S, end + _EDGE_S)):
+        if invented(text, near):
+            if misdated:
+                homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
         # A model stuck in a loop repeats one line; keep the first two.
         if out and out[-1]["text"].casefold() == text.casefold():
@@ -225,6 +320,146 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
         else:
             repeats = 0
         out.append({"start_s": start, "end_s": max(end, start), "text": text, "logprob": logprob})
+    if homeless:
+        out = _moved_onto_voice(out, homeless, mask)
+    return out
+
+
+# A line the model dates from the start of its audio (within this) with no
+# voice under it may be a line said after a silence, misdated.
+_MISDATED_FROM_S = 1.0
+# Fewer letters than this for each second of voice: the line cannot be what
+# was said there (a sign-off the model invented, put on someone's speech).
+_MIN_LETTERS_PER_VOICED_S = 4.0
+
+
+def _moved_onto_voice(kept: list[dict], homeless: list[dict], mask: np.ndarray) -> list[dict]:
+    """Lines dated from the start of the audio and dropped only for having
+    no voice under their time, each moved onto the first stretch of voice
+    that no kept line covers (0.3 s either side), before every kept line,
+    whose length fits its letters (not too many, not too few); a line with
+    nowhere to go stays dropped. The model dates a line said after a silence
+    from the start of its audio ("0.0 to 7.0 s") although the words come
+    later: the words are real, only their time was wrong. A line invented
+    over silence has no such stretch to go to: a real line already covers
+    the voice, or its letters do not fit it."""
+    w = 0.03
+    covered = np.zeros(len(mask), dtype=bool)
+    for s in kept:
+        covered[max(0, int((s["start_s"] - 0.3) / w)):int(np.ceil((s["end_s"] + 0.3) / w))] = True
+    idx = np.flatnonzero(mask & ~covered)
+    runs: list[list[int]] = []
+    for i in idx:
+        if runs and (i - runs[-1][1]) * w <= 1.0:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    texts = {s["text"] for s in kept}
+    first = min((s["start_s"] for s in kept), default=float("inf"))
+    out = list(kept)
+    for line in homeless:
+        if line["text"] in texts:
+            continue
+        letters = sum(ch.isalpha() for ch in line["text"])
+        best = None
+        for r in runs:
+            voiced = float(mask[r[0]:r[1] + 1].sum()) * w
+            if r[0] * w >= first or voiced < 0.3 or letters / voiced < _MIN_LETTERS_PER_VOICED_S \
+                    or (letters > _MIN_LETTERS_TO_JUDGE and letters / voiced > _MAX_LETTERS_PER_VOICED_S):
+                continue
+            far = abs(r[0] * w - line["start_s"])
+            if best is None or far < best[0]:
+                best = (far, r)
+        if best is None:
+            continue
+        runs.remove(best[1])
+        texts.add(line["text"])
+        out.append({"start_s": best[1][0] * w, "end_s": (best[1][1] + 1) * w, "text": line["text"],
+                    "logprob": line["logprob"]})
+    return sorted(out, key=lambda s: s["start_s"])
+
+
+# Only the voiced part of a chunk goes to the model: its stretches of voice
+# (the guard's own voice meter), each with PACK_PAD_S either side, at most
+# PACK_JOIN_S of silence between two (with half a second the model ran two
+# separate sentences together in lower case), and the model's times put back
+# where the words were said (unpacked). Given a chunk with a long quiet
+# stretch, the model dated a line after it from 0.0 s and the guard deleted a
+# real line; given one nearly all silence, it went round in a loop.
+PACK_GAP_S = 1.0          # stretches of voice closer than this are one
+PACK_PAD_S = 0.3
+PACK_JOIN_S = 1.0
+
+
+def _voiced_only(audio: np.ndarray) -> tuple[np.ndarray, list]:
+    """(the audio to send, spans [(where it is in what is sent, where it was
+    said, its length)] in seconds, for unpacked). Audio with no voice, or
+    with no silence worth taking out, goes as it is."""
+    total = len(audio) / RATE
+    whole = (audio, [(0.0, 0.0, total)])
+    try:
+        mask = voiced_mask(audio)
+        idx = np.flatnonzero(mask)
+        if not len(idx):
+            return whole
+        w = 0.03
+        runs = [[idx[0], idx[0]]]
+        for i in idx[1:]:
+            if (i - runs[-1][1]) * w > PACK_GAP_S:
+                runs.append([i, i])
+            else:
+                runs[-1][1] = i
+        spans, pieces, at, prev = [], [], 0.0, None
+        for a, b in runs:
+            s0, s1 = max(0.0, a * w - PACK_PAD_S), min(total, (b + 1) * w + PACK_PAD_S)
+            if prev is not None:
+                s0 = max(s0, prev)
+                gap = min(max(0.0, s0 - prev), PACK_JOIN_S)
+                if gap:
+                    pieces.append(np.zeros(int(round(gap * RATE)), dtype=np.float32))
+                    at += gap
+            piece = audio[int(round(s0 * RATE)):int(round(s1 * RATE))]
+            spans.append((at, s0, len(piece) / RATE))
+            pieces.append(piece)
+            at += len(piece) / RATE
+            prev = s1
+        if at >= total - 0.05:
+            return whole                           # nothing worth taking out
+        return np.concatenate(pieces).astype(np.float32), spans
+    except Exception:  # noqa: BLE001
+        return whole
+
+
+def unpacked(t: float, spans: list[tuple[float, float, float]], end: bool = False) -> float:
+    """A time in packed audio, as the time it was said. A start belongs to the
+    last stretch that began at or before it, an end to the last that began
+    before it; a time in the silence between two is the edge of the one
+    before it."""
+    pick = spans[0]
+    for sp in spans:
+        if (sp[0] < t) if end else (sp[0] <= t):
+            pick = sp
+        else:
+            break
+    packed_at, said_at, length = pick
+    return said_at + min(max(t - packed_at, 0.0), length)
+
+
+def _times_back(raw, spans: list) -> list[dict]:
+    """A model's segments for packed audio, with their times where the words
+    were said."""
+    if len(spans) == 1 and spans[0][0] == 0.0 and spans[0][1] == 0.0:
+        return list(raw or [])
+    out = []
+    for seg in raw or []:
+        start = unpacked(float(_get(seg, "start", 0.0) or 0.0), spans)
+        end = max(start, unpacked(float(_get(seg, "end", 0.0) or 0.0), spans, end=True))
+        item = {"start": start, "end": end, "text": _get(seg, "text", "")}
+        for key in ("avg_logprob", "no_speech_prob"):
+            value = _get(seg, key)
+            if value is not None:
+                item[key] = value
+        out.append(item)
     return out
 
 
@@ -237,7 +472,8 @@ SPEECH_NEEDS_SETUP = ("The audio is saved. Writing it down needs a speech key, t
 
 
 class TranscribeError(Exception):
-    """`kind` is 'no_key', 'no_local', 'auth', 'rate', 'network', 'server', 'plus' or 'other'."""
+    """`kind` is 'no_key', 'no_local', 'auth', 'rate', 'network', 'server', 'plus', 'plus_down',
+    'empty' (no words for audio in which someone clearly speaks, EMPTY_ANSWER) or 'other'."""
 
     def __init__(self, message: str, kind: str = "other"):
         super().__init__(message)
@@ -373,7 +609,7 @@ def part_seconds(settings: dict | None = None) -> float:
 
 
 def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = False,
-                     vocab: list | None = None) -> list[dict]:
+                     vocab: list | None = None, raw_out: list | None = None) -> list[dict]:
     """One part of a meeting, written down by the account service (POST
     /api/plus/transcribe). No key is read and no model here is asked. Too
     many in a minute: it waits as long as the service says, twice at most
@@ -398,9 +634,11 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
         raise TranscribeError(str(answer.get("error") or acct.FAILED), "plus")
     # Whisper's no_speech_prob comes too, when the service sends it: the same
     # rules then judge a line as they do a provider's answer with a key.
-    segs = clean_segments([{"start": g["start_s"], "end": g["end_s"], "text": g["text"],
-                            "no_speech_prob": g.get("no_speech_prob")}
-                           for g in answer["segments"]], audio)
+    raw = [{"start": g["start_s"], "end": g["end_s"], "text": g["text"], "no_speech_prob": g.get("no_speech_prob")}
+           for g in answer["segments"]]
+    if raw_out is not None:
+        raw_out.extend(raw)
+    segs = clean_segments(raw, audio)
     _route.heard_by("plus")                     # where it went (route.py)
     return segs
 
@@ -423,21 +661,25 @@ def local_ready(settings: dict | None = None) -> bool:
 
 
 def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
-                      vocab: list | None = None) -> list[dict]:
+                      vocab: list | None = None, raw_out: list | None = None) -> list[dict]:
     """On this machine only, with the model dictation uses (src/local_stt.py).
     A failure here is never retried in the cloud: the user chose on-device so
     that the audio stays on the device. The audio is kept, so the transcript
     can be made later (once the model is downloaded, say)."""
     if backend is not None:
-        segs = clean_segments(backend(audio, "local", local_stt.selected_model(), language), audio)
+        raw = backend(audio, "local", local_stt.selected_model(), language)
+        if raw_out is not None:
+            raw_out.extend(raw or [])
+        segs = clean_segments(raw, audio)
         _route.heard_by("local")                # where it went (route.py)
         return segs
     try:
         # background: a dictation that arrives while a meeting is being
-        # written down goes first.
+        # written down goes first. Only the voiced part goes (_voiced_only).
         hint = _vocab.prompt(vocab or [], "local")
-        raw = local_stt.transcribe_segments(audio, language or None, background=True,
-                                            **({"prompt": hint} if hint else {}))
+        sent, spans = _voiced_only(audio)
+        raw = _times_back(local_stt.transcribe_segments(sent, language or None, background=True,
+                                                        **({"prompt": hint} if hint else {})), spans)
     except local_stt.LocalSTTError as e:
         kind = "no_local" if e.kind in ("unavailable", "not_downloaded") else "other"
         raise TranscribeError(str(e), kind) from e
@@ -445,6 +687,8 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
         raise TranscribeError(
             f"On-device transcription failed ({type(e).__name__}). The audio is kept and "
             f"nothing was sent to a cloud service.", "other") from e
+    if raw_out is not None:
+        raw_out.extend(raw or [])
     segs = clean_segments(raw, audio)
     _route.heard_by("local")                    # where it went (route.py)
     return segs
@@ -461,7 +705,7 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
 
 
 def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bool,
-                vocab: list) -> list[dict]:
+                vocab: list, providers: list | None = None) -> list[dict]:
     """16 kHz mono float32 → [{start_s, end_s, text}] (times within the chunk).
 
     Returns [] without calling anyone when the chunk holds no voice.
@@ -475,7 +719,13 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
     With Waffler's `transcription_mode` "local" (or `transcribe_provider`
     "local") the model on this computer does it (src/local_stt.py): no key, no
     network, and no fallback to the cloud.
-    `backend(audio, provider, model, language)` replaces the network in tests.
+    An answer with no words for audio in which someone clearly speaks
+    (_heard_nothing) is asked once more, another way when there is one;
+    still nothing raises TranscribeError kind "empty" (EMPTY_ANSWER), which
+    the recorder treats as a chunk the service refused. On this computer
+    only, the second try is this computer's model again, never the cloud.
+    `backend(audio, provider, model, language)` replaces the network in
+    tests; `providers`, the providers to ask in order (tests).
     """
     settings = settings or {}
     if len(audio) == 0 or voiced_mask(audio).sum() * 0.03 < MIN_VOICED_S:
@@ -483,12 +733,22 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
     # The person's pick; "auto" (Detect automatically) sends none, on purpose;
     # unset or empty sends this computer's own language, never a guess.
     language = languages.resolve(settings.get("language")) or ""
-    preferred = settings.get("transcribe_provider") or "groq"
     if uses_plus():
         way = fallback_way(settings)
         if not (plus_resting("transcribe") and way):
             try:
-                return _transcribe_plus(audio, language, can_fall_back=bool(way), vocab=vocab)
+                raw: list = []
+                segs = _transcribe_plus(audio, language, can_fall_back=bool(way), vocab=vocab, raw_out=raw)
+                if not _heard_nothing(raw, segs, audio):
+                    return segs
+                _log("[meetings] Waffler Plus answered with no words for speech: asked once more")
+                if way == "local":
+                    return _no_words_again(audio, lambda r: _transcribe_local(
+                        audio, settings, language, backend, vocab, raw_out=r))
+                if way == "key":
+                    return _by_key(audio, settings, backend, language, vocab, providers, again=False)
+                return _no_words_again(audio, lambda r: _transcribe_plus(
+                    audio, language, can_fall_back=False, vocab=vocab, raw_out=r))
             except TranscribeError as e:
                 way = fallback_way(settings)
                 if e.kind != "plus_down" or not fall_back or not way:
@@ -496,43 +756,109 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
                 _log(f"[meetings] Waffler Plus failed on its side: written down with "
                      f"{'the model on this computer' if way == 'local' else 'your key'}")
         if way == "local":
-            return _transcribe_local(audio, settings, language, backend, vocab)
+            return _local(audio, settings, language, backend, vocab)
     if uses_local(settings):
-        return _transcribe_local(audio, settings, language, backend, vocab)
-    order = [preferred] + [p for p in ("groq", "openai") if p != preferred]
-    if backend is None:
+        return _local(audio, settings, language, backend, vocab)
+    return _by_key(audio, settings, backend, language, vocab, providers)
+
+
+def _no_words_again(audio: np.ndarray, ask) -> list[dict]:
+    """The second try after an answer with no words for speech: `ask(raw)`
+    (the raw answer goes in `raw`). Nothing again raises kind "empty"."""
+    raw: list = []
+    segs = ask(raw)
+    if _heard_nothing(raw, segs, audio):
+        raise TranscribeError(EMPTY_ANSWER, "empty")
+    return segs
+
+
+def _local(audio: np.ndarray, settings: dict, language: str, backend, vocab: list) -> list[dict]:
+    """The model on this computer, and once more on it (without the
+    Vocabulary's hint, which can lead it astray) when it answers speech
+    with no words. Never the cloud."""
+    raw: list = []
+    segs = _transcribe_local(audio, settings, language, backend, vocab, raw_out=raw)
+    if not _heard_nothing(raw, segs, audio):
+        return segs
+    _log("[meetings] the model on this computer answered speech with no words: asked once more")
+    return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, None, raw_out=r))
+
+
+def _ask_provider(provider: str, audio: np.ndarray, settings: dict, backend, language: str, vocab: list):
+    """One provider's raw answer, with its own tries: a rate limit waits and
+    asks again (twice), a dropped connection once. Raises what it last met."""
+    model = (settings.get("transcribe_model") or "whisper-large-v3") if provider == "groq" else "whisper-1"
+    for attempt in range(3):
+        try:
+            if backend is not None:
+                return backend(audio, provider, model, language)
+            hint = _vocab.prompt(vocab, provider)
+            sent, spans = _voiced_only(audio)          # only the voiced part goes
+            return _times_back(_call_openai_compatible(
+                sent, keys.get_key(provider), GROQ_BASE_URL if provider == "groq" else None, model, language,
+                *((hint,) if hint else ())), spans)
+        except Exception as e:      # noqa: BLE001 - classified by the caller, never logged with a key
+            kind = _classify(e)
+            if kind == "rate" and attempt < 2:
+                time.sleep(4 * (attempt + 1))
+                continue
+            if kind == "network" and attempt < 1:
+                time.sleep(1.5)
+                continue
+            raise
+
+
+def _failure(e: Exception | None) -> TranscribeError:
+    kind = _classify(e) if e else "other"
+    return TranscribeError(_FAILURES.get(kind, f"Transcription failed ({type(e).__name__})."), kind)
+
+
+def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: list,
+            providers: list | None = None, again: bool = True) -> list[dict]:
+    """The person's key: their provider first, the other one if it fails.
+    An answer with no words for speech goes to the other provider; with no
+    other, to the model on this computer when it is downloaded, else to the
+    same service once more. `again` False: no second try here (this already
+    is the second try)."""
+    preferred = settings.get("transcribe_provider") or "groq"
+    order = list(providers) if providers else [preferred] + [p for p in ("groq", "openai") if p != preferred]
+    if backend is None and not providers:
         order = [p for p in order if keys.get_key(p)]
         if not order:
             raise TranscribeError(NO_KEY, "no_key")
     last: Exception | None = None
+    empty: list[str] = []                     # providers that answered speech with no words
     for provider in order:
-        model = (settings.get("transcribe_model") or "whisper-large-v3") if provider == "groq" \
-            else "whisper-1"
-        for attempt in range(3):
-            try:
-                if backend is not None:
-                    raw = backend(audio, provider, model, language)
-                else:
-                    hint = _vocab.prompt(vocab, provider)
-                    raw = _call_openai_compatible(
-                        audio, keys.get_key(provider),
-                        GROQ_BASE_URL if provider == "groq" else None, model, language,
-                        *((hint,) if hint else ()))
-                segs = clean_segments(raw, audio)
-                _route.heard_by(provider)       # where it went (route.py)
-                return segs
-            except Exception as e:      # noqa: BLE001 - classified below, never logged with a key
-                last = e
-                kind = _classify(e)
-                if kind == "rate" and attempt < 2:
-                    time.sleep(4 * (attempt + 1))
-                    continue
-                if kind == "network" and attempt < 1:
-                    time.sleep(1.5)
-                    continue
-                break
-    kind = _classify(last) if last else "other"
-    raise TranscribeError(_FAILURES.get(kind, f"Transcription failed ({type(last).__name__})."), kind)
+        try:
+            raw = _ask_provider(provider, audio, settings, backend, language, vocab)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            continue
+        segs = clean_segments(raw, audio)
+        if not _heard_nothing(raw, segs, audio):
+            _route.heard_by(provider)           # where it went (route.py)
+            return segs
+        empty.append(provider)
+        if len(empty) >= 2 or not again:
+            break
+    if not empty:
+        raise _failure(last)
+    if len(empty) >= 2 or not again:
+        raise TranscribeError(EMPTY_ANSWER, "empty")
+    _log("[meetings] an answer with no words for speech: asked once more")
+    if _local_model_ready():
+        return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, vocab, raw_out=r))
+
+    def same_again(r):
+        try:
+            raw = _ask_provider(empty[0], audio, settings, backend, language, vocab)
+        except Exception as e:  # noqa: BLE001
+            raise _failure(e) from e
+        r.extend(raw or [])
+        segs = clean_segments(raw, audio)
+        _route.heard_by(empty[0])               # where it went (route.py)
+        return segs
+    return _no_words_again(audio, same_again)
 
 
 # What a meeting says when a provider would not write its audio down. The
@@ -544,4 +870,4 @@ _FAILURES = {
     "server": "The transcription service had a problem. This part will be retried.",
 }
 NO_KEY = "Add a Groq or OpenAI key in Settings to transcribe."
-FAILURE_MESSAGES = frozenset(_FAILURES.values()) | {NO_KEY}
+FAILURE_MESSAGES = frozenset(_FAILURES.values()) | {NO_KEY, EMPTY_ANSWER}

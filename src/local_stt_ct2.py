@@ -284,6 +284,10 @@ def status() -> dict:
 
 # ---- the engine ---------------------------------------------------------------
 
+# Whisper's temperature ladder (faster-whisper's own default).
+TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+
+
 class Ct2Engine:
     """One model folder, opened on the device that is free at each call."""
 
@@ -319,9 +323,14 @@ class Ct2Engine:
 
     def _run(self, device: str, compute_type: str, audio: np.ndarray, language, prompt) -> list[dict]:
         model = self._open(device, compute_type)
+        # Whisper's own retry: a decode that goes round in a loop (squeezes
+        # past 2.4) or is very unsure is done again a little hotter. One
+        # temperature of 0.0 switched it off, and a loop over a nearly silent
+        # chunk then lost that chunk's real words (faster-whisper's defaults).
         segments, _info = model.transcribe(
             audio, language=language or None, initial_prompt=prompt or None, vad_filter=False,
-            beam_size=BEAM_SIZE, temperature=0.0, condition_on_previous_text=False)
+            beam_size=BEAM_SIZE, temperature=TEMPERATURES, compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0, condition_on_previous_text=False)
         out = [{"start": float(s.start), "end": float(s.end), "text": s.text,
                 "avg_logprob": float(s.avg_logprob), "no_speech_prob": float(s.no_speech_prob)}
                for s in segments]           # a generator: the work happens here

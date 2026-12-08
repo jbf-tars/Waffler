@@ -3,9 +3,11 @@ transcribed while the recording is still running.
 
 Two sources are kept apart so the transcript can say who spoke: the
 microphone is "Me", system audio (the other side of a call, a video) is
-"Them". Both are cut at the same quiet moment every 15-28 seconds; each chunk
-is saved as FLAC and sent for transcription on a worker thread, so text
-appears during the recording and a crash loses at most the last few seconds.
+"Them". Both are cut at the same quiet moment every 15-28 seconds, each at a
+pause of its own near it when the other is the quiet one there (SPLIT_S);
+each chunk is saved as FLAC and sent for transcription on a worker thread,
+so text appears during the recording and a crash loses at most the last few
+seconds.
 """
 from __future__ import annotations
 
@@ -22,11 +24,27 @@ import numpy as np
 
 from . import audioproc, speakers
 from .audioproc import RATE
-from .paths import audio_dir
-from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, uses_plus
+from .paths import audio_dir, data_dir, safe_note_id
+from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, unpacked, uses_plus
 
 CHUNK_MIN_S = 15.0
 CHUNK_MAX_S = 28.0
+# Each source is cut at a pause of its own. The sources are cut at the
+# quietest moment of all of them together; a source that is speaking there
+# (the other side's pauses fall elsewhere: two people never pause on cue,
+# and a device clock a little fast moves one's pauses over the other's) is
+# cut instead at its own nearest gap between words within SPLIT_S, so no
+# word is split between two chunks (heard in both, or half of it in each:
+# 105 of Me's seconds in a 3-hour soak). Every sample is still in exactly
+# one chunk of its source: its next chunk begins where this one ended.
+SPLIT_S = 2.0
+_GAP_WINDOWS = 5          # 0.15 s with no voice: a gap between words, safe to cut in
+_OWN_MIN_S = 5.0          # never a chunk shorter than this for the sake of a pause
+# Two sources' chunks that begin within this of each other are one chunk
+# (written down together: echo, voices): each source's own cut is within
+# SPLIT_S of the shared one, and one chunk's start is never this close to
+# the next's.
+PAIR_S = 2 * SPLIT_S + 0.5
 _TICK_S = 0.2
 # What has been heard since the last chunk is also saved this often (a
 # ".tail" file), so a crash loses no more than these few seconds.
@@ -79,10 +97,13 @@ def _fill_gap(src, data: np.ndarray) -> np.ndarray:
     """Computer sound (SystemSource, MacSystemSource): silence where nothing
     played, so this source stays in step with the microphone. A gap longer
     than MAX_FILL_S (Waffler could not run: the computer slept) is filled
-    only that far and the rest is let go, never allocated."""
+    only that far and the rest is let go, never allocated. Samples the
+    recorder put in (+) or took out (-) to keep a device's clock in step
+    (`clock_fix`, 16 kHz samples: _Drift) count as heard, so a slow device
+    is never filled twice."""
     src._received += len(data)
     expected = int((time.monotonic() - src._t0) * src._rate)
-    missing = expected - src._received
+    missing = expected - src._received - int(round(getattr(src, "clock_fix", 0) * src._rate / RATE))
     if missing > src._rate * MAX_FILL_S:
         skipped = missing - int(src._rate * MAX_FILL_S)
         src._received += skipped                 # not heard and not filled: the computer was away
@@ -93,6 +114,126 @@ def _fill_gap(src, data: np.ndarray) -> np.ndarray:
             else np.zeros(pad, dtype=np.float32)
         src._received += pad
     return src._resampler.feed(data)
+
+
+def _own_pause(audio: np.ndarray, at: int, lo: int, hi: int) -> int:
+    """Where to cut `audio` (one source's samples) near sample `at`: `at`
+    itself when nobody speaks there in this source; else the middle of the
+    nearest gap between words (_GAP_WINDOWS with no voice) between `lo` and
+    `hi`; with none, the quietest moment there. Never raises: `at` when it
+    cannot tell."""
+    try:
+        w = int(RATE * 0.03)
+        half = _GAP_WINDOWS // 2
+        end = min(len(audio), hi + (half + 2) * w)
+        mask = audioproc.voiced_mask(audio[:end])
+
+        def quiet(c: int) -> bool:                     # c: the window in the middle of the gap
+            a, b = c - half, c + half + 1
+            return a >= 0 and b <= len(mask) and not mask[a:b].any()
+        if quiet(at // w):
+            return at
+        first, last = max(0, -(-lo // w)), min(len(mask) - 1, hi // w)
+        if first > last:
+            return at
+        here = at // w
+        for step in range(1, max(here - first, last - here) + 1):
+            for c in (here - step, here + step):       # the nearest; earlier first
+                if first <= c <= last and quiet(c):
+                    return min(hi, max(lo, c * w + w // 2))
+        rms = audioproc.window_rms(audio[:end])[first:last + 1]
+        if not len(rms):
+            return at
+        c = first + int(np.argmin(np.convolve(rms, np.ones(_GAP_WINDOWS), mode="same")))
+        return min(hi, max(lo, c * w + w // 2))
+    except Exception:  # noqa: BLE001
+        return at
+
+
+# ── keeping each source on the computer's clock ─────────────────────────────
+# Every device keeps time with a crystal of its own, a little fast or slow
+# (100 parts in a million is common: a second in three hours). Counting its
+# samples as the meeting's clock put the two sides' lines a second apart at
+# the end of a long meeting, a quick answer before its question. So each
+# source is kept on the computer's own clock, which every source shares
+# (time.monotonic): its lead on that clock (where its audio ends, against
+# where the clock says the meeting is) is taken every DRIFT_WINDOW_S, at its
+# highest in the window, which jitter in delivery cannot raise; once it has
+# moved DRIFT_DEADBAND_S from where it settled (DRIFT_SETTLE_S after it
+# opened), its audio is played that little faster or slower (DRIFT_FIX at
+# most, a tenth of a percent: no one hears it and no word changes) until it
+# is back. Smoothly, never a sample dropped or doubled: a jump in the wave a
+# few dozen times a second puts a buzz beside every tone. A lead that
+# moves faster than any device clock runs off (DRIFT_MAX_PPM, with
+# DRIFT_SLACK_S for jitter) is a jump, not a clock: a gap filled with
+# silence, a stall, a moment of audio lost, a test's own fast source. It is
+# taken as the new normal and nothing is fixed.
+DRIFT_SETTLE_S = 10.0
+DRIFT_WINDOW_S = 5.0
+DRIFT_DEADBAND_S = 0.02
+DRIFT_DONE_S = 0.002
+DRIFT_MAX_PPM = 1000.0
+DRIFT_SLACK_S = 0.05
+DRIFT_FIX = 0.001
+
+
+class _Drift:
+    """One source's lead on the computer's clock, and what is owed to keep
+    it where it settled."""
+
+    def __init__(self, now: float):
+        self.since = now                  # when it opened (or opened again)
+        self.base: float | None = None    # the lead it settled at, seconds
+        self.top: float | None = None     # this window's highest lead
+        self.window_end = now + DRIFT_WINDOW_S
+        self.last = 0.0                   # its clock's drift at the last window, seconds
+        self.last_at = now
+        self.owed = 0.0                   # samples still to take out (+) or put in (-)
+        self.carry = 0.0
+        self.fixed = 0                    # samples put in (+) or taken out (-) since `base`
+        self.fixing = False
+
+    def note(self, lead_s: float, now: float) -> None:
+        """Where the source's audio ends against the clock, now (seconds)."""
+        self.top = lead_s if self.top is None else max(self.top, lead_s)
+        if now < self.window_end:
+            return
+        top, self.top = self.top, None
+        self.window_end = now + DRIFT_WINDOW_S
+        if self.base is None:
+            if now - self.since >= DRIFT_SETTLE_S:
+                self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+            return
+        drift = top - self.base - self.fixed / RATE        # the device's clock against the computer's
+        if abs(drift - self.last) > DRIFT_MAX_PPM * 1e-6 * (now - self.last_at) + DRIFT_SLACK_S:
+            self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+            self.owed, self.fixing, self.carry = 0.0, False, 0.0
+            return
+        self.last, self.last_at = drift, now
+        off = top - self.base                              # where it is now, what was fixed included
+        if abs(off) >= DRIFT_DEADBAND_S or (self.fixing and abs(off) > DRIFT_DONE_S):
+            self.owed, self.fixing = off * RATE, True
+        else:
+            self.owed, self.fixing, self.carry = 0.0, False, 0.0
+
+    def fix(self, block: np.ndarray) -> tuple[np.ndarray, int]:
+        """`block` with what is owed taken from it: played a little faster
+        (ahead) or slower (behind), never by more than DRIFT_FIX, its first
+        and last samples where they were so blocks still join. Returns (the
+        block, samples put in (+) or taken out (-))."""
+        n = len(block)
+        if not self.owed or n < 2:
+            return block, 0
+        cap = DRIFT_FIX * n
+        want = self.carry + max(-cap, min(cap, self.owed))
+        k = int(want)                                      # whole samples; the rest carried on
+        self.carry = want - k
+        if not k or abs(k) >= n // 2:
+            return block, 0
+        self.owed -= k
+        self.fixed -= k
+        out = np.interp(np.linspace(0.0, n - 1.0, n - k), np.arange(n), block.astype(np.float64))
+        return out.astype(np.float32), -k
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -331,6 +472,7 @@ class SystemSource(Source):
                                      stream_callback=self._callback)
         self._t0 = time.monotonic()
         self._received = 0
+        self.clock_fix = 0                                # the recorder's clock keeping (_Drift), from now
         self._output = str(dev.get("name") or "")         # "Speakers (...) [Loopback]"
         self._checked_at = time.monotonic()
 
@@ -486,6 +628,7 @@ class MacSystemSource(Source):
         self._resampler = _Resampler(rate)
         self._t0 = time.monotonic()
         self._received = 0
+        self.clock_fix = 0                       # the recorder's clock keeping (_Drift), from now
         self._reader = threading.Thread(target=self._read, daemon=True, name="natter-sysaudio")
         self._reader.start()
 
@@ -568,17 +711,46 @@ def list_microphones() -> list[dict]:
 _WORD = re.compile(r"[^\W_]+")
 
 
+# The other side's lines are widened this much when judging whether a
+# microphone line was said while they were being played: Whisper's line times
+# for an echo and for its original can differ by about that.
+ECHO_PAD_S = 1.0
+
+
+def _in_their_time(m: dict, system: list[dict]) -> float:
+    """How much of a microphone line's time the other side's lines cover
+    (each widened by ECHO_PAD_S), 0 to 1: an echo is heard while they are
+    played; a reply comes after them."""
+    a, b = m["start_s"], max(m["end_s"], m["start_s"] + 0.3)
+    spans = sorted((max(a, s["start_s"] - ECHO_PAD_S), min(b, s["end_s"] + ECHO_PAD_S)) for s in system)
+    covered, at = 0.0, a
+    for x, y in spans:
+        x = max(x, at)
+        if y > x:
+            covered += y - x
+            at = y
+    return covered / (b - a)
+
+
 def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | None = None,
               chunk_start_s: float = 0.0) -> list[dict]:
     """Without headphones the microphone also hears the speakers, so the other
     side's words arrive twice, or as a faint mumble the model guesses at.
 
     A microphone line is dropped when nearly all of its words are in what the
-    system audio said around the same time. When the system audio was
-    speaking for most of the line (`system_audio`, this chunk's samples), a
-    weaker sign is enough: most of its words shared, or the model unsure of it.
-    Someone genuinely talking over the other side is clear speech with its
-    own words, and stays."""
+    system audio said around the same time, and it was said while the other
+    side was being played: their audio speaking through some of it
+    (`system_audio`, this chunk's samples), or, for a line of more than six
+    words, their lines covering most of its time; without their audio, their
+    lines covering most of its time. Saying back what they said, after them
+    ("Yes, we move the launch to the twenty eighth"; "Sorry, the old
+    database?" at once after "...still points at the old database"), is a
+    reply said while they were quiet, not an echo, and stays. When their
+    audio was speaking for most of the line, a weaker sign is enough: most
+    of its words shared, or the model unsure of a line of three words or
+    more, or of one sharing their words (a lone "Right." said over them
+    stays). Someone genuinely talking over the other side is clear speech
+    with its own words, and stays."""
     if not mic or (not system and system_audio is None):
         return mic
     mask = audioproc.voiced_mask(system_audio) if system_audio is not None else None
@@ -590,14 +762,22 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
             if s["start_s"] <= m["end_s"] + 3 and s["end_s"] >= m["start_s"] - 3:
                 near.update(w.lower() for w in _WORD.findall(s["text"]))
         share = (sum(1 for w in words if w in near) / len(words)) if words else 0.0
-        if len(words) >= 3 and share >= 0.75:
-            continue
+        covered = 0.0
         if mask is not None:
             a, b = m["start_s"] - chunk_start_s, m["end_s"] - chunk_start_s
             covered = audioproc.voiced_between(mask, a, b) / max(0.3, b - a)
-            if covered >= 0.6 and ((len(words) >= 4 and share >= 0.6)
-                                   or m.get("logprob", 0.0) < -0.6):
-                continue
+            # Their audio is the evidence when it is here: a line said while
+            # they were quiet is theirs only when it is long and lies over
+            # their lines' time (an echo the audio placed a little apart).
+            in_their_time = not (covered < 0.3 and (len(words) <= 6 or _in_their_time(m, system) < 0.5))
+        else:
+            in_their_time = _in_their_time(m, system) >= 0.5
+        if len(words) >= 3 and share >= 0.75 and in_their_time:
+            continue
+        if mask is not None and covered >= 0.6 and ((len(words) >= 4 and share >= 0.6)
+                                                     or (m.get("logprob", 0.0) < -0.6
+                                                         and (len(words) >= 3 or share >= 0.3))):
+            continue
         kept.append(m)
     return kept
 
@@ -608,12 +788,18 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
 class _Job:
     """A chunk to write down. It is a file on disk first (`files`, source
     name -> its .wait.flac); `audio` holds samples only when the file could
-    not be written, so nothing is lost."""
+    not be written, so nothing is lost. `starts`: where each source's part
+    begins on the note's timeline, when it was cut at a pause of its own
+    (SPLIT_S); else `start_s`."""
     note_id: str
     session_n: int
     start_s: float                     # on the note's timeline
     files: dict = field(default_factory=dict)
     audio: dict = field(default_factory=dict)
+    starts: dict = field(default_factory=dict)
+
+    def start_of(self, name: str) -> float:
+        return self.starts.get(name, self.start_s)
 
 
 def chunk_name(session_n: int, start_s: float, source: str) -> str:
@@ -649,10 +835,17 @@ def _take_over(path: Path) -> bool:
         return False
 
 
-def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tuple[dict, dict]:
+def _start_of(start_s, name: str) -> float:
+    """A source's start: `start_s` is one start for every source, or a dict
+    of each one's (a source cut at a pause of its own)."""
+    return start_s[name] if isinstance(start_s, dict) else start_s
+
+
+def save_chunks(note_id: str, session_n: int, start_s, audio: dict) -> tuple[dict, dict]:
     """A cut chunk's sources with voice, saved as .wait.flac files: written
     down later from the disk, so a crash or a slow transcriber never loses
-    them. Returns (files, audio that could not be saved and is held in
+    them. `start_s`: where the chunk begins, or {source: where its part
+    begins}. Returns (files, audio that could not be saved and is held in
     memory instead). Never raises: a disk too full even for the note's
     folder (a new folder needs room too) leaves that audio in memory, as a
     full disk does for the file itself."""
@@ -664,7 +857,7 @@ def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tu
         except Exception:  # noqa: BLE001 - cannot tell: kept, as if it had voice
             pass
         try:
-            path = audio_dir(note_id) / (chunk_name(session_n, start_s, name) + ".wait.flac")
+            path = audio_dir(note_id) / (chunk_name(session_n, _start_of(start_s, name), name) + ".wait.flac")
             _save(path, samples)
             files[name] = path
         except Exception:  # noqa: BLE001 - a full disk: kept in memory, written down all the same
@@ -677,20 +870,137 @@ def save_chunks(note_id: str, session_n: int, start_s: float, audio: dict) -> tu
 UNSAVED_WARNING = "Couldn't save the meeting's audio to disk. Check there is free space."
 UNSAVED = ("Part of this meeting's audio couldn't be saved: the disk may be full. Keep Waffler "
            "open and free some space, and it is saved and written down then.")
+# Audio that cannot be saved is held as 16-bit samples, what its file would
+# hold anyway: half the room of the 32-bit floats the recorder works in
+# (460 MB an hour of a meeting's two sources was 230 MB). Past a ceiling for
+# this computer (held_ceiling) the oldest goes to the system's temporary
+# folder (held_dir), which may be another disk, or a disk with room the
+# meeting's own folder lacks; it is saved with its meeting from there once
+# there is room, or found on the next start if Waffler closes first. With
+# nowhere to put it, it stays in memory and the person is told: never dropped.
+HELD_SPILLED = ("The disk is full, so some of this meeting's audio is kept in the system's temporary "
+                "folder until there is room.")
+HELD_IN_MEMORY = ("The disk is full and this meeting's audio can't be saved anywhere, so Waffler is "
+                  "keeping it in memory. Free some space, and keep Waffler open until then.")
+
+
+def _physical_memory() -> int:
+    """This computer's memory in bytes, or 0 when it cannot be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class _Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                            ("total", ctypes.c_ulonglong), ("avail", ctypes.c_ulonglong),
+                            ("total_page", ctypes.c_ulonglong), ("avail_page", ctypes.c_ulonglong),
+                            ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                            ("avail_extended", ctypes.c_ulonglong)]
+            st = _Status()
+            st.length = ctypes.sizeof(_Status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return int(st.total)
+            return 0
+        import os
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def held_ceiling() -> int:
+    """How much audio that cannot be saved is held in memory before the
+    oldest goes to the temporary folder: a sixteenth of this computer's
+    memory, between 128 MB (an hour of one source) and 1 GB.
+    WAFFLER_HELD_CEILING_MB sets it (the soak)."""
+    import os
+    try:
+        override = os.environ.get("WAFFLER_HELD_CEILING_MB")
+        if override:
+            return int(float(override) * 1e6)
+    except ValueError:
+        pass
+    return int(min(1e9, max(128e6, (_physical_memory() or 8e9) / 16)))
+
+
+def held_dir() -> Path:
+    """Where held audio goes past the ceiling: a folder of the system's
+    temporary folder, one for each meetings folder (so tests and a second
+    copy of Waffler never share it), a folder per meeting inside.
+    WAFFLER_HELD_DIR moves it (tests)."""
+    import hashlib
+    import os
+    import tempfile
+    override = os.environ.get("WAFFLER_HELD_DIR")
+    if override:
+        return Path(override)
+    key = hashlib.sha1(str(data_dir()).encode("utf-8", "replace")).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / "Waffler held audio" / key
+
+
+def _pcm16(samples) -> np.ndarray:
+    """Audio as the 16-bit samples its file holds."""
+    a = np.asarray(samples)
+    if a.dtype == np.int16:
+        return a
+    return np.clip(np.round(a.astype(np.float32) * 32767.0), -32768, 32767).astype(np.int16)
+
+
+def _float(samples) -> np.ndarray:
+    """Audio as the recorder works with it (float32, -1..1)."""
+    a = np.asarray(samples)
+    if a.dtype == np.int16:
+        return a.astype(np.float32) / 32767.0
+    return a.astype(np.float32, copy=False)
+
+
+def _move_into(src: Path, dest: Path) -> None:
+    """A held file moved to where it belongs, whole or not at all: copied
+    beside `dest`, put on the disk, renamed into place, and only then is
+    `src` removed (closing between the two leaves both; the next start
+    keeps the one with its meeting). Works across disks."""
+    import os
+    import shutil
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        with open(tmp, "rb+") as fh:
+            os.fsync(fh.fileno())
+        tmp.replace(dest)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)        # no half copy left beside the meeting's audio
+        except OSError:
+            pass
+        raise
+    try:
+        src.unlink()
+    except OSError:
+        pass                                   # in a temporary folder: the next start removes it
 
 
 @dataclass(eq=False)
 class _Unsaved:
-    """Audio of a chunk that could not be saved, held until it can be."""
+    """Audio of a chunk that could not be saved with its meeting, held until
+    it can be: in memory as 16-bit `samples`, or (past the ceiling, or once
+    saved) in a `file` of its own."""
     note_id: str
     session_n: int
     start_s: float
     source: str
-    samples: np.ndarray
+    samples: np.ndarray | None
+    file: Path | None = None
 
     @property
     def stem(self) -> str:
         return chunk_name(self.session_n, self.start_s, self.source)
+
+    def audio(self) -> np.ndarray:
+        """Its audio to write down, from memory or its file. Raises when it
+        has neither any more (its file moved on: written down from there)."""
+        samples = self.samples
+        if samples is not None:
+            return _float(samples)
+        return audioproc.read_audio(self.file)
 
 
 @dataclass
@@ -726,6 +1036,12 @@ class Recorder:
         self._sources: list[Source] = []
         self._buffers: dict[str, np.ndarray] = {}
         self._consumed = 0                # samples of this session already cut into chunks
+        # Where each source's buffer begins, from `_consumed`: a source cut at
+        # a pause of its own (SPLIT_S) is a little ahead (+) or behind (-) the
+        # shared cut. Its audio ends at _end(name) on the same count.
+        self._lead: dict[str, int] = {}
+        self._origin = 0.0                # monotonic time of the session's first sample
+        self._drift: dict[str, _Drift] = {}    # each source kept on the computer's clock
         self._session_id = ""
         self._tails: set[Path] = set()    # the audio since the last chunk, as saved so far
         self._stale_tails: set[Path] = set()   # old ones Windows would not delete yet: tried again
@@ -839,7 +1155,8 @@ class Recorder:
         with self._pending_lock:
             if self._pending > 0 or self._finishing:
                 return True
-        return bool(self._unsaved)
+        with self._unsaved_lock:            # held audio in the temporary folder is safe on a disk
+            return any(u.samples is not None for u in self._unsaved)
 
     # start / stop ------------------------------------------------------------
     def start(self, note_id: str) -> dict:
@@ -852,6 +1169,13 @@ class Recorder:
     def _start(self, note_id: str) -> dict:
         if self._state.recording:
             raise RuntimeError("Already recording.")
+        # Resumed while the end of its last recording is still to be stored
+        # (the database refused it at Stop): put right first, or the new
+        # recording would begin at the length stored so far, laid over the
+        # last one. Still refused: nothing is recorded out of place.
+        if note_id in self._end_later and not self._end_now(note_id, tries=1):
+            raise RuntimeError("The meeting couldn't start: Waffler's meetings database is busy. "
+                               "Try again in a moment.")
         settings = self.store.settings()
         sources = self._source_factory(settings)
         self.warnings = []
@@ -912,6 +1236,9 @@ class Recorder:
         # so "Them" is never placed before the words "Me" heard at that moment.
         self._buffers = {s.name: np.zeros(int(round((opened[i] - first) * RATE)), dtype=np.float32)
                          for i, s in enumerate(sources) if i in opened}
+        self._lead = {name: 0 for name in self._buffers}
+        self._origin = first
+        self._drift = {s.name: _Drift(opened[i]) for i, s in enumerate(sources) if i in opened}
         self._consumed = 0
         now = time.monotonic()
         self._last_heard = {s.name: now for s in self._sources}
@@ -973,9 +1300,9 @@ class Recorder:
             # The last chunk takes all of every source: one ahead of another
             # (computer sound arrives a little later) keeps its last words,
             # and the one behind is filled with silence (_cut).
-            length = max((len(b) for b in self._buffers.values()), default=0)
+            length = max((self._end(n) for n in self._buffers), default=0)
             if length > 0:
-                self._cut(length)
+                self._cut(length)                      # stopping: every source to its end
         except Exception:  # noqa: BLE001 - what could not be cut stays in memory below
             self._hold_buffers()
         self._drop_tails()
@@ -1005,34 +1332,109 @@ class Recorder:
             except Exception:  # noqa: BLE001
                 continue
             buf = self._buffers.get(name, np.zeros(0, dtype=np.float32))
-            others = [len(b) for n, b in self._buffers.items() if n != name and n not in self._down]
-            target = max(others) if others else len(buf) + len(audio)
-            gap = max(0, target - len(audio) - len(buf))
+            self._lead.setdefault(name, 0)
+            others = [self._end(n) for n in self._buffers if n != name and n not in self._down]
+            target = max(others) if others else self._end(name) + len(audio)
+            gap = max(0, target - len(audio) - self._end(name))
             self._buffers[name] = np.concatenate([buf, np.zeros(gap, dtype=np.float32), audio])
             down["held"] = []
 
     def _hold_buffers(self) -> None:
         """What is in the buffers, held as unsaved audio: cutting it failed."""
         try:
-            start_s = self._state.offset_s + self._consumed / RATE
+            starts = {n: self._start_s(n) for n in self._buffers}
             audio = {n: b for n, b in self._buffers.items() if len(b)}
-            self._hold(self._state.note_id, self._state.session_n, start_s, audio)
-            self._consumed += max((len(b) for b in self._buffers.values()), default=0)
+            self._hold(self._state.note_id, self._state.session_n, starts, audio)
+            self._consumed += max((self._end(n) for n in self._buffers), default=0)
             self._buffers = {n: np.zeros(0, dtype=np.float32) for n in self._buffers}
+            self._lead = {n: 0 for n in self._buffers}
         except Exception:  # noqa: BLE001
             pass
 
     # audio that could not be saved -----------------------------------------
-    def _hold(self, note_id: str, session_n: int, start_s: float, audio: dict) -> None:
+    def _hold(self, note_id: str, session_n: int, start_s, audio: dict) -> None:
         """Keep audio that could not be saved until flush_unsaved saves it.
-        A chunk already held is not held twice."""
+        `start_s`: where the chunk begins, or {source: where its part
+        begins}. A chunk already held is not held twice."""
         if not audio:
             return
         with self._unsaved_lock:
             for name, samples in audio.items():
-                u = _Unsaved(note_id, session_n, start_s, name, samples)
+                if isinstance(samples, _Unsaved):
+                    continue                           # held already (or saved since)
+                u = _Unsaved(note_id, session_n, _start_of(start_s, name), name, _pcm16(samples))
                 if not any(h.note_id == note_id and h.stem == u.stem for h in self._unsaved):
                     self._unsaved.append(u)
+        self._keep_under_ceiling()
+
+    def _keep_under_ceiling(self) -> None:
+        """Past held_ceiling(), the oldest audio held in memory goes to the
+        system's temporary folder (held_dir), and the person is told; with
+        nowhere to put it, it stays in memory and they are told that. Never
+        raises. Not while a flush runs (it may be saving the same audio):
+        the next hold tries again."""
+        try:
+            ceiling = held_ceiling()
+            with self._unsaved_lock:
+                in_memory = [u for u in self._unsaved if u.samples is not None]
+            total = sum(u.samples.nbytes for u in in_memory if u.samples is not None)
+            if total <= ceiling or not self._flush_lock.acquire(blocking=False):
+                return
+            spilled = stuck = False
+            try:
+                for u in in_memory:                    # the oldest first
+                    samples = u.samples
+                    if total <= ceiling:
+                        break
+                    if samples is None:
+                        continue
+                    try:
+                        folder = held_dir() / safe_note_id(u.note_id)
+                        folder.mkdir(parents=True, exist_ok=True)
+                        path = folder / (u.stem + ".wait.flac")
+                        _save(path, _float(samples))
+                    except Exception:  # noqa: BLE001 - no room there either: it stays in memory
+                        stuck = True
+                        break
+                    u.file, u.samples = path, None
+                    total -= samples.nbytes
+                    spilled = True
+            finally:
+                self._flush_lock.release()
+            if spilled:
+                self._warn(HELD_SPILLED, drop=HELD_IN_MEMORY)
+            if stuck and HELD_IN_MEMORY not in self.warnings:
+                self._warn(HELD_IN_MEMORY)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def adopt_held(self, files) -> None:
+        """Held audio Waffler left in the temporary folder that still cannot
+        go to its meeting (the disk is still full): kept and tried again as
+        if it had just been held. Never raises."""
+        for f in files or []:
+            try:
+                m = _CHUNK.match(f.name)
+                if not m:
+                    continue
+                u = _Unsaved(safe_note_id(f.parent.name), int(m.group(1)), int(m.group(2)) / 1000,
+                             m.group(3), None, f)
+                with self._unsaved_lock:
+                    if not any(h.note_id == u.note_id and h.stem == u.stem for h in self._unsaved):
+                        self._unsaved.append(u)
+            except Exception:  # noqa: BLE001
+                continue
+
+    @staticmethod
+    def _let_go(u: "_Unsaved") -> None:
+        """Held audio no longer wanted (its meeting deleted, its words in and
+        the audio not kept): its copy in the temporary folder goes too."""
+        f = u.file
+        try:
+            if f is not None and u.samples is None and held_dir() in f.parents:
+                f.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
 
     def unsaved(self, note_id: str | None = None, waiting_only: bool = False) -> int:
         """How many chunks of audio are held in memory because they could not
@@ -1072,13 +1474,21 @@ class Recorder:
             try:
                 note = self.store.get_note(u.note_id)
                 if not note or note["deleted"]:
-                    saved.append(u)                    # the meeting is gone: nothing to keep
+                    self._let_go(u)                    # the meeting is gone: nothing to keep
+                    saved.append(u)
                     continue
                 written = bool(self.store.chunks_written(u.note_id, [u.stem]))
                 if written and not self.store.settings().get("keep_audio", True):
+                    self._let_go(u)
                     saved.append(u)
                     continue
-                _save(audio_dir(u.note_id) / (u.stem + (".flac" if written else ".wait.flac")), u.samples)
+                dest = audio_dir(u.note_id) / (u.stem + (".flac" if written else ".wait.flac"))
+                samples, file = u.samples, u.file
+                if samples is not None:
+                    _save(dest, _float(samples))
+                else:
+                    _move_into(file, dest)             # from the temporary folder
+                u.samples, u.file = None, dest         # memory freed; a job still to come reads it there
                 saved.append(u)
                 if not written:
                     finished.add(u.note_id)
@@ -1087,6 +1497,9 @@ class Recorder:
         with self._unsaved_lock:
             self._unsaved = [u for u in self._unsaved if not any(u is s for s in saved)]
             left = len(self._unsaved)
+            in_memory = any(u.samples is not None for u in self._unsaved)
+        said = [w for w in ((HELD_IN_MEMORY,) if not in_memory else ()) + (
+            (UNSAVED_WARNING, HELD_SPILLED) if not left else ()) if w in self.warnings]
         if not left:
             for tail in list(self._kept_tails):        # their audio is in chunks on disk now
                 try:
@@ -1094,9 +1507,11 @@ class Recorder:
                     self._kept_tails.discard(tail)
                 except OSError:
                     pass
-            if UNSAVED_WARNING in self.warnings:
-                self.warnings.remove(UNSAVED_WARNING)  # all of it is on disk now
-                self._changed()
+        if said:
+            for w in said:                             # all of it (or all in memory) is on disk now
+                if w in self.warnings:
+                    self.warnings.remove(w)
+            self._changed()
         recording = self._state.note_id if self._state.recording else ""
         for note_id in finished - {recording}:
             if note_id not in self._finishing and not self.unsaved(note_id, waiting_only=True):
@@ -1129,14 +1544,36 @@ class Recorder:
                 new = src.pull()
             except Exception:
                 new = np.zeros(0, dtype=np.float32)
+            drift = self._drift.get(src.name)
             if len(new):
                 self._last_heard[src.name] = time.monotonic()
+                if drift is not None:
+                    new = self._keep_on_clock(src, drift, new)
                 self._buffers[src.name] = np.concatenate([self._buffers[src.name], new])
                 self._state.levels[src.name] = audioproc.level(new[-int(RATE * 0.25):])
                 if src.name == "mic":
                     self._watch_for_zeros(new)
             else:
                 self._state.levels[src.name] = self._state.levels.get(src.name, 0.0) * 0.6
+            if drift is not None and self._origin:
+                now = time.monotonic()
+                drift.note((self._consumed + self._end(src.name)) / RATE - (now - self._origin), now)
+
+    @staticmethod
+    def _keep_on_clock(src: Source, drift: "_Drift", new: np.ndarray) -> np.ndarray:
+        """`new` played a touch faster or slower when this source's clock has
+        run off the computer's (_Drift). Never raises: the audio as it came,
+        when anything goes wrong."""
+        try:
+            fixed, k = drift.fix(new)
+            if k:
+                try:
+                    src.clock_fix = getattr(src, "clock_fix", 0) + k     # computer sound: counted as heard
+                except Exception:  # noqa: BLE001
+                    pass
+            return fixed
+        except Exception:  # noqa: BLE001
+            return new
 
     def _watch_for_zeros(self, new: np.ndarray) -> None:
         """A microphone sending exact zeros for SILENT_MIC_S (muted, or its
@@ -1156,12 +1593,31 @@ class Recorder:
     def _available(self) -> int:
         """Samples every source has. A source that has stalled (a device that
         vanished) must not hold the others back for ever."""
-        lengths = [len(b) for b in self._buffers.values()]
+        lengths = [self._end(n) for n in self._buffers]
         if not lengths:
             return 0
         longest = max(lengths)
         live = [n for n in lengths if longest - n < RATE * 5]
         return min(live)
+
+    def _end(self, name: str) -> int:
+        """Where a source's audio ends, in samples from `_consumed`."""
+        return self._lead.get(name, 0) + len(self._buffers.get(name, ()))
+
+    def _start_s(self, name: str) -> float:
+        """Where a source's buffer begins on the note's timeline, in seconds."""
+        return self._state.offset_s + (self._consumed + self._lead.get(name, 0)) / RATE
+
+    def _on_timeline(self, name: str, length: int) -> np.ndarray:
+        """The first `length` samples from `_consumed` of one source, with
+        silence where it has none (it was cut later than that, or has not
+        given that much yet)."""
+        out = np.zeros(length, dtype=np.float32)
+        buf, lead = self._buffers[name], self._lead.get(name, 0)
+        a, b = max(0, -lead), min(len(buf), length - lead)
+        if b > a:
+            out[a + lead:b + lead] = buf[a:b]
+        return out
 
     def _warn(self, text: str, drop: str = "") -> None:
         if drop in self.warnings:
@@ -1219,10 +1675,11 @@ class Recorder:
             if down["back"] is not None:                     # sound again: carry on after the gap
                 held = np.concatenate(down["held"])
                 buf = self._buffers.get(name, np.zeros(0, dtype=np.float32))
-                others = [len(b) for n, b in self._buffers.items() if n != name and n not in self._down]
+                self._lead.setdefault(name, 0)
+                others = [self._end(n) for n in self._buffers if n != name and n not in self._down]
                 target = max(others) if others else \
-                    int((now - self._state.started) * RATE) - self._consumed
-                gap = target - len(held) - len(buf)          # the held sound ends now, as the others do
+                    int((now - (self._origin or self._state.started)) * RATE) - self._consumed
+                gap = target - len(held) - self._end(name)   # the held sound ends now, as the others do
                 if not others and gap > MAX_GAP_S * RATE:
                     # Nothing to line up with and a gap longer than any lost
                     # device leaves: the computer slept (Windows counts that
@@ -1234,6 +1691,11 @@ class Recorder:
                 note = down["back"]
                 del self._down[name]
                 self._last_heard[name] = now
+                self._drift[name] = _Drift(now)          # its clock afresh: it may be another device now
+                try:
+                    src.clock_fix = 0
+                except Exception:  # noqa: BLE001
+                    pass
                 if down.get("warning") in self.warnings:   # it failed to open at the start
                     self.warnings.remove(down["warning"])
                 if down["told"] or note:                     # a quick silent reconnect says nothing
@@ -1296,9 +1758,8 @@ class Recorder:
         if self._unsaved and time.monotonic() - self._flushed_at >= TAIL_EVERY_S:
             self.flush_unsaved()                       # room on the disk again?
         if self._available() >= CHUNK_MAX_S * RATE:
-            mix = sum(b[:int(CHUNK_MAX_S * RATE)] if len(b) >= CHUNK_MAX_S * RATE else
-                      np.pad(b, (0, int(CHUNK_MAX_S * RATE) - len(b)))
-                      for b in self._buffers.values())
+            span = int(CHUNK_MAX_S * RATE)
+            mix = sum(self._on_timeline(name, span) for name in self._buffers)
             self._cut(audioproc.quiet_cut(mix, CHUNK_MIN_S, CHUNK_MAX_S))
         elif time.monotonic() - self._tail_at >= TAIL_EVERY_S:
             self._save_tail()
@@ -1311,14 +1772,14 @@ class Recorder:
         (Windows will not let it be saved over) keeps the tail it saved
         last, and the other sources' tails are saved all the same."""
         self._tail_at = time.monotonic()
-        start_s = self._state.offset_s + self._consumed / RATE
         saved: set[Path] = set()
         try:
             folder = audio_dir(self._state.note_id)
         except Exception:  # noqa: BLE001 - the next chunk saves it all the same
             return
-        for name, buf in self._buffers.items():
-            path = folder / (chunk_name(self._state.session_n, start_s, name) + ".tail")
+        for name, buf in list(self._buffers.items()):
+            # Named as the source's next chunk will be: where its buffer begins.
+            path = folder / (chunk_name(self._state.session_n, self._start_s(name), name) + ".tail")
             try:
                 if len(buf) < RATE or audioproc.voiced_seconds(buf) < 0.3:
                     continue
@@ -1356,22 +1817,44 @@ class Recorder:
             if not left:
                 self._stale_tails.discard(old)
 
-    def _cut(self, n: int) -> None:
-        """Cut `n` samples off the front as a chunk: saved to disk here, on
-        the recording's own thread, and only then given to the transcriber
-        as a job naming its files. Saving never waits for transcription.
-        The buffers lose the chunk only once it is saved or held in memory
-        (a full disk), so nothing goes missing between the two."""
-        audio = {}
-        for name, buf in self._buffers.items():
-            part = buf[:n]
-            if len(part) < n:
-                part = np.pad(part, (0, n - len(part)))
-            audio[name] = part
+    def _cut(self, n: int, own_pause: bool | None = None) -> None:
+        """Cut the first `n` samples (from `_consumed`) off as a chunk: saved
+        to disk here, on the recording's own thread, and only then given to
+        the transcriber as a job naming its files. Saving never waits for
+        transcription. The buffers lose the chunk only once it is saved or
+        held in memory (a full disk), so nothing goes missing between the two.
+
+        With more than one source, one that is speaking at `n` is cut at a
+        pause of its own within SPLIT_S (`own_pause`; by default not once the
+        recording is stopping, where the last chunk takes everything), so no
+        word is split between two of its chunks; its part of the chunk begins
+        and ends where its own cuts are. A source behind the others is filled
+        with silence to `n`."""
+        if own_pause is None:
+            own_pause = not self._stop.is_set()
+        audio, starts, take = {}, {}, {}
+        names = list(self._buffers)
+        for name in names:
+            buf, lead = self._buffers[name], self._lead.get(name, 0)
+            cut = n - lead                                 # in this source's buffer
+            if own_pause and len(names) > 1 and name not in self._down:
+                lo = max(int(_OWN_MIN_S * RATE), cut - int(SPLIT_S * RATE))
+                hi = min(len(buf), cut + int(SPLIT_S * RATE))
+                if lo <= cut <= hi:
+                    cut = _own_pause(buf, cut, lo, hi)
+            cut = max(0, cut)
+            part = buf[:cut]
+            if len(part) < cut:
+                part = np.pad(part, (0, cut - len(part)))
+            starts[name] = self._start_s(name)
+            take[name] = cut
+            if cut:
+                audio[name] = part
         start_s = self._state.offset_s + self._consumed / RATE
-        files, unsaved = save_chunks(self._state.note_id, self._state.session_n, start_s, audio)
-        for name, buf in self._buffers.items():
-            self._buffers[name] = buf[n:]
+        files, unsaved = save_chunks(self._state.note_id, self._state.session_n, starts, audio)
+        for name in names:
+            self._buffers[name] = self._buffers[name][take[name]:]
+            self._lead[name] = self._lead.get(name, 0) + take[name] - n
         self._consumed += n
         if unsaved:
             # The tails on disk hold some of what could not be saved: kept
@@ -1388,13 +1871,22 @@ class Recorder:
             self._drop_tails()
         if not files and not unsaved:
             return                                     # nothing but silence
-        self._queue(_Job(self._state.note_id, self._state.session_n, start_s, files, unsaved))
+        self._queue(_Job(self._state.note_id, self._state.session_n, start_s, files, unsaved, starts))
 
     def _queue(self, job: _Job) -> None:
         """A chunk for the transcriber. Its audio held in memory (it could not
         be saved) is also kept for flush_unsaved, so a failed transcription
         never drops it."""
-        self._hold(job.note_id, job.session_n, job.start_s, job.audio)
+        self._hold(job.note_id, job.session_n, {n: job.start_of(n) for n in job.audio}, job.audio)
+        # The job keeps the held audio itself, not a copy of it: in memory
+        # once, as 16-bit samples, and it follows the audio to the temporary
+        # folder or to its meeting.
+        with self._unsaved_lock:
+            for name in list(job.audio):
+                stem = chunk_name(job.session_n, job.start_of(name), name)
+                u = next((h for h in self._unsaved if h.note_id == job.note_id and h.stem == stem), None)
+                if u is not None:
+                    job.audio[name] = u
         with self._pending_lock:
             self._pending += 1
         self._jobs.put(job)
@@ -1512,7 +2004,7 @@ class Recorder:
             # Any held in memory (a full disk) get a file as soon as there
             # is room (flush_unsaved), never dropped.
             if job.audio:
-                self._hold(job.note_id, job.session_n, job.start_s, job.audio)
+                self._hold(job.note_id, job.session_n, {n: job.start_of(n) for n in job.audio}, job.audio)
                 self.flush_unsaved()
             return
         if time.monotonic() < self._live_rest_until:
@@ -1521,13 +2013,13 @@ class Recorder:
             # down together when the meeting ends (finish_waiting), instead
             # of each going through every try while the meeting goes on.
             if job.audio:
-                self._hold(job.note_id, job.session_n, job.start_s, job.audio)
+                self._hold(job.note_id, job.session_n, {n: job.start_of(n) for n in job.audio}, job.audio)
             return
         per_source: dict[str, list[dict]] = {}
         heard: dict[str, np.ndarray] = {}
         done: list[str] = []                         # chunks whose lines are stored here
         failed: TranscribeError | None = None
-        held = {n: chunk_name(job.session_n, job.start_s, n) for n in job.audio if n not in job.files}
+        held = {n: chunk_name(job.session_n, job.start_of(n), n) for n in job.audio if n not in job.files}
         stored = self.store.chunks_written(job.note_id, [_stem(p) for p in job.files.values()]
                                            + list(held.values()))
         for name, path in list(job.files.items()):
@@ -1541,7 +2033,7 @@ class Recorder:
         sources = list(job.files.items()) + [(n, None) for n in held]
         for name, path in sources:
             try:
-                audio = audioproc.read_audio(path) if path is not None else job.audio[name]
+                audio = audioproc.read_audio(path) if path is not None else _held_audio(job.audio[name])
             except Exception:  # noqa: BLE001 - gone already (the note was deleted, say)
                 continue
             heard[name] = audio
@@ -1550,20 +2042,21 @@ class Recorder:
             except TranscribeError as e:
                 failed = e                            # a file keeps waiting; audio in memory stays held
                 if path is None:
-                    self._hold(job.note_id, job.session_n, job.start_s, {name: audio})
+                    self._hold(job.note_id, job.session_n, {name: job.start_of(name)}, {name: job.audio[name]})
                 if e.kind in _SERVICE_KINDS:
                     self._live_rest_until = time.monotonic() + LIVE_REST_S
                 continue
             done.append(_stem(path) if path is not None else held[name])
-            per_source[name] = [{"start_s": job.start_s + s["start_s"],
-                                 "end_s": job.start_s + s["end_s"], "text": s["text"],
+            begins = job.start_of(name)              # each source's part, where it was cut
+            per_source[name] = [{"start_s": begins + s["start_s"],
+                                 "end_s": begins + s["end_s"], "text": s["text"],
                                  "source": name, "session_n": job.session_n,
                                  "logprob": s.get("logprob", 0.0)} for s in segs]
         if "mic" in per_source:
             per_source["mic"] = drop_echo(per_source["mic"], per_source.get("system", []),
-                                          heard.get("system"), job.start_s)
+                                          heard.get("system"), job.start_of("system"))
         speakers.label_chunk(self.store, job.note_id, per_source,         # who said each line
-                             {n: [(job.start_s, a)] for n, a in heard.items()}, settings)
+                             {n: [(job.start_of(n), a)] for n, a in heard.items()}, settings)
         self.store.add_chunk_lines(job.note_id, [s for segs in per_source.values() for s in segs], done)
         for name, path in job.files.items():
             if _stem(path) in done and path.exists():
@@ -1575,6 +2068,14 @@ class Recorder:
             # audio is kept and the page says what to do (SPEECH_NEEDS_SETUP).
             why = SPEECH_NEEDS_SETUP if failed.kind in ("no_key", "no_local") else str(failed)
             self.store.update_note(job.note_id, touch=False, error=why)
+
+
+def _held_audio(value) -> np.ndarray:
+    """A job's audio that was not saved: held (in memory, in the temporary
+    folder, or with its meeting by now), or the samples themselves."""
+    if isinstance(value, _Unsaved):
+        return value.audio()
+    return _float(value)
 
 
 def failure_text(e: Exception) -> str:
@@ -1660,19 +2161,32 @@ def _parts(files: list[Path], span_s: float) -> list[tuple[int, float, dict]]:
     [(recording number, where the part begins on the note's clock, {source:
     [(start, file)]})]. A part is the chunks of one recording that begin
     within `span_s`, less a chunk's length, of its first: its audio is never
-    longer than `span_s`. With `span_s` 0 a part is one chunk."""
+    longer than `span_s`. With `span_s` 0 a part is one chunk: each source's
+    part of it, which begins within PAIR_S of the other's when a source was
+    cut at a pause of its own."""
     chunks = []
     for f in files:
         m = _CHUNK.match(f.name)
         if m:
             chunks.append((int(m.group(1)), int(m.group(2)) / 1000, m.group(3), f))
     chunks.sort(key=lambda c: (c[0], c[1]))
+    # A chunk's sources first, together: one source's part of it begins
+    # within PAIR_S of the other's when it was cut at a pause of its own, and
+    # the two never go to different parts (its echo is checked against it).
+    groups: list[tuple[int, float, dict]] = []
+    for session_n, start_s, source, f in chunks:
+        if groups and groups[-1][0] == session_n and start_s - groups[-1][1] <= PAIR_S \
+                and source not in groups[-1][2]:
+            groups[-1][2][source] = (start_s, f)
+        else:
+            groups.append((session_n, start_s, {source: (start_s, f)}))
     reach = max(0.0, span_s - CHUNK_MAX_S)
     parts: list[tuple[int, float, dict]] = []
-    for session_n, start_s, source, f in chunks:
+    for session_n, start_s, members in groups:
         if not parts or parts[-1][0] != session_n or start_s - parts[-1][1] > reach:
             parts.append((session_n, start_s, {}))
-        parts[-1][2].setdefault(source, []).append((start_s, f))
+        for source, piece in members.items():
+            parts[-1][2].setdefault(source, []).append(piece)
     return parts
 
 
@@ -1704,20 +2218,6 @@ def _packed(chunks: list[tuple[float, Path]], start_s: float):
         at += len(a) / RATE
         prev_end = said + len(a) / RATE
     return (np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)), spans
-
-
-def unpacked(t: float, spans: list[tuple[float, float, float]], end: bool = False) -> float:
-    """A time in packed audio, as the time it was said. A start belongs to the
-    last chunk that began at or before it, an end to the last that began
-    before it; a time in the gap is the edge of the chunk before it."""
-    pick = spans[0]
-    for sp in spans:
-        if (sp[0] < t) if end else (sp[0] <= t):
-            pick = sp
-        else:
-            break
-    packed_at, said_at, length = pick
-    return said_at + min(max(t - packed_at, 0.0), length)
 
 
 def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:
@@ -1871,14 +2371,21 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
     one the service refused), kept for "Transcribe again". False when one
     could not be renamed (tried again later)."""
     note = store.get_note(note_id) or {}
-    starts = sorted({int(m.group(2)) / 1000 for f in audio_dir(note_id).glob("s*_*.flac")
-                     if (m := _CHUNK.match(f.name))})
+    starts: dict[str, list[float]] = {}               # each source's chunks (a source is cut on its own)
+    for g in audio_dir(note_id).glob("s*_*.flac"):
+        if (m := _CHUNK.match(g.name)):
+            starts.setdefault(m.group(3), []).append(int(m.group(2)) / 1000)
     for start, f in chunks:
         m = _CHUNK.match(f.name)
         session_n, source = int(m.group(1)), m.group(3)
-        later = [s for s in starts if s > start]
-        end = min(later[0] if later else max(note.get("duration_s") or 0.0, start + CHUNK_MAX_S),
-                  start + CHUNK_MAX_S)
+        try:
+            import soundfile as sf
+            info = sf.info(str(f))
+            end = start + info.frames / info.samplerate     # the chunk's own stretch
+        except Exception:  # noqa: BLE001 - it cannot be read: up to its source's next chunk
+            later = sorted(s for s in starts.get(source, []) if s > start)
+            end = min(later[0] if later else max(note.get("duration_s") or 0.0, start + CHUNK_MAX_S),
+                      start + CHUNK_MAX_S)
         line = {"start_s": start, "end_s": end, "source": source, "session_n": session_n,
                 "text": f"{clock_text(start)} to {clock_text(end)} couldn't be transcribed."}
         try:
@@ -1954,16 +2461,16 @@ def _retranscribe(store, note_id: str, backend, progress) -> int:
         return total
     chunks: dict[tuple[int, float], dict[str, list[dict]]] = {}
     heard: dict[tuple[int, float], dict] = {}          # the files, read again to tell voices apart
-    for f in files:
-        m = _CHUNK.match(f.name)
-        if not m:
-            continue
-        session_n, start_s, source = int(m.group(1)), int(m.group(2)) / 1000, m.group(3)
-        segs = transcribe(audioproc.read_audio(f), settings, backend=backend)
-        chunks.setdefault((session_n, start_s), {})[source] = [
-            {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
-             "source": source, "session_n": session_n} for s in segs]
-        heard.setdefault((session_n, start_s), {})[source] = [(start_s, f)]
+    # A chunk's sources together (echo, voices), though a source cut at a
+    # pause of its own begins a little apart from the other (_parts).
+    for session_n, at, sources in _parts(files, 0):
+        for source, pieces in sources.items():
+            for start_s, f in pieces:
+                segs = transcribe(audioproc.read_audio(f), settings, backend=backend)
+                chunks.setdefault((session_n, at), {}).setdefault(source, []).extend(
+                    {"start_s": start_s + s["start_s"], "end_s": start_s + s["end_s"], "text": s["text"],
+                     "source": source, "session_n": session_n} for s in segs)
+                heard.setdefault((session_n, at), {}).setdefault(source, []).append((start_s, f))
     store.replace_transcript(note_id, rewriting=True)  # the new lines replace the old on every device
     speakers.reset(store, note_id)                     # ... and the voices are told apart again
     total = 0

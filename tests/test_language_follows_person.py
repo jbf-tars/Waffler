@@ -106,6 +106,11 @@ def _voice(seconds):
     return (0.1 * np.sin(2 * np.pi * 180 * t) * (np.sin(2 * np.pi * 4 * t) > -0.5)).astype(np.float32)
 
 
+# What the stand-in providers answer: words (an answer with no words for
+# speech is asked again, tests/test_meetings_empty_answers.py).
+_WORDS = [{"start": 0.2, "end": 2.5, "text": "Hallo zusammen."}]
+
+
 @pytest.mark.parametrize("setting, sent", [(None, "de"), ("", "de"), ("auto", ""), ("en", "en"), ("fr", "fr")])
 def test_meetings_send_the_picked_language_or_the_computers_never_none_by_default(monkeypatch, setting, sent):
     """Own key (backend stands in for the provider), imports and "transcribe
@@ -115,7 +120,7 @@ def test_meetings_send_the_picked_language_or_the_computers_never_none_by_defaul
     monkeypatch.setattr(mt, "uses_local", lambda s=None: False)
     got = []
     settings = {} if setting is None else {"language": setting}
-    mt.transcribe(_voice(3.0), settings, backend=lambda a, p, m, lang: got.append(lang) or [])
+    mt.transcribe(_voice(3.0), settings, backend=lambda a, p, m, lang: got.append(lang) or _WORDS)
     assert got == [sent]
 
 
@@ -125,13 +130,13 @@ def test_meetings_on_plus_and_on_this_computer_send_it_too(monkeypatch, setting,
     audio = _voice(3.0)
     plus = []
     monkeypatch.setattr(mt, "uses_plus", lambda: True)
-    monkeypatch.setattr(mt, "_transcribe_plus", lambda a, lang, **k: plus.append(lang) or [])
+    monkeypatch.setattr(mt, "_transcribe_plus", lambda a, lang, **k: plus.append(lang) or _WORDS)
     mt.transcribe(audio, {"language": setting})
     assert plus == [sent]
     monkeypatch.setattr(mt, "uses_plus", lambda: False)
     monkeypatch.setattr(mt, "uses_local", lambda s=None: True)
     local = []
-    mt.transcribe(audio, {"language": setting}, backend=lambda a, p, m, lang: local.append(lang) or [])
+    mt.transcribe(audio, {"language": setting}, backend=lambda a, p, m, lang: local.append(lang) or _WORDS)
     assert local == [sent]
 
 
