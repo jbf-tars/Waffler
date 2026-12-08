@@ -524,6 +524,10 @@
   document.addEventListener('DOMContentLoaded', () => {
     build();
     buildRows();
+    // Settings, General opened: the row says how things stand now.
+    document.querySelectorAll('#navSettings, .snav-item[data-sec="general"]').forEach((el) => {
+      el.addEventListener('click', () => window.setTimeout(refreshRow, 120));
+    });
   });
   window.addEventListener('pywebviewready', () => window.setTimeout(refreshRow, 400));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRow(); });

@@ -949,3 +949,20 @@ def test_the_test_sound_is_found_at_any_level_and_nothing_else_is():
     assert not pf.tone_found(np.zeros(32000))["heard"]
     assert not pf.tone_found(rng.standard_normal(32000) * 0.05)["heard"]
     assert not pf.tone_found(speech(2.0))["heard"]
+
+
+def test_settings_still_says_when_it_was_checked_right_after_a_check(monkeypatch):
+    w = make(monkeypatch)
+    run(w)
+    view = pf.status(w.deps)
+    assert view["phase"] == "done" and view["last"]["kind"] == "ready" and view["last"]["ago"] == "just now"
+    assert view["cost"].startswith("Each check sends about 3 seconds")
+
+
+def test_asking_how_things_stand_never_starts_the_meetings_engine(monkeypatch):
+    w = make(monkeypatch)
+    started = []
+    w.ctl._service = None
+    w.ctl._engine_or_reason = lambda: started.append(1) or (None, "")
+    idle = pf.idle_view(w.deps)
+    assert started == [] and idle["cost"] == "" and idle["phase"] == "idle"

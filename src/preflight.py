@@ -1743,10 +1743,9 @@ def idle_view(deps: Deps) -> dict:
     stored = _settings_json(deps)
     engine = {"kind": "none", "name": "", "id": ""}
     try:
-        ctl = deps.controller
-        svc = getattr(ctl, "_service", None)
-        if svc is None and ctl is not None and getattr(ctl, "_engine_or_reason", None) is not None:
-            svc, _why = ctl._engine_or_reason()
+        # Only an engine that is already running (the app starts it a few
+        # seconds after it opens): asking how things stand never starts it.
+        svc = getattr(deps.controller, "_service", None)
         if svc is not None:
             settings = dict(svc.store.settings())
             engine = dict(deps.engine(settings)) if deps.engine is not None else engine_of(svc, settings)
@@ -1773,8 +1772,9 @@ def status(deps: Deps) -> dict:
     if check is not None and (check.phase == "running" or
                               (check.phase == "done" and deps.wall() - check.finished_at <= RESULT_KEEP_S)):
         out = check.view()
-        if check.phase == "done":
-            out["offer"] = {"on": _settings_json(deps).get(OFFER_SETTING) is True}
+        if check.phase == "done":           # with what Settings shows: the outcome just kept, the cost, the offer
+            idle = idle_view(deps)
+            out.update({k: idle[k] for k in ("last", "cost", "engine", "offer", "busy", "warning")})
         return out
     return idle_view(deps)
 
