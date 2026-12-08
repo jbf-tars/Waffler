@@ -198,6 +198,19 @@
     window.addEventListener('message', (e) => {
       const f = $('mtFrame');
       if (f && e.source === f.contentWindow && e.data && e.data.type === 'meetings-tokens-wanted') sendTokens();
+      // "Change the words in Settings" on the Meetings page: the frame has
+      // opened Settings at its section (showPage, showSettingsSection); the
+      // row it named is brought into view, its field ready to type in.
+      if (f && e.source === f.contentWindow && e.data && e.data.type === 'meetings-show-setting'
+          && /^[A-Za-z][\w-]{0,40}$/.test(String(e.data.row || ''))) {
+        window.setTimeout(() => {
+          const row = document.getElementById(e.data.row);
+          if (!row) return;
+          row.scrollIntoView({ block: 'center' });
+          const field = row.querySelector('textarea, input, select');
+          if (field) field.focus({ preventScroll: true });
+        }, 150);
+      }
     });
     new MutationObserver(sendTokens).observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
     if (window.matchMedia) {

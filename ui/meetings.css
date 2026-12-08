@@ -169,3 +169,27 @@ body:not([data-page="home"]) .j-ask { display: none; }
 .gr [hidden] { display: none; }
 @media (max-width: 620px) { .gr-t, .gr-n { font-size: 32px; } }
 @media (prefers-reduced-motion: reduce) { .gr, .gr-go, .gr-bar i { animation: none; transition: none; } }
+
+/* Let them know and People Waffler knows (Settings, General: built by
+   ui/meeting_settings.js under the Meetings rows). The rows are Settings'
+   own rows; a person's Rename, Merge or Forget opens under them. */
+.mt-notice-ta { min-height: 76px; }
+.mt-notice-reset[hidden] { display: none; }
+.ppl-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.ppl-forget { color: var(--muted); }
+.ppl-forget:hover:not(:disabled) { color: var(--danger); }
+/* The rows of a Settings sheet are parted by a hairline (style.css). */
+.ppl-list > .row:first-child { border-top: 1px solid var(--line); }
+.settings-panel .row + .row.ppl-edit { border-top: 0; }
+.ppl-edit { min-height: 0; padding-top: 0; padding-bottom: 14px; }
+.ppl-edit .row-d { margin: 0 0 8px; }
+.ppl-edit-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ppl-input { width: 240px; max-width: 100%; height: 32px; }
+.ppl-select { height: 32px; min-width: 160px; }
+.ppl-merge-label { font: var(--t-desc); color: var(--text-2); }
+.ppl-err { margin-top: 8px; font: var(--t-desc); color: var(--danger); }
+.ppl-empty { min-height: 52px; }
+@media (max-width: 720px) {
+  .ppl-row { flex-wrap: wrap; }
+  .ppl-acts { width: 100%; }
+}
