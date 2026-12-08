@@ -124,7 +124,7 @@ function bridge({ scenario, theme }) {
     get_onboarding_status: { needs_setup: false, just_updated: "" },
     get_theme: { theme },
     get_hotkey_config: { ok: true, keys: ["fn"], display: "Fn", cancel_key: "esc", cancel_display: "Esc" },
-    get_stats: { today_words: 75, today_count: 4, entries: 214, week_words: 1630, streak_days: 12, longest_streak_days: 31,
+    get_stats: { today_words: 75, today_count: 4, entries: 214, total_count: 214, week_words: 1630, streak_days: 12, longest_streak_days: 31,
       daily_start: dayIn(-6), daily_words: [310, 0, 220, 480, 260, 285, 75] },
     get_history: history, meetings_list: [meeting], get_audio_devices: [], get_cleanup_pause: null,
     get_vocab_review: { ok: true, count: 0, items: [], more: 0 }, check_for_updates: { ok: true, update_available: false },
