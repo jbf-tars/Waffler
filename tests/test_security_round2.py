@@ -193,3 +193,68 @@ def test_a_small_speaker_model_still_runs_under_the_limits():
     data, _ = speaker_model(seed=13)
     out = OL.Session(data).run(None, {"feats": np.random.default_rng(1).normal(0, 1, (1, 798, 80)).astype(np.float32)})
     assert out[0].shape == (1, 16) and np.all(np.isfinite(out[0]))
+
+
+# ── Loose Ends: what was deleted is gone, also from the AI connector ────────
+
+SAID = "2026-12-07T10:00:00+00:00"
+
+
+def _found(text, source):
+    return LE.find(text, datetime.fromisoformat(SAID), "en", source)
+
+
+@pytest.fixture
+def loose_ends(monkeypatch):
+    ST._cache.clear()
+    data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}, "claude_dictations": False}))
+    yield
+    ST._cache.clear()
+
+
+def test_a_deleted_dictations_words_do_not_live_on_as_a_meetings_promise(loose_ends):
+    import claude_connector as cc
+    ST.add(_found("I'll send Sam the deck by Friday.", "dictation"),
+           {"kind": "dictation", "id": 41, "at": SAID, "app": "Slack"}, SAID)
+    ST.add(_found("I'll send Sam the deck.", "meeting"),
+           {"kind": "meeting", "id": "m1", "title": "Weekly", "at": SAID, "line": "said"}, SAID)
+    ST.mark_scanned("meeting", "m1", "fingerprint")
+    [item] = ST.read_only("all")
+    assert item["quote"] == "I'll send Sam the deck by Friday." and [s["kind"] for s in item["sources"]] == ["meeting"]
+    ST.prune(0, gone_sources={("dictation", 41)})                 # deleted from the Journal
+    assert all("by Friday" not in i["quote"] for i in ST.read_only("all"))
+    assert ST.scanned("meeting", "m1") is None                    # read again, for its own words
+    assert cc.get_loose_ends()["count"] == 0
+
+
+def test_words_taken_out_of_a_dictation_go_even_when_said_elsewhere_too(loose_ends):
+    ST.add(_found("I'll send Sam the deck by Friday.", "dictation"), {"kind": "dictation", "id": 7, "at": SAID}, SAID)
+    ST.add(_found("I'll send Sam the deck.", "meeting"), {"kind": "meeting", "id": "m2", "at": SAID}, SAID)
+    ST.mark_scanned("meeting", "m2", "fingerprint")
+    ST.refresh_source("dictation", 7, lambda quote: False)        # the person edited those words out
+    assert ST.read_only("all") == [] and ST.scanned("meeting", "m2") is None
+
+
+def test_the_connector_never_gives_out_a_promise_from_something_deleted(loose_ends, machine):
+    import claude_connector as cc
+    from meetings.store import Store
+    data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}}))
+    now = datetime.now().astimezone()
+    stamp = now.isoformat(timespec="seconds")
+    data_file("history.json").write_text(json.dumps([{"id": 1, "timestamp": stamp, "text": "x"}]))
+    store = Store()
+    kept, gone = store.create_note(title="Kept")["id"], store.create_note(title="Gone")["id"]
+    for text, src in (("I'll call the bank tomorrow.", {"kind": "dictation", "id": 1}),
+                      ("I'll ring the plumber tomorrow.", {"kind": "dictation", "id": 2}),   # deleted dictation
+                      ("I'll book the venue tomorrow.", {"kind": "meeting", "id": kept}),
+                      ("I'll email the lawyer tomorrow.", {"kind": "meeting", "id": gone})):
+        ST.add(LE.find(text, now, "en", src["kind"]), {**src, "at": stamp}, stamp)
+    store.db.execute("UPDATE notes SET deleted=1 WHERE id=?", (gone,))
+    said = sorted(r["said"] for r in cc.get_loose_ends()["loose_ends"])
+    assert said == ["I'll book the venue tomorrow.", "I'll call the bank tomorrow."]
+    old = (now - timedelta(days=40)).isoformat(timespec="seconds")
+    ST.add(LE.find("I'll renew the passport tomorrow.", now, "en", "dictation"),
+           {"kind": "dictation", "id": 1, "at": old}, old)
+    data_file("settings.json").write_text(json.dumps({"loose_ends": {"on": True}, "history_keep_days": 30}))
+    assert all("passport" not in r["said"] for r in cc.get_loose_ends()["loose_ends"])   # past the Journal's keeping
+    store.close()

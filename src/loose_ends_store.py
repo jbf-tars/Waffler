@@ -540,7 +540,11 @@ def prune(keep_days: int = 0, now: datetime | None = None, gone_sources=None) ->
     """Promises older than the Journal keeps dictations (``keep_days``, 0 =
     for ever), done or dismissed ones past KEEP_CLOSED_DAYS, and promises
     whose every source was deleted (``gone_sources``: a set of (kind, id))
-    go. Returns how many went."""
+    go. So does a promise whose main source was deleted even when it was said
+    elsewhere too: its words are that source's (``_merge`` keeps one quote),
+    so they go with it, and the sources left are read again (``scanned`` is
+    forgotten for them) to find the promise in their own words. Returns how
+    many went."""
     now = now or datetime.now().astimezone()
     gone = set(gone_sources or ())
     with _lock:
@@ -558,6 +562,13 @@ def prune(keep_days: int = 0, now: datetime | None = None, gone_sources=None) ->
                 srcs = [it["source"]] + it["sources"]
                 left = [s for s in srcs if (s["kind"], s["id"]) not in gone]
                 if not left:
+                    continue
+                if (it["source"]["kind"], it["source"]["id"]) in gone:
+                    # The quote is the deleted source's words (a dictation the
+                    # person deleted must not live on as a meeting's line, nor
+                    # reach the AI connector when dictations are kept from it).
+                    for s in left:
+                        state["scanned"].pop(_scan_key(s["kind"], s["id"]), None)
                     continue
                 if len(left) != len(srcs):
                     it["source"], it["sources"] = left[0], left[1:]
@@ -578,7 +589,11 @@ def refresh_source(kind: str, sid, still_said) -> int:
         keep, dropped = [], 0
         for it in state["items"]:
             if it["state"] in ("open", "snoozed") and it["source"]["kind"] == kind and \
-                    it["source"]["id"] == sid and not it["sources"] and not still_said(it["quote"]):
+                    it["source"]["id"] == sid and not still_said(it["quote"]):
+                # Words the person took out of it go, even when the promise was
+                # said elsewhere too (as prune: those sources are read again).
+                for s in it["sources"]:
+                    state["scanned"].pop(_scan_key(s["kind"], s["id"]), None)
                 dropped += 1
                 continue
             keep.append(it)

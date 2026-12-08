@@ -418,12 +418,56 @@ def _loose_ends_store():
     return loose_ends_store
 
 
+def _still_there():
+    """Is a promise's source still kept? The app tidies Loose Ends' file only
+    on its own look-round (every ten minutes at most, and not while it is
+    closed), so a dictation or meeting the user has deleted can still be named
+    there: what was deleted is never given out here. Returns a function
+    (kind, id) -> bool; anything that cannot be read counts as deleted."""
+    ids = {h.get("id") for h in _history()}
+    box, notes = [], {}
+
+    def check(kind, sid) -> bool:
+        if kind == "dictation":
+            return sid in ids
+        if sid not in notes:
+            try:
+                if not box:
+                    box.append(_store())
+                note = box[0].get_note(str(sid))
+                notes[sid] = bool(note) and not note.get("deleted")
+            except Exception:  # noqa: BLE001 - not readable: not given out
+                notes[sid] = False
+        return notes[sid]
+    return check
+
+
+def _past_keeping(said: str, settings: dict) -> bool:
+    """Older than the Journal keeps dictations (Settings, Privacy and data),
+    which Loose Ends follows (src/loose_ends_store.py prune)."""
+    try:
+        try:
+            from src import privacy_data
+        except ImportError:
+            import privacy_data
+        days = privacy_data.history_keep_days(settings)
+        if not days:
+            return False
+        when = datetime.fromisoformat(said)
+        when = when if when.tzinfo else when.astimezone()
+        return (datetime.now().astimezone() - when).days >= days
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def get_loose_ends(state="open", from_date=None, to_date=None, limit=50):
     """The user's own promises, as Loose Ends keeps them (src/loose_ends_store.py).
     Read only: nothing here changes one. Promises from dictations are left out
-    when the user keeps Claude out of their dictations."""
+    when the user keeps Claude out of their dictations, and so is anything from
+    a dictation or meeting the user has deleted, or older than the Journal keeps."""
     st = _loose_ends_store()
-    if not st.settings_of(_settings())["on"]:
+    settings = _settings()
+    if not st.settings_of(settings)["on"]:
         return {"error": "The user has switched Loose Ends off (Waffler, Settings, Privacy and data)."}
     state = state if state in ("open", "done", "all") else "open"
     limit = max(1, min(int(limit or 50), 200))
@@ -431,12 +475,15 @@ def get_loose_ends(state="open", from_date=None, to_date=None, limit=50):
     if hi and len(hi) <= 10:
         hi += "T23:59:59.999999"
     allowed = dictations_allowed()
+    there = _still_there()
     out, left_out = [], 0
     for it in sorted(st.read_only(state), key=lambda i: i["said_at"], reverse=True):
         said = str(it.get("said_at") or "")
         if (lo and said < lo) or (hi and said > hi):
             continue
         src = it["source"]
+        if not there(src["kind"], src["id"]) or _past_keeping(said, settings):
+            continue                                    # deleted, or past keeping: never given out
         if src["kind"] == "dictation" and not allowed:
             left_out += 1
             continue
