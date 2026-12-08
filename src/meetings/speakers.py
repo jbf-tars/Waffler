@@ -49,10 +49,13 @@ Computer sound ("system": the other side of a call) is split by default.
 The microphone ("Me") is split only with the setting `split_room_voices`
 (several people in the room): off by default, because a voice wrongly taken
 for someone else would put the person's own words under another name.
-Measured (eval_speakers.py room, held-out synthetic sets): a one-person
-recording is never split, but with others in the room 9% (1 to 6 voices)
-to 16% (4 to 8) of the owner's speech would go under another name with the
-built-in measurement, so it stays off; measure again with the voice model.
+Measured again on 8 Dec 2026 with the built-in measurement: with others in
+the room 6-7% (1 to 6 voices) to 17-21% (4 to 8) of the owner's speech
+would go under another name (eval_speakers.py room, round one's synthetic
+sets), and on the accuracy benchmark, where the microphone holds the owner
+alone, 3.9% of it still would, in 8 of 55 meetings (63-75% in the office
+noise ones; replay.py room). So it stays off; measure again with the voice
+model.
 When it is on, the microphone voice that sounds like the owner
 (people_memory.py) is "Me", else the one heard most. Lines of the
 microphone too long to be a reply are measured either way (a few a

@@ -141,3 +141,10 @@ def test_twenty_second_benchmark_runs_end_to_end(tmp_path):
     assert m["speakers"]["true_people"] == 2 and m["speakers"]["found"] >= 1
     d = s["dictation"][0]
     assert d["final"]["ref"] > 0 and not d["empty_but_spoken"]
+    # the same meeting with the microphone split into voices too (split_room_voices)
+    room = subprocess.run([sys.executable, str(BENCH / "replay.py"), "room", "--repo", str(ROOT), "--audio",
+                           str(audio), "--results", str(results), "--out", str(tmp_path / "room.json")],
+                          capture_output=True, text=True, timeout=300)
+    assert room.returncode == 0, room.stderr[-2000:]
+    r = json.loads((tmp_path / "room.json").read_text())
+    assert r["meetings"] == 1 and r["owner_s"] > 0 and 0 <= r["owner_misnamed_pct"] <= 100
