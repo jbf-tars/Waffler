@@ -2365,25 +2365,55 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
                 _written(f, keep)
     if refused is None:
         return total
-    # The service refused some parts. While it writes down the rest of the
-    # meeting (this pass, or lines already stored), a part refused
-    # UNREADABLE_TRIES times is the audio's problem: set aside with a line
-    # saying which stretch is missing. Every part refused is the service's
-    # (a wrong model in Settings, say): nothing is set aside, all of it waits.
+    # The service refused some parts (or answered speech in them with no
+    # words, asked twice). While it writes down the rest of the meeting (this
+    # pass, or lines already stored), such a part is the audio's problem: set
+    # aside at once with a line saying which stretch is missing, so the
+    # meeting is finished, notes and all, from what is there; "Try again"
+    # sends just that part again (retry_aside). It used to wait for three
+    # tries, minutes apart, with no notes. Every part refused is the
+    # service's (a wrong model in Settings, say): nothing is set aside, all of
+    # it waits.
     works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
                                               (note_id,)).fetchone())
-    for part in _parts(waiting_files(note_id), part_seconds(settings)):
-        key = _part_key(part)
-        if key not in passed:
-            continue
-        _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
-        if works and _refused_tries[(note_id, key)] >= UNREADABLE_TRIES:
-            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
-                       plain=True)
-            _refused_tries.pop((note_id, key), None)
+    if works:
+        for part in _parts(waiting_files(note_id), part_seconds(settings)):
+            if _part_key(part) in passed:
+                _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
+                           plain=True)
+        if store.aside(note_id):
+            store.update_note(note_id, touch=False, error=PART_SET_ASIDE)
     if waiting_files(note_id):
         raise refused
     return total
+
+
+# What a meeting says while part of it is set aside (refused, or no words for
+# speech): the rest is written down and its notes written; "Try again" (the
+# page's button, Service.enhance) sends just that part again.
+PART_SET_ASIDE = ("Part of this meeting couldn't be transcribed; its place is marked in the transcript. "
+                  "Try again sends just that part again.")
+
+
+def retry_aside(store, note_id: str) -> int:
+    """The parts of a meeting set aside, made to wait again ("Try again"):
+    the line saying each is missing goes (never brought back by sync), and
+    its chunk waits to be written down, by finish_waiting next. Returns how
+    many. Their audio is never touched."""
+    from . import line_edits
+    n = 0
+    for name, line_id in store.aside(note_id):
+        if line_id:
+            line_edits.delete_lines(store, note_id, [line_id], silence=False)
+        plain = audio_dir(note_id) / (name + ".flac")
+        try:
+            if plain.exists():
+                plain.replace(plain.with_name(name + ".wait.flac"))
+        except OSError:
+            continue                               # held open (Windows): left set aside, tried next time
+        store.unmark_aside(note_id, [name])
+        n += 1
+    return n
 
 
 # A waiting chunk that cannot be read (a corrupt file) is tried this many
@@ -2394,7 +2424,6 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
 UNREADABLE_TRIES = 3
 UNREADABLE = ".unreadable"
 _unreadable_tries: dict[str, int] = {}
-_refused_tries: dict[tuple[str, str], int] = {}
 
 
 def clock_text(seconds: float) -> str:
@@ -2435,8 +2464,9 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
     meeting is: each gets a line saying which stretch is missing, stored
     with the record that it is written down, and stops waiting: renamed
     ".unreadable" (a file that cannot be read), or a plain chunk (`plain`:
-    one the service refused), kept for "Transcribe again". False when one
-    could not be renamed (tried again later)."""
+    one the service refused), kept for "Transcribe again" and recorded as
+    set aside, so "Try again" sends just it again (retry_aside). False when
+    one could not be renamed (tried again later)."""
     note = store.get_note(note_id) or {}
     starts: dict[str, list[float]] = {}               # each source's chunks (a source is cut on its own)
     for g in audio_dir(note_id).glob("s*_*.flac"):
@@ -2459,7 +2489,9 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
             f.replace(f.with_name(_stem(f) + (".flac" if plain else UNREADABLE)))
         except OSError:
             return False                           # still in the way: tried again later
-        store.add_chunk_lines(note_id, [line], [_stem(f)])
+        stored = store.add_chunk_lines(note_id, [line], [_stem(f)])
+        if plain:
+            store.mark_aside(note_id, _stem(f), stored[0]["id"] if stored else "")
     return True
 
 

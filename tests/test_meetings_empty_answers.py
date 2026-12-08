@@ -27,6 +27,7 @@ from meetings import recorder as rec
 from meetings import transcribe as mt
 from meetings.paths import audio_dir
 from meetings.recorder import chunk_name
+from meetings import service
 from meetings.service import Service
 from meetings.store import Store
 
@@ -176,10 +177,20 @@ def _waiting_meeting(store, lengths):
     return note
 
 
-def test_a_chunk_that_always_comes_back_empty_is_set_aside_like_a_refused_one(cloud, monkeypatch):
-    monkeypatch.setattr(rec, "_refused_tries", {})
+def _writer(system, messages):
+    """A notes writer that answers at once."""
+    if "<transcript>" in messages[-1]["content"]:
+        return "TITLE: Weekly check-in\n\n### What was said\n- Chunks, in order."
+    return "[]" if "label" in system.lower() else "OK"
+
+
+def test_a_part_that_always_comes_back_empty_does_not_hold_up_the_meeting_or_its_notes(cloud):
+    """Asked twice, still no words: that part is set aside at once with a
+    line saying which stretch couldn't be transcribed, and the meeting is
+    finished (ready, with its notes) from what is there. It used to wait for
+    three tries, minutes apart, with no notes meanwhile (an e2e run on
+    Windows ended "not ready" because of it)."""
     store = Store()
-    store.set_settings({"auto_enhance": False})
     asked = []
 
     def backend(audio, provider, model, language):
@@ -188,18 +199,54 @@ def test_a_chunk_that_always_comes_back_empty_is_set_aside_like_a_refused_one(cl
             return []                                   # someone speaks; no words come back, every time
         return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": f"Chunk of {len(audio) / RATE:.0f} s."}]
     note = _waiting_meeting(store, [21, 20, 22, 23])
-    svc = Service(store=store, transcribe_backend=backend)
-    assert wait_for(lambda: len(store.segments(note["id"])) >= 3, timeout=20), "the rest is written down past it"
-    for _ in range(rec.UNREADABLE_TRIES + 1):
-        svc.retry_due(everything=True)
-    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready"
-                    and not list(audio_dir(note["id"]).glob("*.wait.flac")), timeout=20)
+    svc = Service(store=store, transcribe_backend=backend, llm_backend=_writer)
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready" and store.get_note(note["id"])["summary"],
+                    timeout=20), store.get_note(note["id"])
     texts = [s["text"] for s in store.segments(note["id"])]
     assert "0:00 to 0:21 couldn't be transcribed." in texts, texts
     assert len(texts) == 4
-    assert asked.count(21) >= 2 * rec.UNREADABLE_TRIES, "each try asked twice (tried again once)"
+    assert asked.count(21) == 2, "asked once more, then set aside"
+    assert not list(audio_dir(note["id"]).glob("*.wait.flac"))
     names = [f.name for f in audio_dir(note["id"]).iterdir()]
-    assert chunk_name(1, 0.0, "mic") + ".flac" in names, f"its audio is kept for Transcribe again: {names}"
+    assert chunk_name(1, 0.0, "mic") + ".flac" in names, f"its audio is kept: {names}"
+    assert store.get_note(note["id"])["error"] == service.PART_SET_ASIDE
+
+
+def test_try_again_sends_only_the_part_that_was_set_aside(cloud):
+    store = Store()
+    asked = []
+    empty = {"on": True}
+
+    def backend(audio, provider, model, language):
+        asked.append(round(len(audio) / RATE))
+        if round(len(audio) / RATE) == 21 and empty["on"]:
+            return []
+        return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": f"Chunk of {len(audio) / RATE:.0f} s."}]
+    note = _waiting_meeting(store, [21, 20, 22])
+    svc = Service(store=store, transcribe_backend=backend, llm_backend=_writer)
+    assert wait_for(lambda: store.get_note(note["id"])["error"] == service.PART_SET_ASIDE, timeout=20)
+    sent_before = {n: asked.count(n) for n in (20, 22)}
+    empty["on"] = False
+    svc.enhance(note["id"], wait=True)                  # the page's "Try again"
+    texts = [s["text"] for s in store.segments(note["id"])]
+    assert texts == ["Chunk of 21 s.", "Chunk of 20 s.", "Chunk of 22 s."], texts
+    assert {n: asked.count(n) for n in (20, 22)} == sent_before, "only the part set aside is sent again"
+    got = store.get_note(note["id"])
+    assert got["error"] == "" and got["status"] == "ready" and got["summary"]
+
+
+def test_a_short_sound_with_no_words_back_is_nothing_not_a_part_missing(cloud):
+    """The end of a word at the start of a chunk (cut at the other side's
+    pause), or a short "mm": a provider can rightly answer nothing. Under
+    EMPTY_SPEECH_S of voice that is simply nothing, never asked again and
+    never a part set aside."""
+    a = np.zeros(RATE * 20, dtype=np.float32)
+    a[:int(0.7 * RATE)] = speech(0.7)                    # the tail of a word, then quiet
+    a[int(9.0 * RATE):int(9.6 * RATE)] = speech(0.6)    # an "mm" later on
+    answers = Answers()
+    assert mt.transcribe(a, {}, backend=answers) == []
+    assert answers.asked == ["groq"]
+    assert mt.speech_seconds(a) < mt.EMPTY_SPEECH_S
 
 
 def test_a_live_chunk_that_came_back_empty_waits_and_is_written_down_later(cloud):

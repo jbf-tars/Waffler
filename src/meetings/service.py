@@ -16,8 +16,9 @@ from . import audio_decode, audioproc, llm, speakers, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
 from .paths import safe_note_id
-from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, WAITING, Recorder, _Job, _move_into, _stem,
-                       failure_text, finish_waiting, held_dir, retranscribe, save_chunks, waiting_files)
+from .recorder import (_CHUNK, CHUNK_MAX_S, CHUNK_MIN_S, PART_SET_ASIDE, WAITING, Recorder, _Job, _move_into,
+                       _stem, failure_text, finish_waiting, held_dir, retranscribe, retry_aside, save_chunks,
+                       waiting_files)
 from .store import Store
 from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError
 
@@ -629,10 +630,12 @@ class Service:
         if template_id:
             self.store.update_note(note_id, template_id=template_id)
         self.store.update_note(note_id, status="processing", error="", touch=False)
+        # Asked for by the person ("Try again", "Write notes"): a part set
+        # aside is sent again first (only that part), then the notes.
         if wait:
-            self._enhance(note_id)
+            self._enhance(note_id, again=True)
         else:
-            threading.Thread(target=self._enhance, args=(note_id,), daemon=True).start()
+            threading.Thread(target=self._enhance, args=(note_id,), kwargs={"again": True}, daemon=True).start()
         return self.store.get_note(note_id)
 
     def _ask_writer(self, settings: dict, system: str, user: str, fall_back: bool = True) -> str:
@@ -694,14 +697,17 @@ class Service:
             pass
         return bool(down)
 
-    def _enhance(self, note_id: str, written_down: bool = False) -> None:
+    def _enhance(self, note_id: str, written_down: bool = False, again: bool = False) -> None:
         """`written_down`: the transcript has just been made (a recording
-        ended, a file came in, it was written down again)."""
+        ended, a file came in, it was written down again). `again`: the
+        person asked ("Try again"): the parts set aside are sent again."""
         with self._lock:
             if note_id in self._enhancing:
                 return
             self._enhancing.add(note_id)
         try:
+            if again and self.store.aside(note_id):
+                retry_aside(self.store, note_id)         # just those parts wait again
             if waiting_files(note_id):
                 # Audio that has not been written down yet (a part Waffler
                 # Plus did not take): that first, then notes from all of it.
@@ -727,7 +733,8 @@ class Service:
                 self.store.settings(), backend=self.llm_backend, when=_when(note["created_at"]))
             # The transcript is whole: no error is left, but a meeting cut
             # short by Waffler closing still says where it stops.
-            kept = note["error"] if note["error"].startswith(INTERRUPTED_START) else ""
+            kept = note["error"] if note["error"].startswith(INTERRUPTED_START) else \
+                PART_SET_ASIDE if self.store.aside(note_id) else ""
             fields = {"summary": notes, "status": "ready", "error": kept}
             if title and not note["title_locked"]:
                 fields["title"] = title
