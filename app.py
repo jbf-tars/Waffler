@@ -6481,6 +6481,9 @@ class WafflerPipeline:
         # A long take sent for text in parts while it records
         # (src/transcribe_parts.py), by press id.
         self._take_parts = {}
+        # Each take's own session in the recorder (AudioRecorder.start), so its
+        # stop never touches a newer take's audio, by press id.
+        self._take_sessions = {}
         # Dictations go into the app in the order they were said: an older one
         # overtaken by a newer take waits its turn instead of being left out
         # (src/paste_order.py).
@@ -8238,6 +8241,14 @@ class WafflerPipeline:
         run = _pw.DictationRun(press_id)
         result = run.call(self.audio.start, stage=_pw.PREPARING, deadline=_pw.WEDGE_DEADLINE_S)
         if result.ok:
+            # The take's own session, so its stop can never take a newer
+            # take's audio, and a newer take can never wipe this one's.
+            if isinstance(result.value, int) and not isinstance(result.value, bool):
+                try:
+                    with self._spool_lock:
+                        self._take_sessions[press_id] = result.value
+                except Exception:
+                    pass
             return True
         if result.status == _pw.DEADLINE:
             _log_to_file(f"[pipeline] starting the recording took over {_pw.WEDGE_DEADLINE_S:.0f}s")
@@ -8839,12 +8850,28 @@ class WafflerPipeline:
                     return False
                 return self._processing_cancelled.is_set()
 
+        # This take's own session in the recorder (_start_audio), when it has
+        # one: its stop then returns this take's audio even after a newer take
+        # has begun (src/audio.py stop(session=...)).
+        try:
+            with self._spool_lock:
+                _session = self._take_sessions.pop(processing_id, None)
+        except Exception:
+            _session = None
+
         def _is_cancelled():
-            """Abort-early predicate for the stages BEFORE a result exists.
-            Up to that point there is nothing worth preserving, so either
-            condition should stop the work. A run the watchdog gave up on is
-            finished too: its recording has been kept as Not sent."""
-            return _is_superseded() or _is_cancelled_explicitly() or run.abandoned
+            """Abort-early predicate for the stages BEFORE a result exists: a
+            cancel, or a run the watchdog gave up on (its recording has been
+            kept as Not sent). A newer take is no reason to stop: this take's
+            audio is the person's words, and it goes in, in its turn
+            (src/paste_order.py). Round two of the dictation audit: a press for
+            the next take before this one had been stopped threw it away. Only
+            a recorder that cannot stop this take alone (no session) still
+            makes a newer take stop it before its stop, which would otherwise
+            take the newer take's audio."""
+            if _is_superseded() and _session is None and not _stopped_already:
+                return True
+            return _is_cancelled_explicitly() or run.abandoned
 
         # Snapshot the paste target NOW. self._prev_window is overwritten by
         # the next press, so reading it later could send this dictation's paste
@@ -8874,6 +8901,7 @@ class WafflerPipeline:
         styled = None
         _history_written = False   # this dictation is in the Journal
         _spool_waits = False       # the copy on disk waits for a slow stop
+        _stopped_already = False   # this take's audio has been taken from the recorder
         try:
             # Calculate recording duration for error suppression
             import time
@@ -8914,7 +8942,8 @@ class WafflerPipeline:
             # stream rebuild on a dead device could hold indefinitely.
             _stop_deadline = min(_pw.PREPARE_DEADLINE_S, _pw.WEDGE_DEADLINE_S)
             _stopped = run.call(self.audio.stop, stage=_pw.PREPARING,
-                                deadline=_stop_deadline)
+                                deadline=_stop_deadline,
+                                **({"session": _session} if _session is not None else {}))
             if _stopped.status == _pw.CANCEL:
                 _log_to_file(f"Processing {processing_id} cancelled while stopping the recording")
                 _outcome = _pw.CANCELLED
@@ -8952,6 +8981,7 @@ class WafflerPipeline:
                     f"stopping the recording did not finish ({_stopped.status}"
                     f"{': ' + repr(_stopped.error) if _stopped.error else ''})")
             audio_bytes = _stopped.value
+            _stopped_already = True
             run.audio_bytes = audio_bytes or None
             run.set_audio_seconds(len(audio_bytes or b"") / 32000.0)
             _clock.mark("stop")

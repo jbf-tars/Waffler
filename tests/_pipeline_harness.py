@@ -586,6 +586,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
     p._spool_lock = threading.Lock()
     p._paste_turns = paste_order.PasteOrder()
     p._take_parts = {}
+    p._take_sessions = {}
     p._stop_reasons = {}
     p._processing_cancelled = threading.Event()
     p._processing_id = 1
