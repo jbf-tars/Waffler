@@ -748,4 +748,24 @@ def test_a_new_turns_first_words_go_ahead_of_writing_a_shown_line_again():
     them = speech(9.0)                                       # they talk on...
     me = np.concatenate([_silence(4.0), speech(5.0)])        # ... and Me starts while they do
     _play(live, clock, {"mic": me, "system": them}, on_block=watch)
-    assert seen["mic"] - 4.0 <= 2.2, seen                    # behind their line it waited for it to end
+    assert seen["mic"] - 4.0 <= 1.6, seen                    # behind their line, or their refreshes, it waited
+
+
+def test_a_new_turn_does_not_sit_out_the_rest_that_paces_the_other_sides_line():
+    clock = FakeClock(1000.0)
+
+    def slow(audio, language):
+        clock.advance(1.0)                                   # a slow machine: the rest after it is 3 s
+        slow.n += 1
+        return [{"start": 0.0, "end": len(audio) / R, "text": SENTENCES[slow.n % len(SENTENCES)],
+                 "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+    slow.n = 0
+    live = lw.LiveWords(_Store(), backend=slow, clock=clock, run=False)
+    live.begin("n1", 1, 0.0, ["mic", "system"])
+    seen = {}
+
+    def watch(t, st):
+        if "mic" not in seen and any(ln["source"] == "mic" for ln in st["lines"]):
+            seen["mic"] = t
+    _play(live, clock, {"mic": np.concatenate([_silence(5.0), speech(6.0)]), "system": speech(11.0)}, on_block=watch)
+    assert seen["mic"] - 5.0 <= 1.3, seen                    # it waited out their rest: about 2 s

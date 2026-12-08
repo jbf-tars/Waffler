@@ -584,7 +584,7 @@ class LiveWords:
         # the microphone (so an echo is known for what it is).
         jobs.sort(key=lambda j: (not j.closing, j.reason != "first", j.side != "system", j.start_s))
         job = jobs[0]
-        if not self._may_decode(s, now):
+        if not self._may_decode(s, now, job):
             self.stats["skipped"] += 1
             s.behind = behind
             return
@@ -641,7 +641,7 @@ class LiveWords:
                     return True
         return False
 
-    def _may_decode(self, s: _Session, now: float) -> bool:
+    def _may_decode(self, s: _Session, now: float, job: _Job | None = None) -> bool:
         """The meeting first: never while one of its pieces waits for the
         same model or is about to be cut, and within DUTY of the time. And
         only while someone looks: with the Meetings page closed (a meeting
@@ -664,10 +664,12 @@ class LiveWords:
             if len(self._cloud_sent) >= CLOUD_PER_MIN:
                 return False
         duty = self._duty(s)
-        # Evenly: after each decode a rest that keeps it to its share (three
-        # times as long as it took, at a quarter). Spending the share in
-        # bursts left seconds with nothing written during long speech.
-        if self._decodes:
+        # Evenly: a line already shown is written again only after a rest
+        # that keeps live words to their share (three times as long as the
+        # last decode took, at a quarter); spending the share in bursts left
+        # seconds with nothing written during long speech. A new turn's first
+        # words and a line's last words go at once, within the share.
+        if self._decodes and (job is None or (job.reason == "again" and not job.closing)):
             began, took = self._decodes[-1]
             if now - (began + took) < took * (1.0 / duty - 1.0):
                 return False
