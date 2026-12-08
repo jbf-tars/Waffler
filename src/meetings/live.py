@@ -676,7 +676,7 @@ class LiveWords:
                 return None                               # nothing new since it was last looked at
             side.planned = side.fed
             ctx_start, audio = side.audio(end_s - CONTEXT_S, end_s)
-            cut_at, side.cut_at = side.cut_at, None
+            cut_at = side.cut_at                          # kept until the split is done (_finish)
         if len(audio) < RATE:
             return None
         mask = audioproc.voiced_mask(audio)
@@ -697,6 +697,7 @@ class LiveWords:
                     side.closing_since = side.closing_since or self._clock()
                     return self._closing(side, side.u_start, cut_at, "cut", next_from=cut_at)
                 side.closed_to = max(side.closed_to, cut_at)
+                side.cut_at = None
             if side.u_start is not None and side.u_start < end_s - KEEP_AUDIO_S + 1.0:
                 # far behind: its audio is going; left as it was written last
                 self._give_up(side, end_s)
@@ -737,6 +738,7 @@ class LiveWords:
                     close_at = ctx_start + _own_pause(audio, i_at, lo, hi) / RATE
                 side.closing_since = side.closing_since or self._clock()
                 return self._closing(side, u_start, close_at, "long", next_from=close_at)
+            side.closing_since = None                     # still going (speech came back before its last decode)
             if speech_s < FIRST_SPEECH_S:
                 return None
             step = STEP_S.get(s.engine, 1.0)
@@ -758,11 +760,16 @@ class LiveWords:
 
     def _closing(self, side: _Side, start: float, end: float, reason: str, next_from: float) -> _Job | None:
         """Holds the lock. The utterance has ended at `end`: written a last
-        time if its audio changed since, else left as it is."""
+        time if its audio changed since, else left as it is. One ended at a
+        pause waits for its last decode however long the model is busy (its
+        side is quiet); one split at a cut or for its length, while its side
+        is still speaking, is left as it was written last after
+        CLOSE_GIVE_UP_S, so the words that follow are not held up."""
         if side.decoded_to >= end - 0.05 and side.line is not None:
             self._finish(side, next_from)
             return None
-        if side.closing_since is not None and self._clock() - side.closing_since > CLOSE_GIVE_UP_S:
+        if reason != "pause" and side.closing_since is not None \
+                and self._clock() - side.closing_since > CLOSE_GIVE_UP_S:
             self._finish(side, next_from)                 # behind: left as it was written last
             self.stats["skipped"] += 1
             return None
@@ -771,18 +778,18 @@ class LiveWords:
         return job
 
     def _finish(self, side: _Side, next_from: float) -> None:
-        """Holds the lock: the utterance is done; the next begins after it."""
+        """Holds the lock: the utterance is done; the next begins after it
+        (and a cut it was split at is done with)."""
         if side.line is not None:
             side.line.open = False
         side.line, side.u_start, side.closing_since = None, None, None
         side.closed_to = max(side.closed_to, next_from)
+        if side.cut_at is not None and side.cut_at <= next_from + 1e-6:
+            side.cut_at = None
 
     def _give_up(self, side: _Side, at: float) -> None:
         """Holds the lock: an utterance left as it is (nothing to write, or too late)."""
-        if side.line is not None:
-            side.line.open = False
-        side.line, side.u_start, side.closing_since = None, None, None
-        side.closed_to = max(side.closed_to, at)
+        self._finish(side, at)
 
     # ── one window written down ─────────────────────────────────────────────
     def _decode(self, s: _Session, job: _Job) -> None:

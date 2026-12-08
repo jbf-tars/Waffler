@@ -583,3 +583,43 @@ def test_on_windows_a_busy_processor_is_read_as_its_busy_share(monkeypatch):
     busy["now"] = 0.7
     _play(live, clock, {"mic": speech(lw.CHECK_EVERY_S + 2.0), "system": _silence(lw.CHECK_EVERY_S + 2.0)})
     assert live.state()["state"] == "on" and backend.calls
+
+
+def test_a_split_the_model_has_no_time_for_is_let_go_and_what_follows_is_its_own_line():
+    busy = {"on": False}
+    live, clock = _live(_Store(transcribe_provider="local"), backend=_say(_varied), pending=lambda: busy["on"])
+    talk = speech(8.0)
+    for i in range(0, len(talk), int(0.2 * R)):
+        t = (i + int(0.2 * R)) / R
+        clock.advance(0.2)
+        live.feed("mic", talk[i:i + int(0.2 * R)], t)
+        live.feed("system", _silence(0.2), t)
+        if abs(t - 3.0) < 1e-6:
+            live.cut({"mic": 3.0, "system": 3.0}, 3.0)
+            busy["on"] = True                                # the chunk is being written down on the model
+        if abs(t - 6.0) < 1e-6:
+            busy["on"] = False
+        live.step()
+    lines = _lines(live)
+    assert lines[0]["start_s"] < 3.0 and not lines[0]["open"]
+    assert any(ln["start_s"] >= 2.95 for ln in lines[1:]), "the words after the cut are a line of their own"
+    live.written({"mic": 3.0})
+    clock.advance(lw.GRACE_S + 0.5)
+    live.step()
+    assert _lines(live) and all(ln["start_s"] >= 2.95 for ln in _lines(live))
+
+
+def test_a_line_ended_at_a_pause_waits_for_its_last_words_while_the_model_is_busy():
+    busy = {"on": False}
+    backend = _say(_varied)
+    live, clock = _live(_Store(transcribe_provider="local"), backend=backend, pending=lambda: busy["on"])
+    talk = np.concatenate([speech(2.0), _silence(5.0)])
+    for i in range(0, len(talk), int(0.2 * R)):
+        t = (i + int(0.2 * R)) / R
+        clock.advance(0.2)
+        live.feed("mic", talk[i:i + int(0.2 * R)], t)
+        busy["on"] = 1.9 < t < 5.6                           # a chunk on the model from just before the pause
+        live.step()
+    (line,) = _lines(live)
+    assert not line["open"] and line["end_s"] >= 1.9, "its last decode ran once the model was free"
+    assert backend.calls[-1] >= 1.8, "over the whole utterance"
