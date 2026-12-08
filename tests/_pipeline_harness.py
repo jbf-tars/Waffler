@@ -59,6 +59,7 @@ import style_layer  # noqa: E402
 import sounds  # noqa: E402
 import take_limit  # noqa: E402
 import take_marker  # noqa: E402
+import take_spool  # noqa: E402
 import text_context  # noqa: E402
 import transform_action  # noqa: E402
 import transforms  # noqa: E402
@@ -149,12 +150,17 @@ PIPELINE_METHODS = (
     # The pill between dictations and its hover menu (src/idle_pill.py).
     "apply_pill_settings", "_pill_menu_items", "_on_pill_event", "_run_pill_action",
     "_pill_paste_last", "_open_microphone_settings", "_hide_idle_pill", "_save_pill_position",
+    # The take kept on disk while it records (src/take_spool.py): round two of
+    # the dictation audit, December 2026.
+    "_start_take_spool", "_take_spool_for", "_discard_take_spool", "_delete_spooled_takes",
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
                "append_history_safely", "_words_kept_message", "_MIN_TAP_SPEECH_S",
                "_own_window_in_front",       # is the app in front Waffler itself? (a transform's and a command's hook)
-               "_history_retention_day", "_history_keep_days", "_retain_history")
+               "_history_retention_day", "_history_keep_days", "_retain_history",
+               # Start-up: takes cut short by a crash (src/take_marker.py, src/take_spool.py).
+               "_recover_interrupted_takes", "_recover_spooled_takes")
 
 
 def _module_defs(ns):
@@ -516,7 +522,8 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         _notifier=notifier, _pill=pill, _sound_cues=sounds, _hold_hint=hold_hint,
         hold_hint_message=user_messages.hold_hint_message,
         _history_ids=history_ids, _history_meta=history_meta, _history_ops=history_ops,
-        _take_marker=take_marker, _take_limit=take_limit, _double_tap=double_tap,
+        _take_marker=take_marker, _take_spool=take_spool, _take_limit=take_limit,
+        _double_tap=double_tap,
         _mic_supervisor=mic_supervisor, _mic_ranking=mic_ranking, _mic_hotplug=mic_hotplug,
         _text_context=text_context,
         _device_monitor=None,           # app.py's module global: the watcher of the default input
@@ -559,6 +566,8 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
     p._hands_free_press_id = 0
     p._precheck = types.SimpleNamespace(check=lambda need_accessibility=True: None)
     p._processing_lock = threading.Lock()
+    p._take_spools = {}
+    p._spool_lock = threading.Lock()
     p._processing_cancelled = threading.Event()
     p._processing_id = 1
     p._current_press_id = 1

@@ -1276,6 +1276,26 @@ class AudioRecorder:
         print(f"Recording stopped ({duration:.2f}s, RMS: {rms:.0f})")
         return self._to_wav_bytes(self.recording)
 
+    def take_chunks(self, start: int = 0, timeout: float = None):
+        """What the take being recorded holds from chunk ``start`` on, with
+        the take's session: ``(session, chunks)``. Read from the buffer alone
+        (no stream, no PortAudio, no ``_stream_lock``), for the copy of the
+        take kept on disk while it records (src/take_spool.py). The chunks
+        are the arrays the callback appended; nothing is copied or emptied.
+
+        None when no take is being recorded, or when the buffer's lock (the
+        callback's) was not let go in ``timeout`` seconds. A session other
+        than the one first read means a newer take: the caller stops."""
+        wait = _SALVAGE_LOCK_WAIT_S if timeout is None else timeout
+        if not self._lock.acquire(timeout=wait):
+            return None
+        try:
+            if not self.is_recording:
+                return None
+            return self._session, self._buffer[max(0, int(start)):]
+        finally:
+            self._lock.release()
+
     def salvage_wav(self, timeout: float = None):
         """What this take has recorded so far, as WAV bytes, read from the
         buffer alone: no stream, no PortAudio, no ``_stream_lock``. For the

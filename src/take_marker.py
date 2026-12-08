@@ -17,7 +17,14 @@ Try again works as for any other.
 The file holds names and times, no words:
 
     {"version": 1, "takes": [{"audio": "rec-20261016-143012.wav",
-                              "at": "2026-10-16T14:30:12"}]}
+                              "at": "2026-10-16T14:30:12",
+                              "spool": "take-20261016-142950-a1b2c3"}]}
+
+``spool`` (round two of the dictation audit, December 2026) names the copy of
+the take that was written to disk while it was being recorded
+(src/take_spool.py). The mark is written before that copy is removed, so a
+crash in between leaves both: the start-up then knows the spooled copy is the
+same take and does not bring it back a second time.
 
 It is small and read once at start-up. A mark that is cut short, empty,
 hand-edited or not what it should be is thrown away, never trusted: at worst a
@@ -34,10 +41,11 @@ from pathlib import Path
 
 try:
     import recent_audio
+    import take_spool
     import unsent
     from atomic_json import write_json_atomic
 except ImportError:  # imported as src.take_marker
-    from src import recent_audio, unsent
+    from src import recent_audio, take_spool, unsent
     from src.atomic_json import write_json_atomic
 
 FILE = "inflight.json"
@@ -69,7 +77,10 @@ def _read(path: Path) -> list:
             continue
         seen.add(name)
         at = t.get("at")
-        out.append({"audio": name, "at": at if isinstance(at, str) else ""})
+        take = {"audio": name, "at": at if isinstance(at, str) else ""}
+        if take_spool.is_valid_id(t.get("spool")):
+            take["spool"] = t["spool"]
+        out.append(take)
     return out[-MAX_TAKES:]
 
 
@@ -83,15 +94,20 @@ def _write(path: Path, takes: list):
     write_json_atomic(path, {"version": VERSION, "takes": takes}, indent=None)
 
 
-def note(data_dir, audio_name: str, now: datetime | None = None):
-    """A take has been kept and is about to be turned into text."""
+def note(data_dir, audio_name: str, now: datetime | None = None, spool: str = ""):
+    """A take has been kept and is about to be turned into text. ``spool``
+    is the id of the copy written while it recorded (src/take_spool.py), if
+    there is one."""
     if not recent_audio.is_valid_name(audio_name):
         return
     with _lock:
         path = _path(data_dir)
         takes = [t for t in _read(path) if t["audio"] != audio_name]
-        takes.append({"audio": audio_name,
-                      "at": (now or datetime.now()).isoformat(timespec="seconds")})
+        take = {"audio": audio_name,
+                "at": (now or datetime.now()).isoformat(timespec="seconds")}
+        if take_spool.is_valid_id(spool):
+            take["spool"] = spool
+        takes.append(take)
         _write(path, takes[-MAX_TAKES:])
 
 
@@ -104,13 +120,15 @@ def clear(data_dir, audio_name: str):
         _write(path, [t for t in _read(path) if t["audio"] != audio_name])
 
 
-def note_safely(data_dir, audio_name, log=None):
-    """``note`` for the dictation path: never raises."""
+def note_safely(data_dir, audio_name, log=None, spool: str = "") -> bool:
+    """``note`` for the dictation path: never raises. True when written."""
     try:
-        note(data_dir, audio_name)
+        note(data_dir, audio_name, spool=spool)
+        return True
     except Exception as e:
         if log:
             log(f"[marker] not written ({type(e).__name__})")
+        return False
 
 
 def clear_safely(data_dir, audio_name, log=None):
@@ -120,6 +138,12 @@ def clear_safely(data_dir, audio_name, log=None):
     except Exception as e:
         if log:
             log(f"[marker] not cleared ({type(e).__name__})")
+
+
+def spools(data_dir) -> set:
+    """The spooled copies (src/take_spool.py) of the takes the mark holds:
+    they are the same takes, brought back from their kept recording."""
+    return {t["spool"] for t in pending(data_dir) if t.get("spool")}
 
 
 def forget_all(data_dir):

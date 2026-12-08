@@ -213,6 +213,7 @@ import local_stt as _local_stt
 import local_llm as _local_llm
 import gpu_pack as _gpu_pack
 import take_marker as _take_marker
+import take_spool as _take_spool
 import action_hotkeys as _action_hotkeys
 import transforms as _transforms
 import transform_action as _transform_action
@@ -596,10 +597,16 @@ def _recover_interrupted_takes():
     """Start-up: a take that was being turned into text when Waffler last
     stopped (a crash, a power cut, a force quit) comes back as a Not sent card
     with Try again, if its recording was kept (src/take_marker.py). The usual
-    case, no mark, costs one file check. Never raises; logs counts only."""
+    case, no mark, costs one file check. Never raises; logs counts only.
+
+    Returns the copies written while those takes recorded (src/take_spool.py)
+    that the mark names: they are the same takes, and _recover_spooled_takes
+    must not bring them back a second time."""
+    covered = set()
     try:
         if not (DATA_DIR / _take_marker.FILE).exists():
-            return
+            return covered
+        covered = _take_marker.spools(DATA_DIR)
         found = _take_marker.recover(DATA_DIR, load_history(), _log_to_file)
         saved = True
         for entry in found:
@@ -612,6 +619,73 @@ def _recover_interrupted_takes():
         _log_to_file(f"[marker] {len(found)} interrupted take(s) came back as Not sent cards")
     except Exception as e:
         _log_to_file(f"[marker] recovery skipped: {type(e).__name__}")
+    return covered
+
+
+def _recover_spooled_takes(covered=()) -> int:
+    """Start-up: a take Waffler was stopped in the middle of RECORDING (a
+    crash, a power cut, a force quit while the key was held) comes back as a
+    Not sent card with its audio and Try again (src/take_spool.py). ``covered``
+    are spooled takes the take marker has already brought back from their
+    kept recording: they are removed, not brought back twice. A take with no
+    speech in it (the crash came straight after the press) is removed
+    quietly. With Recent recordings now off, a left take is deleted, not
+    recovered: off, Waffler promises a dictation "can't be redone or
+    recovered". Returns how many cards were added. The usual case, nothing
+    spooled, costs one folder check. Never raises; logs counts only."""
+    made = 0
+    try:
+        ids = _take_spool.pending(DATA_DIR)
+        if not ids:
+            return 0
+        try:
+            stored = json.loads((DATA_DIR / "settings.json").read_text(encoding="utf-8-sig"))
+        except Exception:
+            stored = {}
+        if not _recent_audio.enabled(stored if isinstance(stored, dict) else {}):
+            gone = _take_spool.delete_all(DATA_DIR)
+            _log_to_file(f"[spool] {gone} unfinished take(s) deleted, not recovered "
+                         f"(Recent recordings is off)")
+            return 0
+        covered = set(covered or ())
+        quiet = 0
+        for take_id in ids:
+            if take_id in covered:
+                _take_spool.remove(DATA_DIR, take_id)
+                continue
+            got = _take_spool.assemble(DATA_DIR, take_id)
+            if got is None:
+                if _take_spool.too_old(take_id):
+                    _take_spool.remove(DATA_DIR, take_id)
+                continue
+            wav, manifest = got
+            try:
+                speech = _speech_seconds(wav) if wav else 0.0
+            except Exception:
+                speech = _MIN_TAP_SPEECH_S     # can't tell: keep it rather than lose it
+            if speech < _MIN_TAP_SPEECH_S:
+                _take_spool.remove(DATA_DIR, take_id)
+                quiet += 1
+                continue
+            entry = _take_spool.recovery_card(DATA_DIR, take_id, wav, manifest)
+            if entry is None:
+                _log_to_file("[spool] an unfinished take could not be kept; tried again next start")
+                continue
+            try:
+                entry.update(_history_meta.take_fields(
+                    audio_seconds=_take_spool.seconds_of(wav, manifest),
+                    app=manifest.get("app"), app_bundle=manifest.get("app_bundle"),
+                    category=manifest.get("category")))
+            except Exception:
+                pass            # the card matters more than its details
+            if append_history_safely(entry):
+                _take_spool.remove(DATA_DIR, take_id)
+                made += 1
+        _log_to_file(f"[spool] {made} take(s) cut short while recording came back as Not sent "
+                     f"cards ({quiet} with no speech removed)")
+    except Exception as e:
+        _log_to_file(f"[spool] recovery skipped: {type(e).__name__}")
+    return made
 
 
 def record_usage(entry_type: str, duration_seconds: float = None,
@@ -3789,9 +3863,14 @@ class Api:
             return {"ok": False, "error": "Couldn't change that setting. Try again."}
 
     def delete_recent_audio(self) -> dict:
-        """Delete now: every kept recording goes."""
+        """Delete now: every kept recording goes, and the takes kept on disk
+        while they recorded (src/take_spool.py)."""
         try:
             n = _recent_audio.delete_all(DATA_DIR)
+            if _pipeline is not None:
+                _pipeline._delete_spooled_takes()
+            else:
+                _take_spool.delete_all(DATA_DIR)
             _log_to_file(f"[recent audio] deleted {n} recording(s) on request")
             return {"ok": True, "deleted": n, **_recent_audio.summary(DATA_DIR, self._load_settings_file())}
         except Exception as e:
@@ -6390,6 +6469,10 @@ class WafflerPipeline:
         self._processing_id = 0  # Bumps on each PRESS (a new generation)
         self._current_press_id = 0  # id of the in-flight recording, set on press
         self._processing_lock = threading.Lock()
+        # The take being recorded, kept on disk while it records so a crash
+        # loses none of it (src/take_spool.py), by press id.
+        self._take_spools = {}
+        self._spool_lock = threading.Lock()
 
         # One watchdog over every dictation's processing (src/pipeline_watchdog.py):
         # the working pill, the "still working" offer, deadlines, cancel.
@@ -7463,8 +7546,10 @@ class WafflerPipeline:
             was_recording = self.is_recording
             self.is_recording = False
             self._processing_cancelled.set()
+            cancelled_press = self._current_press_id
         if was_recording:
             self.audio.stop()
+            self._discard_take_spool(cancelled_press)
             self.overlay.hide()
             notify_js_status("idle")
             _log_to_file("Recording cancelled by user")
@@ -7894,6 +7979,9 @@ class WafflerPipeline:
         self._arm_take_timer()
         if not self._start_audio(press_id):
             return
+        # The take goes to disk while it records, a piece every couple of
+        # seconds, so a crash loses none of it (src/take_spool.py).
+        self._start_take_spool(press_id)
         # The check on this take's microphone (src/mic_supervisor.py), and a
         # look at the lid, off this thread.
         mic = getattr(self, "_mic", None)
@@ -8001,6 +8089,72 @@ class WafflerPipeline:
         except Exception as e:
             _log_to_file(f"[pipeline] a late start was not ended ({type(e).__name__})")
 
+    # ── The take on disk while it records (src/take_spool.py) ─────────────
+
+    def _start_take_spool(self, press_id):
+        """Keep take ``press_id`` on disk while it records, a piece every
+        couple of seconds, so a crash, a power cut or a force quit in the
+        middle of it loses none of it: the next start brings it back as a Not
+        sent card (_recover_spooled_takes). Only with Recent recordings on
+        (Settings, Privacy and data); off, nothing is written. Only while this
+        press is still the take being recorded: a key that came up while the
+        recorder started has begun its processing, which removes the spool, so
+        none may be made after that. Never raises: a take that cannot be
+        spooled records as it always did."""
+        try:
+            reader = getattr(self.audio, "take_chunks", None)
+            if reader is None or not _recent_audio.enabled(self._read_settings()):
+                return None
+            ctx = self._press_target(press_id)
+            spool = _take_spool.TakeSpool(
+                DATA_DIR, reader,
+                sample_rate=int(getattr(self.audio, "sample_rate", 16000) or 16000),
+                channels=int(getattr(self.audio, "channels", 1) or 1),
+                info={"app": ctx.name, "app_bundle": ctx.bundle_id, "category": ctx.category},
+                interval=_take_spool.SEGMENT_S, log=_log_to_file)
+            with self._processing_lock:
+                current = self.is_recording and self._current_press_id == press_id
+                if current:
+                    with self._spool_lock:
+                        self._take_spools[press_id] = spool
+            if not current:
+                return None
+            spool.start()
+            return spool
+        except Exception as e:
+            _log_to_file(f"[spool] not started ({type(e).__name__})")
+            return None
+
+    def _take_spool_for(self, press_id):
+        """The spool of take ``press_id``, or None. Never raises."""
+        try:
+            with self._spool_lock:
+                return self._take_spools.get(press_id)
+        except Exception:
+            return None
+
+    def _discard_take_spool(self, press_id):
+        """Take ``press_id`` no longer needs its copy on disk: its words are on
+        their way (the kept recording and the take marker have it), it was
+        kept as Not sent, or it was thrown away. Never raises."""
+        try:
+            with self._spool_lock:
+                spool = self._take_spools.pop(press_id, None)
+            if spool is not None:
+                spool.discard()
+        except Exception as e:
+            _log_to_file(f"[spool] not removed ({type(e).__name__})")
+
+    def _delete_spooled_takes(self) -> int:
+        """Settings' "Delete them now" for recent recordings: the takes on
+        disk go too, a take still being recorded included (it records on,
+        only no longer to disk). Returns how many went. Never raises."""
+        try:
+            return _take_spool.delete_all(DATA_DIR)
+        except Exception as e:
+            _log_to_file(f"[spool] delete failed ({type(e).__name__})")
+            return 0
+
     def _arm_take_timer(self):
         """The longest take's own timer (src/take_limit.py TakeTimer), started
         at the press: the minute's warning and the stop, from a thread that asks
@@ -8073,8 +8227,13 @@ class WafflerPipeline:
             speech = _MIN_TAP_SPEECH_S     # can't tell: keep it rather than lose it
         if speech < _MIN_TAP_SPEECH_S:
             _log_to_file("[wedge] the recording in progress has no speech in it; not kept")
+            self._discard_take_spool(self._current_press_id)
             return True
-        return bool(self._handle_failed_transcription(wav, _unsent.REASON_STUCK, toast=False))
+        kept = bool(self._handle_failed_transcription(wav, _unsent.REASON_STUCK, toast=False))
+        if kept:
+            # Kept as Not sent: the copy on disk would bring it back twice.
+            self._discard_take_spool(self._current_press_id)
+        return kept
 
     def _show_wedge_message(self, heading, body):
         """The message that Waffler is restarting itself (or that it is stuck),
@@ -8318,6 +8477,7 @@ class WafflerPipeline:
         transcript = None  # for the error handler, whatever fails first
         styled = None
         _history_written = False   # this dictation is in the Journal
+        _spool_waits = False       # the copy on disk waits for a slow stop
         try:
             # Calculate recording duration for error suppression
             import time
@@ -8371,7 +8531,11 @@ class WafflerPipeline:
                 # stop() returns they are kept as Not sent and sent from there.
                 _log_to_file(f"[pipeline] stopping the recording took over "
                              f"{_stop_deadline:.0f}s; it will be kept if it finishes")
-                _stopped.late.when_done(self._keep_late_recording)
+                # Its copy on disk stays until then (src/take_spool.py).
+                _spool_waits = True
+                _stopped.late.when_done(
+                    lambda value, error, _pid=processing_id: self._keep_late_recording(
+                        value, error, press_id=_pid))
                 # A recorder that has not stopped in this long is stuck inside
                 # CoreAudio (its own calls are bounded well below it): the
                 # recovery keeps what is in its buffer and restarts Waffler.
@@ -8452,8 +8616,14 @@ class WafflerPipeline:
                         run.audio_name = _ring_name
                         # Marked as being turned into text: if Waffler stops
                         # before the dictation ends, the next start brings
-                        # it back as a card (src/take_marker.py).
-                        _take_marker.note_safely(DATA_DIR, _ring_name, _log_to_file)
+                        # it back as a card (src/take_marker.py). Once it is
+                        # marked, the copy written while it recorded goes
+                        # (src/take_spool.py); the mark names it, so a crash
+                        # in between does not bring the take back twice.
+                        _spool = self._take_spool_for(processing_id)
+                        if _take_marker.note_safely(DATA_DIR, _ring_name, _log_to_file,
+                                                    spool=_spool.take_id if _spool else ""):
+                            self._discard_take_spool(processing_id)
             except Exception as _e:
                 _log_to_file(f"[pipeline] debug-audio save failed: {_e}")
             if not audio_bytes:
@@ -9306,6 +9476,11 @@ class WafflerPipeline:
             # (a hard stop never gets here: that is what the mark is for).
             if _ring_name:
                 _take_marker.clear_safely(DATA_DIR, _ring_name, _log_to_file)
+            # Nor does it need its copy on disk any more (src/take_spool.py),
+            # unless the recorder is still stopping: that one goes once the
+            # recording is kept (_keep_late_recording).
+            if not _spool_waits:
+                self._discard_take_spool(processing_id)
 
     # ── Steps the watchdog runs on worker threads ────────────────────────
 
@@ -9614,6 +9789,8 @@ class WafflerPipeline:
                 run.audio_bytes, _unsent.REASON_STUCK, toast=False,
                 audio_name=getattr(run, "audio_name", ""),
                 app_context=getattr(run, "app_context", None)))
+            if saved:
+                self._discard_take_spool(getattr(run, "generation", None))
         if not self._run_is_current(run):
             return
         heading, body = _unsent.toast_text(_unsent.REASON_STUCK, saved=True)
@@ -10088,9 +10265,12 @@ class WafflerPipeline:
                 if self._unsent_in_flight.get(unsent_id) is late:
                     del self._unsent_in_flight[unsent_id]
 
-    def _keep_late_recording(self, value, error):
+    def _keep_late_recording(self, value, error, press_id=None):
         """stop() returned after the dictation stopped waiting for it (see
-        _process): keep the finished recording as Not sent, and send it."""
+        _process): keep the finished recording as Not sent, and send it.
+        ``press_id`` is the take's, whose copy on disk (src/take_spool.py)
+        goes once the recording is kept, or found to hold nothing; with no
+        recording at all it stays, for the next start to bring back."""
         if error is not None or not value:
             why = f" ({type(error).__name__})" if error is not None else ""
             _log_to_file(f"[pipeline] the slow stop ended without a recording{why}")
@@ -10101,10 +10281,14 @@ class WafflerPipeline:
             speech = _MIN_TAP_SPEECH_S     # can't tell: keep it rather than lose it
         if speech < _MIN_TAP_SPEECH_S:
             _log_to_file("[pipeline] the slow stop's recording has no speech in it; not kept")
+            if press_id is not None:
+                self._discard_take_spool(press_id)
             return
         uid = self._handle_failed_transcription(value, _unsent.REASON_STUCK, toast=False)
         if not uid:
             return
+        if press_id is not None:
+            self._discard_take_spool(press_id)
         _log_to_file(f"[pipeline] the slow stop's recording is kept as {uid}")
         if not self.is_recording and not self._watchdog.active():
             _set_tray_state(_tray_state.NOT_SENT)
@@ -11228,8 +11412,10 @@ def main():
     # The usage record is appended to (usage.jsonl), not rewritten.
     threading.Thread(target=_move_old_usage, daemon=True, name="UsageMove").start()
     # A take that Waffler was stopped in the middle of comes back as a
-    # Not sent card, before the window first asks for the Journal.
-    _recover_interrupted_takes()
+    # Not sent card, before the window first asks for the Journal: one being
+    # turned into text (the marker), then one still being recorded (the
+    # copy kept on disk while it recorded, src/take_spool.py).
+    _recover_spooled_takes(_recover_interrupted_takes())
 
     # v3.14.30 — stamp the running version into the banner so every
     # "is this the right build?" question becomes a 1-second grep
