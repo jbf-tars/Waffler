@@ -8,13 +8,21 @@ retry loop) in child processes against stand-ins:
   quiet ("Me" low, "Them" high), paced by the clock at --speed;
 * a transcriber that reads the tones back ("me 017" from 0.4 s to 1.05 s of
   its audio), with faults on request: down, slow, rate-limited, 5xx, network
-  drops, garbage, empty answers, one chunk refused;
+  drops, garbage, answers with no words (once, or for one chunk every time),
+  one chunk refused;
 * a notes writer that answers at once (or fails, or is slow).
 
 Each scenario injects one fault: a kill -9 at a given stage (the child
-SIGKILLs itself at that exact point, or this script kills it), a full disk,
-a database that refuses writes or is damaged, a device that vanishes or
-sends zeros, a clock that jumps, two presses at once, a service that fails.
+SIGKILLs itself at that exact point, or this script kills it), a full disk
+(and a memory ceiling, and a temporary folder that is full too), a database
+that refuses writes or is damaged, a device that vanishes or sends zeros, a
+device clock fast or slow, two sides that never pause together, a clock that
+jumps, two presses at once, a service that fails.
+
+The long meetings run the recorder's own clock as fast as the meeting
+(`virtual_clock`): it keeps each source on the computer's clock, so that
+clock must run at the meeting's pace for it to be measured. The others pace
+the sources by the wall clock and scale the recorder's timings instead.
 Then it checks the meeting as a person would, from the database itself:
 
   * every second said, up to the fault (less what the engine promises it may
@@ -68,21 +76,23 @@ def _isolate(run: Path) -> None:
         if k.endswith("_API_KEY") or k in ("NATTER_HOME",):
             os.environ.pop(k)
     os.environ.update(WAFFLER_DATA_DIR=str(run / "data"), WAFFLER_MEETINGS_HOME=str(meetings),
-                      HOME=str(run / "home"), USERPROFILE=str(run / "home"), NATTER_NO_KEYRING="1")
+                      HOME=str(run / "home"), USERPROFILE=str(run / "home"), NATTER_NO_KEYRING="1",
+                      WAFFLER_HELD_DIR=str(run / "held"))     # never the real temporary folder
     sys.path.insert(0, str(REPO / "src"))
     sys.path.insert(0, str(REPO))
 
 
-def _tone_stream(start: int, n: int, base: float, ppm: float = 0.0):
-    """Samples [start, start+n) of a side's endless tone stream."""
+def _tone_stream(start: int, n: int, base: float, ppm: float = 0.0, phase_s: float = 0.0):
+    """Samples [start, start+n) of a side's endless tone stream. `phase_s`:
+    the side's seconds begin this much later (its pauses fall elsewhere)."""
     import numpy as np
     idx = np.arange(start, start + n, dtype=np.int64)
     rate = RATE * (1.0 + ppm * 1e-6)                  # a device clock a little fast or slow
-    t = idx / rate
+    t = idx / rate - phase_s
     k = np.floor(t).astype(np.int64)
     within = t - k
     freq = base + (k % CYCLE) * STEP_HZ
-    on = within < TONE_S
+    on = (within < TONE_S) & (t >= 0)
     fade = np.clip(np.minimum(within, TONE_S - within) / 0.01, 0, 1)
     return (0.25 * np.sin(2 * np.pi * freq * within) * on * fade).astype(np.float32)
 
@@ -117,16 +127,44 @@ def _child(run: Path, spec: dict) -> int:
     speed = float(spec.get("speed", 5.0))
     # The engine's own clocks scaled with the meeting's: at --speed 5 a tail is
     # still saved every 5 s of meeting, a source still stalls after 3 s of it.
-    rec._TICK_S = 0.2 / speed
-    rec.TAIL_EVERY_S = 5.0 / speed
-    rec.STALL_S = max(0.4, 3.0 / speed)
-    rec.RESTART_AFTER_S = tuple(max(0.05, s / speed) for s in rec.RESTART_AFTER_S)
-    rec.LOST_NOTICE_S = 5.0 / speed
-    rec.LIVE_REST_S = float(spec.get("live_rest_s", 60.0)) / speed
-    rec.SILENT_MIC_S = 20.0 / speed
+    virtual = bool(spec.get("virtual_clock"))
+    if virtual:
+        # The recorder's clock runs as fast as the meeting: its timings stay
+        # in seconds of meeting, and it can keep each source on that clock.
+        import time as real_time
+
+        class VClock:
+            t0 = real_time.monotonic()
+            jump = 0.0
+
+            def monotonic(self):
+                return 1_000_000.0 + (real_time.monotonic() - VClock.t0) * speed + VClock.jump
+
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+        rec.time = VClock()
+        rec._TICK_S = 0.2 / speed
+        rec.LIVE_REST_S = float(spec.get("live_rest_s", 60.0))
+    else:
+        rec._TICK_S = 0.2 / speed
+        rec.TAIL_EVERY_S = 5.0 / speed
+        rec.STALL_S = max(0.4, 3.0 / speed)
+        rec.RESTART_AFTER_S = tuple(max(0.05, s / speed) for s in rec.RESTART_AFTER_S)
+        rec.LOST_NOTICE_S = 5.0 / speed
+        rec.LIVE_REST_S = float(spec.get("live_rest_s", 60.0)) / speed
+        rec.SILENT_MIC_S = 20.0 / speed
+    if spec.get("held_ceiling_mb"):
+        os.environ["WAFFLER_HELD_CEILING_MB"] = str(spec["held_ceiling_mb"])
     control = _Control(run)
     status = {"pid": os.getpid(), "phase": "starting", "heard_s": 0.0, "warnings": [], "note": ""}
     T0 = {"t": None}
+
+    def meeting_s() -> float:
+        """Seconds of meeting so far: by the recorder's clock when it runs as
+        fast as the meeting, else by the wall clock times the speed."""
+        if virtual and T0.get("v") is not None:
+            return rec.time.monotonic() - T0["v"]
+        return (time.time() - T0["t"]) * speed if T0["t"] else 0.0
 
     def say(**kw):
         status.update(kw)
@@ -149,8 +187,8 @@ def _child(run: Path, spec: dict) -> int:
 
     # ── stand-in sources ──
     class ToneSource(rec.Source):
-        def __init__(self, name, base, ppm=0.0):
-            self.name, self.base, self.ppm = name, base, ppm
+        def __init__(self, name, base, ppm=0.0, phase_s=0.0):
+            self.name, self.base, self.ppm, self.phase_s = name, base, ppm, phase_s
             self.pos = 0
             self.problem = ""
             self.opened = False
@@ -168,6 +206,8 @@ def _child(run: Path, spec: dict) -> int:
             self.opened = False
 
         def _now(self):
+            if virtual and T0.get("v") is not None:
+                return rec.time.monotonic() - T0["v"]        # the recorder's own clock, as a device's
             return (time.time() - T0["t"]) * speed if T0["t"] else 0.0
 
         def dead(self):
@@ -185,7 +225,7 @@ def _child(run: Path, spec: dict) -> int:
                 return np.zeros(0, dtype=np.float32)
             target = int(self._now() * RATE * (1 + self.ppm * 1e-6))
             n = max(0, target - self.pos)
-            out = _tone_stream(self.pos, n, self.base, self.ppm)
+            out = _tone_stream(self.pos, n, self.base, self.ppm, self.phase_s)
             self.pos = target
             if control.get(f"zeros_{self.name}"):
                 out = np.zeros_like(out)
@@ -199,7 +239,8 @@ def _child(run: Path, spec: dict) -> int:
             if name == "mic":
                 out.append(ToneSource("mic", ME_HZ, float(spec.get("mic_ppm", 0.0))))
             elif name == "system":
-                out.append(ToneSource("system", THEM_HZ))
+                out.append(ToneSource("system", THEM_HZ, float(spec.get("system_ppm", 0.0)),
+                                      float(spec.get("them_phase_s", 0.0))))
             elif name == "realmic":
                 out.append(rec.MicSource())          # the real class, with a stand-in helper process
         return out
@@ -256,6 +297,12 @@ def _child(run: Path, spec: dict) -> int:
                 e.status_code = 500
             raise e
         lines = decode(audio)
+        if control.get("empty_once") and not counts.get("empty_done") and lines:
+            counts["empty_done"] = 1                   # someone spoke; no words came back, this once
+            return []
+        if control.get("empty_tone") and any(ln["text"] == control.get("empty_tone") for ln in lines):
+            counts["empty"] = counts.get("empty", 0) + 1
+            return []                                  # ... for this chunk, every time
         if control.get("garbage_once") and not counts.get("garbage_done"):
             counts["garbage_done"] = 1
             return [{"start": "soon", "end": None, "text": 12}]
@@ -303,6 +350,13 @@ def _child(run: Path, spec: dict) -> int:
             raise OSError(28, "No space left on device")
         return real_audio_dir(note_id)
     rec.audio_dir = audio_dir
+    real_held_dir = rec.held_dir
+
+    def held_dir():
+        if control.get("held_full"):                   # the temporary folder full too
+            raise OSError(28, "No space left on device")
+        return real_held_dir()
+    rec.held_dir = held_dir
 
     real_written = rec._written
 
@@ -368,11 +422,16 @@ def _child(run: Path, spec: dict) -> int:
         except Exception:  # noqa: BLE001
             peak = 0
         st = svc.state()
-        heard = (time.time() - T0["t"]) * speed if T0["t"] else 0.0
+        heard = meeting_s()
         if peak:
             rss.append((heard, peak))
+        try:                                       # held audio in the temporary folder now, and at most
+            held = len(list((run / "held").glob("*/*.flac"))) if (run / "held").exists() else 0
+        except OSError:
+            held = 0
         say(heard_s=heard, warnings=sorted(set(status["warnings"]) | set(st.get("warnings") or [])),
-            recording=bool(st.get("recording")), rss=rss[-1][1] if rss else 0, **(extra or {}))
+            recording=bool(st.get("recording")), rss=rss[-1][1] if rss else 0, held=held,
+            held_peak=max(held, status.get("held_peak", 0)), **(extra or {}))
 
     def wait_done(timeout):
         end = time.time() + timeout
@@ -417,6 +476,7 @@ def _child(run: Path, spec: dict) -> int:
             except Exception as e:  # noqa: BLE001
                 out.append(f"error: {e}")
         T0["t"] = json.loads((run / "t0.json").read_text())["t0"]
+        T0["v"] = rec.time.monotonic() if virtual else None
         ts = [threading.Thread(target=press) for _ in range(2)]
         for t in ts:
             t.start()
@@ -426,6 +486,7 @@ def _child(run: Path, spec: dict) -> int:
         say(two_starts=out)
     else:
         T0["t"] = json.loads((run / "t0.json").read_text())["t0"]
+        T0["v"] = rec.time.monotonic() if virtual else None
         try:
             nid = svc.start_recording(note_id)["id"]
         except Exception as e:  # noqa: BLE001
@@ -435,7 +496,7 @@ def _child(run: Path, spec: dict) -> int:
     length = float(spec.get("length_s", 60.0))
     events = sorted(spec.get("events", []), key=lambda ev: ev["at"])
     while True:
-        heard = (time.time() - T0["t"]) * speed
+        heard = meeting_s()
         while events and heard >= events[0]["at"]:
             ev = events.pop(0)
             if ev.get("set"):
@@ -447,7 +508,7 @@ def _child(run: Path, spec: dict) -> int:
                 c.update(ev["set"])
                 control.path.write_text(json.dumps(c))
             if ev.get("jump"):
-                rec.time.__class__.jump += float(ev["jump"])
+                rec.time.__class__.jump += float(ev["jump"])        # the Clock or the VClock
             if ev.get("wall") is not None:
                 wall["s"] += float(ev["wall"])
             if ev.get("replug"):
@@ -837,9 +898,21 @@ def s_quit(run: Run):
     return ok and code == 0 and again == 0, detail + ("" if again == 0 else f"; next start exit {again}")
 
 
-def s_long(run: Run, hours: float):
+# Me and Them in step: each side is kept within 20 ms of the computer's clock
+# (recorder._Drift), and a tone line is placed in steps of 30 ms.
+IN_STEP_S = 0.1
+
+
+def s_long(run: Run, hours: float, mic_ppm: float = 100.0, system_ppm: float = 0.0, them_phase_s: float = 0.0):
+    """A long meeting, both sources, the recorder's clock as fast as the
+    meeting. Every second of each side once, at its own time; Me in step
+    with Them from start to end, whatever the devices' clocks (a microphone
+    100 ppm fast was 1.08 s after Them at 3 h before the clock keeping);
+    no word heard twice where a chunk was cut (105 before each source was
+    cut at its own pause); memory flat."""
     length = hours * 3600
-    code = run.child({"length_s": length, "sources": ["mic", "system"], "mic_ppm": 100.0,
+    code = run.child({"length_s": length, "sources": ["mic", "system"], "mic_ppm": mic_ppm,
+                      "system_ppm": system_ppm, "them_phase_s": them_phase_s, "virtual_clock": True,
                       "speed": max(run.speed, 60.0), "timeout": 900,
                       "settings": {"split_call_voices": False}}, timeout=length / 60 + 1200)
     st = run.status()
@@ -847,23 +920,17 @@ def s_long(run: Run, hours: float):
     lines = run.lines(st.get("note", ""))
     me = coverage(lines, "me", length - 2)
     them = coverage(lines, "them", length - 2)
-    # Me against Them at the end: a mic clock 100 ppm fast drifts ~1 s in 3 h.
-    pairs = {}
-    for ln in lines:
-        side, k = ln["text"].split()
-        pairs.setdefault(int(k), {}).setdefault(side, []).append(ln["start_s"])
     files = list((run.meetings / "audio" / st.get("note", "x")).glob("*.flac"))
     size = sum(f.stat().st_size for f in files)
-    drift = abs((me.get("offset", 0) or 0) - (them.get("offset", 0) or 0))
+    drift = abs((me.get("offset", 0) or 0) - (them.get("offset", 0) or 0) - them_phase_s)
     # Me against Them for the same second said, over the last two minutes.
-    both = [me["starts"][j] - them["starts"][j] for j in me.get("starts", {})
+    both = [me["starts"][j] - them["starts"][j] + them_phase_s for j in me.get("starts", {})
             if j in them.get("starts", {}) and j > length - 120]
     end_skew = sorted(both)[len(both) // 2] if both else 0.0
     growth = (st.get("peak_rss", 0) - st.get("rss_early", 0)) / 1e6
-    # A second "twice" whose tone a chunk cut runs through is a word split by
-    # the cut (Me and Them had no pause in common there: Me's drift moves its
-    # pauses off Them's), heard at the end of one chunk and the start of the
-    # next. Counted and reported; any other second twice is a failure.
+    # A second heard twice whose tone a chunk cut runs through is a word
+    # split by the cut (counted, as before each source had its own cuts);
+    # every second heard twice is a failure now.
     cuts = sorted({int(f.name.split("_")[1]) / 1000 for f in files})
     import bisect
 
@@ -879,15 +946,118 @@ def s_long(run: Run, hours: float):
     if code != 0 or note.get("status") != "ready":
         problems.append(f"exit {code}, status {note.get('status')}")
     for name, c in (("me", me), ("them", them)):
-        dup = [j for j in c["twice"] if j not in splits[name]]
-        if len(c["missing"]) > 3 or dup:
-            problems.append(f"{name} missing {len(c['missing'])}: {_brief(c['missing'])}, twice {_brief(dup)}")
+        if len(c["missing"]) > 3 or c["twice"]:
+            problems.append(f"{name} missing {len(c['missing'])}: {_brief(c['missing'])}, twice {_brief(c['twice'])}")
+    if abs(end_skew) > IN_STEP_S or drift > IN_STEP_S:
+        problems.append(f"Me and Them out of step: {end_skew:+.2f} s at the end, {drift:.2f} s on the whole")
     if growth > 300:
         problems.append(f"memory grew {growth:.0f} MB")
     return not problems, ("; ".join(problems) + "; " if problems else "") + \
         f"{len(lines)} lines, {len(files)} chunk files {size / 1e6:.0f} MB, peak RSS {st.get('peak_rss', 0) / 1e6:.0f} MB " \
         f"(+{growth:.0f} MB after the first quarter), Me/Them start offset {drift:.2f} s, Me after Them at the end {end_skew:+.2f} s, " \
         f"words split by a cut and heard twice: Me {len(splits['me'])}, Them {len(splits['them'])}"
+
+
+def s_never_pause_together(run: Run):
+    """Them's pauses never fall in Me's (their seconds half a second apart):
+    every cut finds one of them speaking. No word is split or lost."""
+    code = run.child({"length_s": 1200, "sources": ["mic", "system"], "them_phase_s": 0.5,
+                      "virtual_clock": True, "speed": 30.0, "timeout": 300,
+                      "settings": {"split_call_voices": False}}, timeout=600)
+    st = run.status()
+    note = run.note(st.get("note", ""))
+    lines = run.lines(st.get("note", ""))
+    problems = []
+    for side, phase in (("me", 0.0), ("them", 0.5)):
+        c = coverage(lines, side, 1200 - 2)
+        if c["twice"] or len(c["missing"]) > 2:
+            problems.append(f"{side} twice {_brief(c['twice'])}, missing {_brief(c['missing'])}")
+    if code != 0 or note.get("status") != "ready":
+        problems.append(f"exit {code}, status {note.get('status')}")
+    return not problems, "; ".join(problems) or f"{len(lines)} lines, every second of each side once"
+
+
+def s_empty_once(run: Run):
+    """The first answer comes back with no words for a chunk with speech:
+    asked again (the other provider), nothing missing, nothing said wrong."""
+    run.control(empty_once=True)
+    code = run.child({"length_s": 90})
+    st = run.status()
+    ok, detail = check_meeting(run, st["note"], 89)
+    return ok and code == 0, detail
+
+
+def s_empty_chunk(run: Run):
+    """One chunk comes back with no words every time: tried again, then set
+    aside like a refused chunk, with a line saying which stretch couldn't
+    be transcribed; the rest of the meeting is all there."""
+    run.control(empty_tone="me 040")
+    code = run.child({"length_s": 120, "after_stop": [{"wait": 1, "set": {}, "retry": True}] * 4,
+                      "timeout": 60})
+    st = run.status()
+    lines = run.lines(st["note"])
+    missing = [ln["text"] for ln in lines if "couldn't be transcribed" in ln["text"]]
+    c = coverage(lines, "me", 119)
+    note = run.note(st["note"])
+    ok = code == 0 and len(missing) == 1 and len(c["missing"]) <= 30 and not c["twice"] and note["status"] == "ready"
+    return ok, f"lines say {missing}; me missing {len(c['missing'])} s ({_brief(c['missing'], 3)})"
+
+
+def _held_files(run: Run) -> list:
+    return sorted((run.dir / "held").glob("*/*.flac")) if (run.dir / "held").exists() else []
+
+
+def s_disk_full_spills(run: Run):
+    """The disk full for 15 minutes with a memory ceiling of 2 MB (a minute
+    of one source): the oldest held audio goes to the temporary folder and
+    the person is told; when there is room it all goes to its meeting."""
+    code = run.child({"length_s": 1000, "speed": 20.0, "held_ceiling_mb": 2, "timeout": 300,
+                      "events": [{"at": 30, "set": {"disk_full": True}},
+                                 {"at": 930, "set": {"disk_full": False}}]}, timeout=600)
+    st = run.status()
+    ok, detail = check_meeting(run, st["note"], 999)
+    told = any("temporary folder" in w for w in st.get("warnings", []))
+    left = _held_files(run)
+    return ok and code == 0 and told and not left and st.get("held_peak", 0) > 0, \
+        detail + f"; told: {told}; {st.get('held_peak', 0)} chunks went to the temporary folder, {len(left)} left there; " \
+        f"peak RSS {st.get('peak_rss', 0) / 1e6:.0f} MB"
+
+
+def s_disk_full_spill_then_kill(run: Run):
+    """The disk full, the oldest held audio in the temporary folder, then
+    kill -9: what was in memory is gone (nothing can keep it), but what went
+    to the temporary folder is found on the next start, in its place."""
+    proc = run.child({"length_s": 9999, "speed": 20.0, "held_ceiling_mb": 2,
+                      "events": [{"at": 30, "set": {"disk_full": True}}]}, wait=False)
+    st = run.wait_for(lambda s: s.get("heard_s", 0) >= 400, timeout=120)
+    if not st:
+        proc.kill()
+        return False, "never reached the kill point"
+    os.kill(proc.pid, signal.SIGKILL)
+    proc.wait()
+    spilled = len(_held_files(run))
+    run.control(disk_full=False)
+    code = run.child({"mode": "recover"})
+    note = run.note(st["note"])
+    c = coverage(run.lines(st["note"]), "me", 400)
+    kept_upto = max([j for j in range(0, 400) if all(k not in c["missing"] for k in range(1, j))] or [0])
+    # 2 MB in memory is about 62 s of one source: lost with the process.
+    ok = code == 0 and note["status"] == "ready" and not c["twice"] and spilled > 0 and kept_upto >= 400 - 62 - 30 \
+        and note["error"].startswith("Waffler closed while this was recording") and not _held_files(run)
+    return ok, f"{spilled} chunks in the temporary folder at the kill; every second kept up to {kept_upto} s of 400 s; " \
+               f"twice {_brief(c['twice'])}; says {note['error'][:60]!r}"
+
+
+def s_disk_full_nowhere(run: Run):
+    """The disk full and the temporary folder full too: the held audio stays
+    in memory past the ceiling, nothing is dropped, and the person is told."""
+    code = run.child({"length_s": 330, "speed": 20.0, "held_ceiling_mb": 1, "timeout": 300,
+                      "events": [{"at": 30, "set": {"disk_full": True, "held_full": True}},
+                                 {"at": 300, "set": {"disk_full": False, "held_full": False}}]}, timeout=600)
+    st = run.status()
+    ok, detail = check_meeting(run, st["note"], 329)
+    told = any("memory" in w.lower() for w in st.get("warnings", []))
+    return ok and code == 0 and told, detail + f"; told: {told}; peak RSS {st.get('peak_rss', 0) / 1e6:.0f} MB"
 
 
 def s_mic_unplugged(run: Run):
@@ -1167,6 +1337,9 @@ SCENARIOS = [
     ("quit during recording", "system", s_quit, True),
     ("3 h meeting, Me 100 ppm fast", "long meeting", lambda r: s_long(r, 3.0), False),
     ("30 min meeting, Me 100 ppm fast", "long meeting", lambda r: s_long(r, 0.5), True),
+    ("1 h meeting, Me 300 ppm fast, Them 200 ppm slow", "long meeting",
+     lambda r: s_long(r, 1.0, mic_ppm=300.0, system_ppm=-200.0), False),
+    ("Me and Them never pause together (20 min)", "long meeting", s_never_pause_together, True),
     ("microphone unplugged for 30 s", "devices", s_mic_unplugged, True),
     ("microphone fails to open at the start", "devices", s_mic_fails_to_open, True),
     ("both sources fail to open", "devices", s_both_fail, True),
@@ -1175,6 +1348,9 @@ SCENARIOS = [
     ("disk full for a minute while recording", "disk", s_disk_full_while_recording, True),
     ("disk full and service down, then both back", "disk", s_disk_full_and_service_down, True),
     ("disk full, then kill -9", "disk", s_disk_full_then_kill, False),
+    ("disk full 15 min, 2 MB ceiling: oldest to the temporary folder", "disk", s_disk_full_spills, True),
+    ("disk full, audio in the temporary folder, then kill -9", "disk", s_disk_full_spill_then_kill, False),
+    ("disk full and the temporary folder full too", "disk", s_disk_full_nowhere, True),
     ("database locked at Stop", "disk", s_db_locked_at_stop, True),
     ("database damaged before start", "disk", s_db_damaged, True),
     ("one waiting chunk corrupt", "disk", s_corrupt_chunk, False),
@@ -1189,6 +1365,8 @@ SCENARIOS = [
     ("network drop on every other request", "providers", s_network_drops, False),
     ("garbage answer once", "providers", s_garbage, True),
     ("one chunk refused every time", "providers", s_refused_chunk, True),
+    ("an answer with no words once (asked again)", "providers", s_empty_once, True),
+    ("one chunk answered with no words every time", "providers", s_empty_chunk, True),
     ("very slow service (6 s a request, chunks queue)", "providers", s_slow_service, False),
     ("notes writer down, back later", "providers", s_notes_down, True),
 ]
