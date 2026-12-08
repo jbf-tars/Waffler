@@ -355,11 +355,28 @@ def dictation_moved_on_message(platform: str, copied: bool):
             "They're in the Journal.")
 
 
-def superseded_kept_message():
+def superseded_kept_message(why: str = ""):
     """(heading, body) for a dictation that was not pasted because a newer
-    one started before its words were ready. They are in the Journal."""
-    return ("An earlier dictation wasn't pasted",
-            "You started a new one before it was ready, so its words are in the Journal.")
+    one started before its words were ready. They are in the Journal.
+
+    Since round two of the dictation audit such a dictation is pasted in its
+    turn (src/paste_order.py), so this is said only when it could not be:
+    ``why`` is "moved_on" (another app or window was in front by then),
+    "newer_first" (it was ready only after the newer one went in),
+    "waited" (the newer take ran on for minutes), "failed" (the paste did not
+    go in), or "" (the words were never meant to be typed: auto-paste off)."""
+    heading = "An earlier dictation wasn't pasted"
+    bodies = {
+        "moved_on": "Another app was in front by the time it could go in, so its words "
+                    "are in the Journal.",
+        "newer_first": "It was ready only after your next one went in, so its words are "
+                       "in the Journal.",
+        "waited": "Your next dictation went on for a long time, so its words are in the "
+                  "Journal.",
+        "failed": "It couldn't be pasted, so its words are in the Journal.",
+    }
+    return heading, bodies.get(why, "You started a new one before it was ready, so its words "
+                                    "are in the Journal.")
 
 
 def paste_timed_out_message(platform: str):

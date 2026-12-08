@@ -296,7 +296,7 @@ APP = (ROOT / "app.py").read_text(encoding="utf-8")
 
 def test_the_notice_is_raised_after_the_paste_and_the_history_save():
     process = APP[APP.index("    def _process(self"):]
-    paste = process.index("self.clipboard.paste_text")
+    paste = process.index("self._type_in_turn(")       # the paste (src/paste_order.py)
     saved = process.index("append_history_safely(item)")
     notice = process.index("self._announce_failover(run, _asr_info, gpt_usage)")
     assert paste < saved < notice, "after the words are pasted and saved"

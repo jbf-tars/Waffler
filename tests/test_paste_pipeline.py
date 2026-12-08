@@ -73,9 +73,16 @@ def test_a_paste_that_went_in_leaves_no_message_and_is_remembered(tmp_path, limi
 
 
 def test_the_paste_is_one_step_under_the_watchdog_not_a_copy_then_a_keystroke():
-    process = next(n for n in ast.walk(ast.parse((ROOT / "app.py").read_text(encoding="utf-8")))
+    tree = ast.parse((ROOT / "app.py").read_text(encoding="utf-8"))
+    process = next(n for n in ast.walk(tree)
                    if isinstance(n, ast.FunctionDef) and n.name == "_process")
-    src = ast.unparse(process)
+    # Since round two of the dictation audit the paste is made in its turn
+    # (src/paste_order.py): _process hands it to _type_in_turn, where it is
+    # still one bounded step.
+    in_turn = next(n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef) and n.name == "_type_in_turn")
+    assert "self._type_in_turn(" in ast.unparse(process)
+    src = ast.unparse(process) + ast.unparse(in_turn)
     assert "run.call(self.clipboard.paste_text" in src
     assert "auto_paste(" not in src and ".auto_paste" not in src
     assert "self.clipboard.paste_text(" not in src.replace("run.call(self.clipboard.paste_text", "")

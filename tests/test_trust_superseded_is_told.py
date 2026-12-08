@@ -62,13 +62,31 @@ def test_nothing_is_said_while_the_newer_take_is_recording(tmp_path, limits):
     assert HEADING not in _headings(p)
 
 
-def test_once_the_newer_take_is_over_it_says_where_the_words_are(tmp_path, limits):
+def test_once_the_newer_take_is_over_the_earlier_words_go_in(tmp_path, limits):
+    """Round two of the dictation audit (src/paste_order.py): the earlier
+    words are no longer kept out of the document. They go in the moment the
+    newer take's recording ends, before its own words, and nothing needs
+    saying (tests/test_trust2_paste_in_order.py has the rest)."""
     p = _superseded(tmp_path)
-    p.is_recording = False                 # the newer take's key came up and it went through
+    p.is_recording = False                 # the newer take's key came up
+    assert wait_for(lambda: p.clipboard.pastes == ["Ok so ship it on monday."], timeout=3)
+    time.sleep(0.3)
+    assert HEADING not in _headings(p)
+
+
+def test_when_the_earlier_words_cannot_go_in_it_says_where_they_are(tmp_path, limits, monkeypatch):
+    import text_context
+    from text_context import AppContext
+    front = {"app": AppContext("com.apple.mail", "Mail", "", "email")}
+    monkeypatch.setattr(text_context, "frontmost_app", lambda read_title=True: front["app"])
+    p = _superseded(tmp_path)
+    front["app"] = AppContext("com.apple.Notes", "Notes", "", "notes")
+    p.is_recording = False                 # the newer take's key came up, in another app
     assert wait_for(lambda: HEADING in _headings(p), timeout=3)
     [toast] = [t for t in p.overlay.toasts() if t.get("heading") == HEADING]
     assert "Journal" in toast["body"]
     assert toast["buttons"][0]["action"] == "open_journal"
+    assert p.clipboard.pastes == []
 
 
 def test_a_dictation_that_pasted_says_nothing_of_the_kind(tmp_path, limits):
