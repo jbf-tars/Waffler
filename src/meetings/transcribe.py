@@ -445,15 +445,49 @@ def unpacked(t: float, spans: list[tuple[float, float, float]], end: bool = Fals
     return said_at + min(max(t - packed_at, 0.0), length)
 
 
+# A line that starts this close to its stretch's last voice, or after it,
+# and ends in a later stretch, begins where that later stretch does.
+_AFTER_VOICE_S = 0.05
+
+
+def _words_begin(s: float, e: float, spans: list) -> float | None:
+    """Where a line of the voiced-only audio (_voiced_only) really begins,
+    when its start is misplaced, else None. Whisper starts a line where the
+    one before it ended: a reply said after a pause then starts after the
+    last voice of the stretch before (in its PACK_PAD_S of room, or in the
+    silence that stands for the pause), although its words are in the next
+    stretch. Put back at the stretch before it, "Exactly." said after a 6 s
+    pause was dated 6 s early, over the pause, and the speaker measure heard
+    the room in it (a speaker of its own: the integration check, 8 Dec 2026).
+    A stretch followed by another always has its full pad after its voice."""
+    k = 0
+    for i, sp in enumerate(spans):
+        if sp[0] <= s:
+            k = i
+        else:
+            break
+    if k + 1 >= len(spans):
+        return None
+    packed_at, _, length = spans[k]
+    voice_end = packed_at + length - PACK_PAD_S
+    if s >= voice_end - _AFTER_VOICE_S and e > spans[k + 1][0]:
+        return spans[k + 1][1]
+    return None
+
+
 def _times_back(raw, spans: list) -> list[dict]:
     """A model's segments for packed audio, with their times where the words
-    were said."""
+    were said; a line whose start fell after the last voice of a stretch, and
+    whose words are in a later one, begins there (_words_begin)."""
     if len(spans) == 1 and spans[0][0] == 0.0 and spans[0][1] == 0.0:
         return list(raw or [])
     out = []
     for seg in raw or []:
-        start = unpacked(float(_get(seg, "start", 0.0) or 0.0), spans)
-        end = max(start, unpacked(float(_get(seg, "end", 0.0) or 0.0), spans, end=True))
+        s, e = float(_get(seg, "start", 0.0) or 0.0), float(_get(seg, "end", 0.0) or 0.0)
+        start = _words_begin(s, e, spans)
+        if start is None:
+            start = unpacked(s, spans)
+        end = max(start, unpacked(e, spans, end=True))
         item = {"start": start, "end": end, "text": _get(seg, "text", "")}
         for key in ("avg_logprob", "no_speech_prob"):
             value = _get(seg, key)
