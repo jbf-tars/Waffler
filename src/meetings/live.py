@@ -232,18 +232,19 @@ def choose(settings: dict, backend=None) -> tuple[str, str]:
     return "", "setup"
 
 
-# What live words with a key cost beside the transcript, for the line under
-# the setting: measured on the benchmark's meetings (docs: the live-words
-# report), with the provider's billing (Groq counts at least 10 s a request).
-CLOUD_COST_TIMES = {"groq": 2.0, "openai": 1.0}
+# What live words with a key add to the transcript's cost, for the line under
+# the setting: measured on a benchmark meeting with a stood-in provider (the
+# live-words report): 30 requests against the transcript's 19, which Groq
+# bills at least 10 s each (+73%), and 161 s of audio against 403 s (+40%)
+# where every second is billed.
+CLOUD_COST_TIMES = {"groq": 0.75, "openai": 0.4}
 
 
 def cloud_cost_line(provider: str) -> str:
-    times = CLOUD_COST_TIMES.get(provider, 2.0)
+    share = CLOUD_COST_TIMES.get(provider, 0.75)
     name = {"groq": "Groq", "openai": "OpenAI"}.get(provider, "your provider")
-    if times <= 1.0:
-        return f"Short pieces go to {name} as people talk: about as much again as the transcript costs."
-    return f"Short pieces go to {name} as people talk: about {times:g} times what the transcript costs."
+    return (f"Short pieces go to {name} as people talk: about {int(round(share * 100))}% on top of "
+            f"what the transcript costs, from the same allowance.")
 
 
 # ── the computer ────────────────────────────────────────────────────────────
