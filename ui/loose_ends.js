@@ -269,7 +269,7 @@
       const d = drafts[it.id];
       if (!d) return '<p class="le-wait">Writing a draft…</p>';
       if (d.error) return `<p class="le-err" role="alert">${esc(d.error)}</p>`;
-      const note = d.how === 'model' ? 'Written by your writing model, from your own words. Nothing has been sent.'
+      const note = d.how === 'model' ? 'Drafted by your writing model. Check it and fill any [gaps] before you send it. Nothing has been sent.'
         : 'A simple start, made on this computer. Nothing has been sent.';
       const rows = Math.min(12, Math.max(5, String(d.text || '').split('\n').length + 2));
       return '<div class="le-draft">'

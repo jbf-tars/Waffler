@@ -744,8 +744,9 @@ def draft(iid: str) -> dict:
             where = _source_phrase(item)
             instruction = (f"Write a short follow-up message{to} about something I said I would do "
                            f"({_when_said(item)}{' ' + where if where else ''}): “{item['quote']}”. "
-                           "Two or three friendly sentences in my own voice, saying where it stands. Do not invent "
-                           "facts, dates or numbers: where one is needed, leave a gap in square brackets.")
+                           "Two or three friendly sentences in my own voice. You do not know how far I have got, "
+                           "so leave where it stands as a gap in square brackets, like [where it stands]. Do not "
+                           "invent facts, dates or numbers: where one is needed, leave a gap in square brackets.")
             try:
                 out = _ctx.try_command("", instruction)
             except Exception:  # noqa: BLE001
