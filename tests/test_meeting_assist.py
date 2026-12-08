@@ -115,7 +115,8 @@ def test_a_call_brings_one_offer_and_record_starts_a_meeting(env):
     env.assist.on_action(p.button["action"])
     assert env.ctl.started == 1 and env.hidden
     env.ticks(30)
-    assert len(env.shown) == 1                    # recording now: nothing more is offered
+    # Recording now: only "Tell them you're recording?" (src/meeting_notice.py), once.
+    assert [s[0] for s in env.shown] == [ma.OFFER_KIND, ma.NOTICE_OFFER_KIND]
 
 
 def test_not_now_only_hides(env):
@@ -163,6 +164,7 @@ def test_switched_off_offers_nothing_and_does_not_look(env):
 
 
 def test_call_ended_offers_finish_which_uses_the_controllers_stop(env):
+    env.store.set_settings({ma.NOTICE_SETTING: False})       # "Tell them?" has its own tests
     env.ctl.start()
     env.mic.append(ZOOM)
     env.ticks(5)

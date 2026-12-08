@@ -24,6 +24,13 @@ Two settings in settings.json, both read on every tick:
   meeting_calendar   "Use my calendar": off unless exactly true. Turned on,
                      macOS asks for calendar access the normal way (once).
 
+Let them know (src/meeting_notice.py): while a meeting records and a call
+app has the microphone, "Tell them you're recording?" is offered once, in
+the meeting's first ten minutes, unless the meetings engine's setting
+"notice_reminder" is off. Its button, and "Tell them" on the meeting bar,
+paste a short note where the person's cursor is (only into a text field,
+never pressing Return) or copy it. Nothing is ever sent by itself.
+
 Nothing about a meeting's title or its people is ever logged.
 """
 
@@ -36,10 +43,12 @@ from typing import Callable, Optional
 try:
     import call_watch as _cw
     import calendar_events as _cal
+    import meeting_notice as _notice
     import mic_users as _mic
 except ImportError:  # imported as src.meeting_assist
     from src import call_watch as _cw
     from src import calendar_events as _cal
+    from src import meeting_notice as _notice
     from src import mic_users as _mic
 
 DETECT_SETTING = "meeting_detection"
@@ -51,14 +60,22 @@ HEARD_LEVEL = 0.35          # a source's meter (0..1, -60..0 dBFS) at about -39 
 RECORD_ACTION = "meeting_record"
 FINISH_PREFIX = "meeting_finish:"
 NOT_NOW_ACTION = "meeting_not_now"
+NOTICE_ACTION = "meeting_notice"          # "Paste notice" on the pill, "Tell them" on the meeting bar
 
 OFFER_KIND = "meeting_call_offer"
 REMINDER_KIND = "meeting_reminder"
 FINISH_KIND = "meeting_finish_offer"
+NOTICE_OFFER_KIND = "meeting_notice_offer"
+NOTICE_DONE_KIND = "meeting_notice_done"
 
 OFFER_SECONDS = 20
 FINISH_SECONDS = 60
 REMINDER_SECONDS = 60
+NOTICE_SECONDS = 20
+NOTICE_DONE_SECONDS = 10
+NOTICE_WITHIN_S = 600                     # "Tell them?" is offered only this early in a meeting
+NOTICE_SETTING = "notice_reminder"        # the meetings engine's setting (src/meetings/store.py)
+NOTICE_HEADING = "Tell them you're recording?"
 
 FINISH_HEADINGS = {
     _cw.CALL_ENDED: "Call ended. Finish the meeting?",
@@ -130,6 +147,14 @@ def reminder(event, brief: str = "") -> tuple:
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
 
+def notice_offer() -> tuple:
+    """Let them know: the offer when a meeting of a call starts."""
+    return NOTICE_HEADING, ("Click in the call's chat, then press Paste notice. Waffler pastes a short note "
+                            "saying you're recording, and never sends it."), [
+        {"label": "Paste notice", "action": NOTICE_ACTION, "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
 class MeetingAssist:
     def __init__(self, controller, read_settings: Callable[[], dict],
                  show: Callable[..., None], hide: Callable[[], None] = lambda: None,
@@ -147,7 +172,10 @@ class MeetingAssist:
         self._run_later = run_later or (lambda fn: threading.Thread(target=fn, daemon=True,
                                                                     name="MeetingAssist").start())
         self.watch = _cw.CallWatch(clock=clock, own_pids=own_pids if own_pids is not None else _mic.own_pids())
+        self._own_pids = set(own_pids if own_pids is not None else _mic.own_pids())
         self._note_id: Optional[str] = None
+        self._note_since = 0.0                   # when this meeting was first seen recording
+        self._notice_offered: Optional[str] = None   # the meeting "Tell them?" was offered for
         self._shown_kind: Optional[str] = None   # the last pill shown: what "Not now" answers
         self._next_calendar = 0.0
         self._reminded: set = set()
@@ -227,6 +255,36 @@ class MeetingAssist:
         except Exception:  # noqa: BLE001
             return False
 
+    def _engine_settings(self) -> dict:
+        try:
+            return dict(self._ctl._service.store.settings())
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _call_going_on(self, holders) -> bool:
+        """Is a call app (or a browser) holding the microphone, as
+        src/call_watch.py tells them apart? Not Waffler, not a dictation app."""
+        try:
+            return any(_cw.classify(h, self._own_pids)[0] == _cw.CALL for h in holders or [])
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _offer_notice(self, note_id: str, holders) -> None:
+        """Let them know: offered once a meeting, early on, during a call,
+        unless the person turned the reminder off."""
+        if self._notice_offered == note_id or self._clock() - self._note_since > NOTICE_WITHIN_S:
+            return
+        if not self._call_going_on(holders):
+            return
+        if self._engine_settings().get(NOTICE_SETTING, True) is False:
+            self._notice_offered = note_id
+            return
+        self._notice_offered = note_id
+        heading, body, buttons = notice_offer()
+        self._show(NOTICE_OFFER_KIND, heading, body, buttons, NOTICE_SECONDS)
+        self._shown_kind = NOTICE_OFFER_KIND
+        self._log("[meetings] offered to tell the others on the call")
+
     def tick(self) -> None:
         settings = self._settings() or {}
         detect = detection_on(settings)
@@ -234,8 +292,11 @@ class MeetingAssist:
         recording, note_id = bool(state.get("recording")), state.get("note_id")
         if recording and note_id and note_id != self._note_id:
             self._started(note_id, settings)
+            self._note_since = self._clock()
         self._note_id = note_id if recording else None
         holders = self._holders() if (detect or recording) else []
+        if recording and note_id:
+            self._offer_notice(note_id, holders)
         events = self.watch.tick(holders, recording=recording, note_id=note_id, enabled=detect,
                                  heard=recording and self._heard())
         for event in events:
@@ -256,7 +317,7 @@ class MeetingAssist:
     @staticmethod
     def owns(action) -> bool:
         a = str(action or "")
-        return a in (RECORD_ACTION, NOT_NOW_ACTION) or a.startswith(FINISH_PREFIX)
+        return a in (RECORD_ACTION, NOT_NOW_ACTION, NOTICE_ACTION) or a.startswith(FINISH_PREFIX)
 
     def on_action(self, action: str) -> None:
         self._hide()
@@ -268,6 +329,24 @@ class MeetingAssist:
         elif action.startswith(FINISH_PREFIX):
             note_id = action[len(FINISH_PREFIX):]
             self._run_later(lambda: self._finish(note_id))
+        elif action == NOTICE_ACTION:
+            self._run_later(self.let_them_know)
+
+    def let_them_know(self) -> dict:
+        """The person clicked "Paste notice" (the pill) or "Tell them" (the
+        meeting bar): the note goes where their cursor is, when that is safe,
+        or onto the clipboard (src/meeting_notice.py); the pill says which.
+        The words are never logged."""
+        try:
+            words = _notice.text(self._engine_settings())
+            result = _notice.let_them_know(words)
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[meetings] notice not given: {type(e).__name__}")
+            result = {"done": _notice.FAILED, "why": "error"}
+        heading, body = _notice.said(result)
+        self._show(NOTICE_DONE_KIND, heading, body, [], NOTICE_DONE_SECONDS)
+        self._log(f"[meetings] notice {result.get('done')}{' (' + result['why'] + ')' if result.get('why') else ''}")
+        return result
 
     def _record(self) -> None:
         if self._ctl.state().get("recording"):

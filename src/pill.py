@@ -323,6 +323,14 @@ TABLE = (
          _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     _Row(re.compile(r"^.{1,40} Finish( the meeting)?\?$"), ASK, lambda m, _b: m.group(0), "Finish",
          _from_caller("meeting_finish:"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    # Let them know (src/meeting_notice.py): offered once early in a meeting
+    # of a call. "Paste notice" pastes a short note where the cursor is (a
+    # text field only, Return never pressed) or copies it; then one of the
+    # two tips below says which. Left alone it goes and nothing changes.
+    _Row("Tell them you're recording?", ASK, "Tell them you’re recording?", "Paste notice",
+         _from_caller("meeting_notice"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    _Row("Notice pasted", TIP, "Pasted. Press Return to send"),
+    _Row("Notice copied", TIP, "Copied. Paste it in the chat"),
 
     # ── Problem ──
     _Row("We couldn't hear you", PROBLEM, "Didn’t hear you", "Mic", MIC_ACTION),

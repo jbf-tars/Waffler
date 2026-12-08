@@ -196,6 +196,11 @@ _REGISTRY = (
     Kind("meeting_call_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),
+    # Let them know (src/meeting_notice.py): "Tell them you're recording?"
+    # once early in a meeting of a call (its own switch in Settings), and
+    # what became of the note after a click (pasted, or copied to paste).
+    Kind("meeting_notice_offer", INFO, hold_s=20),
+    Kind("meeting_notice_done", INFO, hold_s=10),
 )
 KINDS: Dict[str, Kind] = {k.id: k for k in _REGISTRY}
 
