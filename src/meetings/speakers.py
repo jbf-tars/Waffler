@@ -1111,6 +1111,53 @@ def _words(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", text.lower()))
 
 
+# The two ways a transcript shows a name plainly (SUGGEST_SYSTEM), checked in
+# code too: the model was right to quote "Thanks Tom", wrong to say the voice
+# saying it was Tom (8 Dec 2026). In _words() form: "I'm" is "i m".
+_SELF_NAMING = (r"\b(?:i m|i am|im|this is|it s|its|my name is|my name s|call me)\s+{n}\b"
+                r"|\b{n}\s+(?:here|speaking)\b")
+
+
+def _who_said_name(segs, quote_words: str, name: str):
+    """(index of the line in which the quote says the name, or None)."""
+    first = name.split()[0]
+    starts, plain = [], ""
+    for i, s in enumerate(segs):
+        if i:
+            plain += " "
+        starts.append(len(plain))
+        plain += _words(s["text"])
+    at = plain.find(quote_words)
+    m = re.search(r"\b" + re.escape(first) + r"\b", quote_words)
+    if at < 0 or not m:
+        return None
+    where = at + m.start()
+    idx = None
+    for i, start in enumerate(starts):
+        if start <= where:
+            idx = i
+    return idx
+
+
+def _name_fits_who_said_it(table: dict, segs, idx, sid: str, name: str) -> bool:
+    """True when the line naming `name` shows `sid` is that person: `sid`
+    names itself there ("Priya here"), or someone else names the person and
+    `sid` is the next voice to speak. A voice saying "Thanks Tom" is talking
+    to Tom, so it is not offered as Tom."""
+    if idx is None:
+        return False
+    said_by = _root(table, segs[idx].get("speaker") or "")
+    first = re.escape(_words(name).split()[0])
+    if said_by == sid:
+        return bool(re.search(_SELF_NAMING.format(n=first), _words(segs[idx]["text"])))
+    for nxt in segs[idx + 1:]:
+        who = _root(table, nxt.get("speaker") or "")
+        if who == said_by and who:
+            continue                                  # the same voice still talking
+        return who == sid
+    return False
+
+
 def suggest_from_transcript(store, note_id: str, ask) -> int:
     """Ask the notes' writer (`ask(system, user) -> text`) which numbered
     voices introduce themselves or are answered by name. Each answer must
@@ -1122,6 +1169,7 @@ def suggest_from_transcript(store, note_id: str, ask) -> int:
     if not unnamed:
         return 0
     segs = store.segments(note_id)
+    table = rows(store, note_id)
     text = store.transcript_text(note_id)[:_MAX_TRANSCRIPT]
     invited = page["speaker_picks"]
     user = (("People invited: " + ", ".join(invited) + "\n\n") if invited else "") + "Transcript:\n" + text
@@ -1149,7 +1197,10 @@ def suggest_from_transcript(store, note_id: str, ask) -> int:
             if _words(full).split()[:1] == _words(name).split()[:1]:
                 name = full
                 break
-        seg_id = next((s["id"] for s in segs if (w := _words(s["text"])) and (w in q or q[:40] in w)), "")
+        idx = _who_said_name(segs, q, _words(name))
+        if not _name_fits_who_said_it(table, segs, idx, sid, name):
+            continue                                   # e.g. "Thanks Tom" from the voice offered as Tom
+        seg_id = segs[idx]["id"]
         _hint(store, note_id, sid, name, "said", quote.strip(), seg_id)
         offered += 1
     return offered

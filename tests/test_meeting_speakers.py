@@ -451,3 +451,31 @@ def test_a_renamed_line_of_the_notes_keeps_its_link_to_the_transcript(store):
     S.rename(store, note["id"], "s2", "Priya")
     got = links.for_note(store, note["id"])
     assert list(got) == [links.line_key("Priya will send the deck.")] and got[list(got)[0]][0]["id"] == segs[1]["id"]
+
+
+def test_a_voice_that_says_a_name_is_not_offered_as_that_person(store):
+    """"Thanks Tom" is said TO Tom: the voice saying it is not Tom, and a
+    voice that names someone is only that person when it introduces itself
+    (8 Dec 2026: a made-up picture showed the mistake the code allowed)."""
+    note = store.create_note("Call")
+    audio, lines = talk((1, 5), (2, 5), (3, 5), (2, 5))
+    lines[0]["text"] = "So can we still launch on the fourteenth?"
+    lines[1]["text"] = "Thanks Tom. It gives us room to plan."
+    lines[2]["text"] = "Priya, what do you need from design?"
+    lines[3]["text"] = "Just the final copy by Friday."
+    S.label_chunk(store, note["id"], {"system": lines}, {"system": [(0, audio)]}, settings={},
+                  embedder_=FakeVoice())
+    store.add_segments(note["id"], lines)
+    S.settle(store, note["id"])
+
+    def ask(system, user):
+        return json.dumps([
+            {"speaker": "Speaker 2", "name": "Tom", "line": "Thanks Tom. It gives us room"},     # says it TO Tom
+            {"speaker": "Speaker 3", "name": "Priya", "line": "Priya, what do you need"},        # asks Priya
+            {"speaker": "Speaker 2", "name": "Priya", "line": "Priya, what do you need from design? Just the final copy"}])
+    assert S.suggest_from_transcript(store, note["id"], ask) == 1
+    page = {s["id"]: s for s in S.for_page(store, note["id"])["speakers"]}
+    assert [h["name"] for h in page["s2"]["hints"]] == ["Priya"]       # answered straight after being asked
+    assert page["s2"]["hints"][0]["segment_id"] == store.segments(note["id"])[2]["id"]
+    assert page["s3"]["hints"] == []
+    assert all(h["name"] != "Tom" for s in page.values() for h in s["hints"])
