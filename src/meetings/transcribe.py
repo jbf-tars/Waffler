@@ -840,8 +840,11 @@ def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: li
             last = e
             continue
         segs = clean_segments(raw, audio)
+        # Where it went (route.py): this provider heard the audio, whether or
+        # not its answer had words (Plus and the model here are named the same
+        # way), so a chunk asked again another way names both.
+        _route.heard_by(provider)
         if not _heard_nothing(raw, segs, audio):
-            _route.heard_by(provider)           # where it went (route.py)
             return segs
         empty.append(provider)
         if len(empty) >= 2 or not again:
