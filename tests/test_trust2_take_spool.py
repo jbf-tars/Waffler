@@ -72,7 +72,7 @@ class Recorder:
 def test_what_is_recorded_goes_to_disk_in_whole_pieces(tmp_path):
     rec = Recorder(chunks_of(voice(1.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read, info={"app": "Notes"})
-    assert spool.open()
+    assert spool.prepare()
     assert spool.flush() == 2 * RATE                     # one second of 16-bit samples
     rec.chunks += chunks_of(voice(0.5))
     assert spool.flush() == RATE
@@ -88,7 +88,7 @@ def test_the_pieces_come_back_as_the_whole_take_in_order(tmp_path):
     audio = voice(2.3)
     rec = Recorder()
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     for piece in chunks_of(audio, 4000):                 # a piece at a time, as the take goes on
         rec.chunks.append(piece)
         spool.flush()
@@ -100,7 +100,7 @@ def test_the_pieces_come_back_as_the_whole_take_in_order(tmp_path):
 def test_a_piece_cut_short_by_the_crash_is_left_out(tmp_path):
     rec = Recorder(chunks_of(voice(1.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     (spool.path / "seg-000002.pcm.part").write_bytes(b"\x01\x02" * 500)   # the write the crash cut off
     wav, _m = take_spool.assemble(tmp_path, spool.take_id)
@@ -110,7 +110,7 @@ def test_a_piece_cut_short_by_the_crash_is_left_out(tmp_path):
 def test_a_newer_take_is_never_mixed_in(tmp_path):
     rec = Recorder(chunks_of(voice(0.5)), session=3)
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     assert spool.flush() > 0
     rec.session = 4                                     # the key came up and a new take began
     rec.chunks = chunks_of(voice(2.0))
@@ -122,7 +122,7 @@ def test_a_newer_take_is_never_mixed_in(tmp_path):
 def test_the_end_of_the_take_stops_the_writing(tmp_path):
     rec = Recorder(chunks_of(voice(0.5)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     rec.recording = False
     assert spool.flush() is None
 
@@ -130,13 +130,13 @@ def test_the_end_of_the_take_stops_the_writing(tmp_path):
 def test_discard_removes_the_folder_and_a_late_open_makes_none(tmp_path):
     rec = Recorder(chunks_of(voice(0.5)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     spool.discard()
     assert take_spool.pending(tmp_path) == []
     late = take_spool.TakeSpool(tmp_path, rec.read)
     late.discard()                                       # the key came up before the folder was made
-    assert late.open() is False and take_spool.pending(tmp_path) == []
+    assert late.prepare() is False and take_spool.pending(tmp_path) == []
 
 
 def test_the_writer_thread_writes_while_the_take_goes_on(tmp_path):
@@ -154,7 +154,7 @@ def test_a_folder_it_cannot_make_is_not_a_failed_take(tmp_path):
     take_spool.folder(tmp_path).write_text("a file where the folder should be")
     logged = []
     spool = take_spool.TakeSpool(tmp_path, Recorder().read, log=logged.append)
-    assert spool.open() is False
+    assert spool.prepare() is False
     assert spool.flush() is None
     assert any("not written to disk" in line for line in logged)
 
@@ -163,7 +163,7 @@ def test_a_full_disk_mid_take_stops_the_writing_quietly(tmp_path, monkeypatch):
     rec = Recorder(chunks_of(voice(0.5)))
     logged = []
     spool = take_spool.TakeSpool(tmp_path, rec.read, log=logged.append)
-    spool.open()
+    spool.prepare()
 
     def full(path, data):
         raise OSError(28, "No space left on device")
@@ -316,7 +316,7 @@ def test_a_crash_mid_take_comes_back_as_a_not_sent_card_with_its_audio(pipe, tmp
 def test_a_crash_right_after_the_press_makes_no_card(pipe, tmp_path):
     rec = Recorder([np.zeros(1024, np.int16)])           # the pre-roll's quiet, nothing said
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     assert pipe.ns["_recover_spooled_takes"]() == 0
     assert history(pipe) == [] and take_spool.pending(tmp_path) == []
@@ -333,7 +333,7 @@ def test_with_recent_recordings_off_nothing_is_written(pipe, tmp_path):
 def test_with_recent_recordings_turned_off_since_a_left_take_is_deleted_not_recovered(pipe, tmp_path):
     rec = Recorder(chunks_of(voice(2.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     _settings(tmp_path, keep_recent_audio=False)
     assert pipe.ns["_recover_spooled_takes"]() == 0
@@ -345,7 +345,7 @@ def test_a_take_the_marker_already_brought_back_is_not_brought_back_twice(pipe, 
     # and the spool was still there for that instant.
     rec = Recorder(chunks_of(voice(2.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     import recent_audio
     kept = recent_audio.keep(tmp_path, H.speech_wav(2.0), {})
@@ -359,7 +359,7 @@ def test_a_take_the_marker_already_brought_back_is_not_brought_back_twice(pipe, 
 def test_delete_them_now_takes_the_spool_too(pipe, tmp_path):
     rec = Recorder(chunks_of(voice(1.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     assert take_spool.delete_all(tmp_path) == 1
     # It lives in the recent recordings' folder, so "Delete all my data"
@@ -374,7 +374,7 @@ def test_delete_them_now_takes_the_spool_too(pipe, tmp_path):
 def test_delete_them_now_in_settings_removes_a_left_take(pipe, tmp_path):
     rec = Recorder(chunks_of(voice(1.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     assert pipe._delete_spooled_takes() == 1
     assert take_spool.pending(tmp_path) == []
@@ -385,7 +385,7 @@ def test_a_spool_folder_does_not_count_as_a_recent_recording(tmp_path):
     recent_audio.keep(tmp_path, H.speech_wav(0.5), {})
     rec = Recorder(chunks_of(voice(1.0)))
     spool = take_spool.TakeSpool(tmp_path, rec.read)
-    spool.open()
+    spool.prepare()
     spool.flush()
     assert len(recent_audio.files(tmp_path)) == 1
     assert recent_audio.summary(tmp_path, {})["count"] == 1

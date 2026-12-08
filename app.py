@@ -159,6 +159,7 @@ from style_openai import OpenAIStyler
 from clipboard import ClipboardManager
 import pasteboard as _pasteboard
 import paste_order as _paste_order
+import provider_link as _provider_link
 import text_context as _text_context
 from overlay import RecordingOverlay
 from permissions_manager import PermissionsManager
@@ -8136,6 +8137,9 @@ class WafflerPipeline:
         if blocker is not None:
             refuse(blocker)             # outside the gate: it shows a message
             return
+        # Connect to the providers now, while the person speaks, so the
+        # requests leave the moment the key comes up (src/provider_link.py).
+        self._warm_connections()
         # Capture focused window BEFORE overlay takes focus
         self._prev_window = self.clipboard.get_focused_window()
         # And the app in front, for the Journal and for the clean-up
@@ -8523,6 +8527,9 @@ class WafflerPipeline:
         # A take whose key-up never came, or that hears nothing for long, is
         # stopped (src/take_guard.py).
         guard = self._new_take_guard()
+        # A take longer than the providers' kept connection connects again
+        # now and then (src/provider_link.py).
+        next_warm = _time.monotonic() + _provider_link.WARM_EVERY_S
         while self.is_recording and self._recording_session == session:
             lvl = self.audio.get_level()
             try:
@@ -8535,6 +8542,10 @@ class WafflerPipeline:
             if mic is not None and mic.tick(press) == _mic_supervisor.LOST:
                 break
 
+            if _time.monotonic() >= next_warm:
+                next_warm += _provider_link.WARM_EVERY_S
+                self._warm_connections()
+
             if guard is not None:
                 try:
                     # A paused take is quiet on purpose: not silence.
@@ -8546,6 +8557,40 @@ class WafflerPipeline:
                     break
 
             _time.sleep(0.033)  # ~30 fps
+
+    def _warm_connections(self):
+        """Connect to the speech and the clean-up provider now, each on a
+        thread of its own, so their requests leave the moment the key comes
+        up instead of first opening a connection (src/provider_link.py; round
+        two of the dictation audit). Not the clean-up when it is off, nor
+        when Waffler Plus does both. Never raises, never waits."""
+        transcriber = getattr(self, "transcriber", None)
+        styler = getattr(self, "styler", None)
+
+        def speech():
+            try:
+                transcriber.warm_connection()
+            except Exception:
+                pass
+
+        def cleanup():
+            try:
+                plus = getattr(transcriber, "_plus_would_take_it", None)
+                if plus is not None and plus():
+                    return
+                if _style_layer.cleanup_is_off(self._read_settings()):
+                    return
+                styler.warm_connection()
+            except Exception:
+                pass
+
+        for target, who in ((speech, transcriber), (cleanup, styler)):
+            if who is None or not hasattr(who, "warm_connection"):
+                continue
+            try:
+                threading.Thread(target=target, daemon=True, name="WarmConnection").start()
+            except RuntimeError:
+                pass
 
     def _new_take_guard(self):
         """The watch over the take that has just begun (src/take_guard.py):

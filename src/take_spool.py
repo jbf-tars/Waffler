@@ -169,7 +169,7 @@ class TakeSpool:
     def path(self) -> Optional[Path]:
         return self._dir
 
-    def open(self) -> bool:
+    def prepare(self) -> bool:
         """Make the folder and its ``take.json``. False when it could not be
         made (the take then records as it always did), or when the take was
         already over and the spool discarded."""
@@ -209,7 +209,7 @@ class TakeSpool:
             return False
 
     def _run(self) -> None:
-        if not self.open():
+        if not self.prepare():
             return
         while not self._stop.wait(self._interval):
             if self.flush() is None:

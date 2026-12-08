@@ -50,6 +50,7 @@ import mic_supervisor  # noqa: E402
 import net_health  # noqa: E402
 import notifier  # noqa: E402
 import paste_order  # noqa: E402
+import provider_link  # noqa: E402
 import pasteboard  # noqa: E402
 import pipeline_watchdog as pw  # noqa: E402
 import privacy_data  # noqa: E402
@@ -159,6 +160,8 @@ PIPELINE_METHODS = (
     "_turns", "_type_in_turn", "_paste_later", "_target_gone",
     # A take whose key-up was missed, or left running in silence (src/take_guard.py).
     "_new_take_guard", "_end_runaway_take", "_say_stopped_listening",
+    # The providers connected while the person speaks (src/provider_link.py).
+    "_warm_connections",
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
@@ -524,7 +527,8 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         _recent_audio=recent_audio, _cleanup_pause=cleanup_pause, _privacy=privacy_data,
         _snippets=snippets, _style_layer=style_layer, _languages=languages,
         _set_cleanup_pause=page.pauses.append,
-        _pasteboard=pasteboard, _paste_order=paste_order, _mac_perms=mac_permissions,
+        _pasteboard=pasteboard, _paste_order=paste_order, _provider_link=provider_link,
+        _mac_perms=mac_permissions,
         _notifier=notifier, _pill=pill, _sound_cues=sounds, _hold_hint=hold_hint,
         hold_hint_message=user_messages.hold_hint_message,
         _history_ids=history_ids, _history_meta=history_meta, _history_ops=history_ops,

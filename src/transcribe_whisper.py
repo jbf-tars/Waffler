@@ -38,6 +38,14 @@ try:
     import net_health as _nh
 except ImportError:  # imported as src.transcribe_whisper
     from src import net_health as _nh
+try:
+    import provider_link as _link
+except ImportError:  # imported as src.transcribe_whisper
+    from src import provider_link as _link
+try:
+    import openai as _openai_mod
+except Exception:  # noqa: BLE001 - the OpenAI class above is what matters
+    _openai_mod = None
 
 # Speech to text on this computer (the model, its download, the engines). It
 # imports no engine until a transcription is asked of it.
@@ -2949,8 +2957,12 @@ class WhisperTranscriber:
             p for p in _normalize_transcriber_order(provider_order)
             if p in ("groq", "openai")
         ]
+        # Each client keeps an idle connection for _link.KEEPALIVE_S, and is
+        # connected at key-down (warm_connection), so a dictation's request
+        # leaves the moment the key comes up (src/provider_link.py).
         self.client  = (
-            OpenAI(api_key=api_key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0)
+            OpenAI(api_key=api_key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0,
+                   **_link.client_kwargs(_openai_mod))
             if api_key else None
         )
         self._groq_client = None
@@ -2967,7 +2979,8 @@ class WhisperTranscriber:
         # Try Groq first (fastest cloud option)
         if groq_api_key and _groq_mod:
             self._groq_client = _groq_mod.Groq(
-                api_key=groq_api_key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0
+                api_key=groq_api_key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0,
+                **_link.client_kwargs(_groq_mod)
             )
             self._backend = "groq"
             print("⚡ Transcription: Groq Whisper (fastest)")
@@ -3281,6 +3294,47 @@ class WhisperTranscriber:
         except Exception:
             return False
 
+    def warm_connection(self) -> str:
+        """Connect to the provider a dictation made now would go to first,
+        while the take is still being recorded, so its request leaves the
+        moment the key comes up (src/provider_link.py). Nothing for the model
+        on this computer, for Waffler Plus (it is reached on a connection of
+        its own for each request), for a provider in its pause, or within
+        provider_link.WARM_MIN_GAP_S of the last attempt. Returns the provider
+        connected ("" for none). Never raises; the caller runs it on a thread
+        of its own, so it is never on the dictation's way."""
+        try:
+            if self._refresh_backend() in LOCAL_BACKENDS:
+                return ""
+            if self._plus_would_take_it():
+                return ""
+            order = getattr(self, "_cloud_order", None) or ["groq", "openai"]
+            sole = not (self._has_client("groq") and self._has_client("openai"))
+            now = time.monotonic()
+            prov = next((p for p in order if self._has_client(p)
+                         and (sole or now >= self._skip_until(p))), None)
+            if prov is None:
+                return ""
+            gate = self.__dict__.setdefault("_warm_gate", _link.WarmGate())
+            if not gate.due(prov):
+                return ""
+            client = self._groq_client if prov == "groq" else self.client
+            model = "whisper-large-v3" if prov == "groq" else self.model
+            answered = _link.warm(client, model)
+            _wlog(f"[net] speech: connected to {prov} ahead of the take"
+                  + ("" if answered else " (no answer)"))
+            return prov
+        except Exception:  # noqa: BLE001 - a warm-up must never cost anything
+            return ""
+
+    def _plus_would_take_it(self) -> bool:
+        """Would a dictation made now go through Waffler Plus? Never raises."""
+        try:
+            acct = _account()
+            return bool(acct.plus_chosen()) and acct.plus_state() not in ("signed_out", "ended")
+        except Exception:
+            return False
+
     def _has_client(self, prov: str) -> bool:
         if prov == "groq":
             return getattr(self, "_groq_client", None) is not None
@@ -3292,7 +3346,8 @@ class WhisperTranscriber:
         old one earned; an empty one leaves Groq out."""
         key = (key or "").strip()
         self.groq_api_key = key
-        self._groq_client = (_groq_mod.Groq(api_key=key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0)
+        self._groq_client = (_groq_mod.Groq(api_key=key, timeout=_TRANSCRIBE_TIMEOUT_S, max_retries=0,
+                                            **_link.client_kwargs(_groq_mod))
                              if key and _groq_mod else None)
         self._groq_skip_until = 0.0
         provider = "groq" if self._groq_client is not None else "api"
