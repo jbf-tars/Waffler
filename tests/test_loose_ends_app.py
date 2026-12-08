@@ -247,7 +247,12 @@ def test_switched_back_on_it_never_reads_what_was_said_while_it_was_off(app):
 # ── the window's one call ───────────────────────────────────────────────────
 
 def test_view_answer_and_settings(app):
-    A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank today."})
+    # The dictation is in the Journal, as it always is when the hook runs: the
+    # sweep that "view" may start in the background drops a promise whose
+    # dictation is gone, which made this test fail now and then (8 Dec 2026).
+    entry = {"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank today."}
+    write_history([entry])
+    A._scan_dictation(entry)
     v = A.handle("view")
     assert v["ok"] and v["on"] and v["open"] == 1
     [row] = v["groups"]["today"]
