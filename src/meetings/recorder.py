@@ -156,41 +156,59 @@ def _own_pause(audio: np.ndarray, at: int, lo: int, hi: int) -> int:
 # samples as the meeting's clock put the two sides' lines a second apart at
 # the end of a long meeting, a quick answer before its question. So each
 # source is kept on the computer's own clock, which every source shares
-# (time.monotonic): its lead on that clock (where its audio ends, against
-# where the clock says the meeting is) is taken every DRIFT_WINDOW_S, at its
-# highest in the window, which jitter in delivery cannot raise; once it has
-# moved DRIFT_DEADBAND_S from where it settled (DRIFT_SETTLE_S after it
-# opened), its audio is played that little faster or slower (DRIFT_FIX at
-# most, a tenth of a percent: no one hears it and no word changes) until it
-# is back. Smoothly, never a sample dropped or doubled: a jump in the wave a
-# few dozen times a second puts a buzz beside every tone. A lead that
-# moves faster than any device clock runs off (DRIFT_MAX_PPM, with
-# DRIFT_SLACK_S for jitter) is a jump, not a clock: a gap filled with
-# silence, a stall, a moment of audio lost, a test's own fast source. It is
-# taken as the new normal and nothing is fixed.
+# (time.monotonic).
+#
+# What is measured is the source's lead on that clock (where its audio ends,
+# against where the clock says the meeting is), at its highest in each
+# DRIFT_WINDOW_S (the least delayed moment). That moves for two reasons:
+# the device's clock (a steady trend, a few milliseconds a minute) and the
+# way audio arrives (blocks of 64 ms, timers in 15.6 ms steps, a helper late
+# for a moment, a thread put aside): tens of milliseconds either way, with
+# no trend. The first is drift; the second never is. So drift is a trend: a
+# line through the windows of up to DRIFT_HISTORY_S (Theil-Sen: the median of
+# the slopes between them, which a few odd windows cannot move), trusted
+# only over DRIFT_MIN_SPAN_S or more and when its slope is DRIFT_SURE of its
+# own standard errors, and DRIFT_MIN_PPM, away from none. The correction
+# follows that line, never a window: once it says the source has moved
+# DRIFT_DEADBAND_S, the audio is played that little faster or slower
+# (DRIFT_FIX at most, a tenth of a percent: no one hears it, no word moves),
+# smoothly, until it is back. A window far off the line twice running
+# (DRIFT_JUMP_S: a gap filled with silence, a second of audio lost, a stall)
+# starts a new line from there; what was corrected stays corrected. A slope
+# beyond any clock (DRIFT_MAX_PPM: a test's own fast source) is not a clock,
+# and nothing is corrected.
 DRIFT_SETTLE_S = 10.0
 DRIFT_WINDOW_S = 5.0
+DRIFT_HISTORY_S = 900.0
+DRIFT_MIN_SPAN_S = 180.0
+DRIFT_SURE = 5.0
+DRIFT_MIN_PPM = 20.0
+DRIFT_MAX_PPM = 1000.0
 DRIFT_DEADBAND_S = 0.02
 DRIFT_DONE_S = 0.002
-DRIFT_MAX_PPM = 1000.0
-DRIFT_SLACK_S = 0.05
+DRIFT_JUMP_S = 0.25
 DRIFT_FIX = 0.001
 
 
 class _Drift:
-    """One source's lead on the computer's clock, and what is owed to keep
-    it where it settled."""
+    """One source's drift on the computer's clock, as a trend, and what is
+    owed to keep it where it opened."""
 
     def __init__(self, now: float):
         self.since = now                  # when it opened (or opened again)
-        self.base: float | None = None    # the lead it settled at, seconds
         self.top: float | None = None     # this window's highest lead
         self.window_end = now + DRIFT_WINDOW_S
-        self.last = 0.0                   # its clock's drift at the last window, seconds
-        self.last_at = now
+        self.points: list[tuple[float, float]] = []   # (when, its own lead: what was fixed taken out)
+        self.line: tuple[float, float] | None = None   # (slope s/s, intercept s) through the points
+        self.sigma = 0.0                  # the scatter around that line, seconds
+        self.trusted = False              # the line is clearly a clock, not scatter
+        self.trend_at = None              # when this line's points began
+        self.trend_fixed = 0              # `fixed` then
+        self.ref: float | None = None     # the device's own lead then, from the first line through it
+        self.strikes = 0
         self.owed = 0.0                   # samples still to take out (+) or put in (-)
         self.carry = 0.0
-        self.fixed = 0                    # samples put in (+) or taken out (-) since `base`
+        self.fixed = 0                    # samples put in (+) or taken out (-) since it opened
         self.fixing = False
 
     def note(self, lead_s: float, now: float) -> None:
@@ -200,19 +218,68 @@ class _Drift:
             return
         top, self.top = self.top, None
         self.window_end = now + DRIFT_WINDOW_S
-        if self.base is None:
-            if now - self.since >= DRIFT_SETTLE_S:
-                self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+        if now - self.since < DRIFT_SETTLE_S:
             return
-        drift = top - self.base - self.fixed / RATE        # the device's clock against the computer's
-        if abs(drift - self.last) > DRIFT_MAX_PPM * 1e-6 * (now - self.last_at) + DRIFT_SLACK_S:
-            self.base, self.fixed, self.last, self.last_at = top, 0, 0.0, now
+        own = top - self.fixed / RATE                     # the device's own lead, corrections taken out
+        if self.points and abs(own - self._expected(now)) > max(DRIFT_JUMP_S, 6.0 * self.sigma):
+            self.strikes += 1
+            if self.strikes < 2:
+                return                                    # once: a stall that came right
+            self._new_line()                              # twice: a jump; a new line from here
+        self.strikes = 0
+        if not self.points:
+            self.trend_at, self.trend_fixed = now, self.fixed
+        self.points.append((now, own))
+        while now - self.points[0][0] > DRIFT_HISTORY_S:
+            self.points.pop(0)
+        self._fit()
+        self._owe(now)
+
+    def _new_line(self) -> None:
+        self.points, self.line, self.sigma, self.trusted, self.ref = [], None, 0.0, False, None
+        self.owed, self.fixing, self.carry = 0.0, False, 0.0
+
+    def _expected(self, now: float) -> float:
+        if self.line is not None:
+            return self.line[0] * now + self.line[1]
+        return float(np.median([p[1] for p in self.points[-5:]]))
+
+    def _fit(self) -> None:
+        """Theil-Sen through the points (pairs at least a quarter of the
+        shortest span apart), its scatter and whether it is a clock."""
+        t = np.array([p[0] for p in self.points])
+        y = np.array([p[1] for p in self.points])
+        if t[-1] - t[0] < DRIFT_MIN_SPAN_S:
+            self.line, self.trusted = None, False
+            return
+        dt = t[None, :] - t[:, None]
+        far = dt >= DRIFT_MIN_SPAN_S / 4
+        slope = float(np.median((y[None, :] - y[:, None])[far] / dt[far]))
+        intercept = float(np.median(y - slope * t))
+        res = y - (slope * t + intercept)
+        self.sigma = float(1.4826 * np.median(np.abs(res - np.median(res))))
+        se = max(self.sigma, 0.001) / float(np.sqrt(np.sum((t - t.mean()) ** 2)))
+        self.line = (slope, intercept)
+        if self.ref is None:                              # where the line began, from points around it
+            self.ref = slope * self.trend_at + intercept
+        if abs(slope) > DRIFT_MAX_PPM * 1e-6:             # not a clock: nothing is corrected
+            self.trusted = False
+            return
+        self.trusted = abs(slope) >= max(DRIFT_MIN_PPM * 1e-6, DRIFT_SURE * se)
+
+    def _owe(self, now: float) -> None:
+        """What the line says is owed now: the device's drift since the line
+        began (where the line puts it now, against where it began), taken
+        out. Where it is now comes from the line through the last quarter of
+        an hour, so an error in the slope never grows with the meeting."""
+        if not self.trusted:
             self.owed, self.fixing, self.carry = 0.0, False, 0.0
             return
-        self.last, self.last_at = drift, now
-        off = top - self.base                              # where it is now, what was fixed included
-        if abs(off) >= DRIFT_DEADBAND_S or (self.fixing and abs(off) > DRIFT_DONE_S):
-            self.owed, self.fixing = off * RATE, True
+        position = self.line[0] * now + self.line[1]
+        wanted = self.trend_fixed - (position - self.ref) * RATE
+        gap = self.fixed - wanted                         # + : still to take out; - : to put in
+        if abs(gap) >= DRIFT_DEADBAND_S * RATE or (self.fixing and abs(gap) > DRIFT_DONE_S * RATE):
+            self.owed, self.fixing = gap, True
         else:
             self.owed, self.fixing, self.carry = 0.0, False, 0.0
 
@@ -2263,7 +2330,7 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     keep = settings.get("keep_audio", True)
     total, done = 0, 0
     settle_written(store, note_id, keep)
-    passed: set[str] = set()                   # parts refused on this pass: the rest go on without them
+    passed: dict[str, TranscribeError] = {}    # parts refused on this pass, and why: the rest go on without them
     refused: TranscribeError | None = None
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
@@ -2281,7 +2348,7 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
             if e.kind in _SERVICE_KINDS:
                 raise
             refused = e                        # this audio, perhaps: the rest of the meeting first
-            passed.add(_part_key(parts[0]))
+            passed[_part_key(parts[0])] = e
             continue
         except Exception:
             if _set_aside_unreadable(store, note_id, sources):
@@ -2298,25 +2365,64 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
                 _written(f, keep)
     if refused is None:
         return total
-    # The service refused some parts. While it writes down the rest of the
-    # meeting (this pass, or lines already stored), a part refused
-    # UNREADABLE_TRIES times is the audio's problem: set aside with a line
-    # saying which stretch is missing. Every part refused is the service's
-    # (a wrong model in Settings, say): nothing is set aside, all of it waits.
+    # The service refused some parts (or answered speech in them with no
+    # words, asked twice). While it writes down the rest of the meeting (this
+    # pass, or lines already stored), such a part is the audio's problem: set
+    # aside with a line saying which stretch is missing, so the meeting is
+    # finished, notes and all, from what is there; "Try again" sends just
+    # that part again (retry_aside). A clear answer about the audio (no words
+    # for speech, or the service's 4xx: it will not take it) is set aside at
+    # once; it used to wait for three tries, minutes apart, with no notes. A
+    # failure that says nothing about why waits for UNREADABLE_TRIES first,
+    # as before (it may be the network). Every part refused is the
+    # service's (a wrong model in Settings, say): nothing is set aside.
     works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
                                               (note_id,)).fetchone())
-    for part in _parts(waiting_files(note_id), part_seconds(settings)):
-        key = _part_key(part)
-        if key not in passed:
-            continue
-        _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
-        if works and _refused_tries[(note_id, key)] >= UNREADABLE_TRIES:
-            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks],
-                       plain=True)
+    if works:
+        for part in _parts(waiting_files(note_id), part_seconds(settings)):
+            key = _part_key(part)
+            why = passed.get(key)
+            if why is None:
+                continue
+            if why.kind != "empty" and not 400 <= (why.status or 0) < 500:
+                _refused_tries[(note_id, key)] = _refused_tries.get((note_id, key), 0) + 1
+                if _refused_tries[(note_id, key)] < UNREADABLE_TRIES:
+                    continue
+            _set_aside(store, note_id, [(s, f) for chunks in part[2].values() for s, f in chunks], plain=True)
             _refused_tries.pop((note_id, key), None)
+        if store.aside(note_id):
+            store.update_note(note_id, touch=False, error=PART_SET_ASIDE)
     if waiting_files(note_id):
         raise refused
     return total
+
+
+# What a meeting says while part of it is set aside (refused, or no words for
+# speech): the rest is written down and its notes written; "Try again" (the
+# page's button, Service.enhance) sends just that part again.
+PART_SET_ASIDE = ("Part of this meeting couldn't be transcribed; its place is marked in the transcript. "
+                  "Try again sends just that part again.")
+
+
+def retry_aside(store, note_id: str) -> int:
+    """The parts of a meeting set aside, made to wait again ("Try again"):
+    the line saying each is missing goes (never brought back by sync), and
+    its chunk waits to be written down, by finish_waiting next. Returns how
+    many. Their audio is never touched."""
+    from . import line_edits
+    n = 0
+    for name, line_id in store.aside(note_id):
+        if line_id:
+            line_edits.delete_lines(store, note_id, [line_id], silence=False)
+        plain = audio_dir(note_id) / (name + ".flac")
+        try:
+            if plain.exists():
+                plain.replace(plain.with_name(name + ".wait.flac"))
+        except OSError:
+            continue                               # held open (Windows): left set aside, tried next time
+        store.unmark_aside(note_id, [name])
+        n += 1
+    return n
 
 
 # A waiting chunk that cannot be read (a corrupt file) is tried this many
@@ -2368,8 +2474,9 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
     meeting is: each gets a line saying which stretch is missing, stored
     with the record that it is written down, and stops waiting: renamed
     ".unreadable" (a file that cannot be read), or a plain chunk (`plain`:
-    one the service refused), kept for "Transcribe again". False when one
-    could not be renamed (tried again later)."""
+    one the service refused), kept for "Transcribe again" and recorded as
+    set aside, so "Try again" sends just it again (retry_aside). False when
+    one could not be renamed (tried again later)."""
     note = store.get_note(note_id) or {}
     starts: dict[str, list[float]] = {}               # each source's chunks (a source is cut on its own)
     for g in audio_dir(note_id).glob("s*_*.flac"):
@@ -2392,7 +2499,9 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
             f.replace(f.with_name(_stem(f) + (".flac" if plain else UNREADABLE)))
         except OSError:
             return False                           # still in the way: tried again later
-        store.add_chunk_lines(note_id, [line], [_stem(f)])
+        stored = store.add_chunk_lines(note_id, [line], [_stem(f)])
+        if plain:
+            store.mark_aside(note_id, _stem(f), stored[0]["id"] if stored else "")
     return True
 
 

@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS retries (
 -- this, so the next start writes down every chunk not yet back, in every
 -- recording of the meeting. Never synced.
 CREATE TABLE IF NOT EXISTS rewrites (note_id TEXT PRIMARY KEY);
+-- Parts of a meeting set aside because the service refused them or answered
+-- speech with no words (recorder._set_aside): their audio is kept as a plain
+-- chunk and a line says which stretch is missing (`line_id`). "Try again"
+-- sends just these again (recorder.retry_aside). Never synced.
+CREATE TABLE IF NOT EXISTS aside_chunks (note_id TEXT NOT NULL, name TEXT NOT NULL,
+  line_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(note_id, name));
 CREATE TABLE IF NOT EXISTS uploads (
   id TEXT PRIMARY KEY, note_id TEXT NOT NULL, created_at TEXT NOT NULL);
 -- Where a meeting's words went (route.py): which engine heard it, who wrote
@@ -448,7 +454,7 @@ class Store:
         what search knows of it, and its audio. The note's own row is the
         caller's business. Call with _write held."""
         for table in ("segments_fts", "segments", "sessions", "notes_fts", "retries", "dropped_segments",
-                      "written_chunks", "rewrites", "note_route"):
+                      "written_chunks", "rewrites", "note_route", "aside_chunks"):
             self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
         try:
             remove_audio(note_id, self.audio_root)
@@ -520,7 +526,7 @@ class Store:
             self.db.execute("CREATE TABLE IF NOT EXISTS note_links (note_id TEXT NOT NULL, line TEXT NOT NULL, "
                             "segments TEXT NOT NULL, PRIMARY KEY(note_id, line))")
             for table in ("segments_fts", "notes_fts", "segments", "sessions", "uploads", "retries",
-                          "dropped_segments", "written_chunks", "rewrites", "note_route", "note_links",
+                          "dropped_segments", "written_chunks", "rewrites", "note_route", "note_links", "aside_chunks",
                           "notes"):
                 self.db.execute(f"DELETE FROM {table}")
             try:                                       # the people known by voice go too (people_memory.py)
@@ -627,6 +633,25 @@ class Store:
         with self._write:
             self.db.execute("DELETE FROM rewrites WHERE note_id=?", (note_id,))
 
+    def mark_aside(self, note_id: str, name: str, line_id: str) -> None:
+        """A chunk set aside, with the id of the line that says so."""
+        with self._write:
+            self.db.execute("INSERT OR REPLACE INTO aside_chunks(note_id,name,line_id) VALUES(?,?,?)",
+                            (note_id, name, line_id or ""))
+
+    def aside(self, note_id: str) -> list[tuple[str, str]]:
+        """[(chunk name, its line's id)] of the parts set aside in a meeting."""
+        return [(r[0], r[1]) for r in self.db.execute(
+            "SELECT name, line_id FROM aside_chunks WHERE note_id=? ORDER BY name", (note_id,))]
+
+    def unmark_aside(self, note_id: str, names) -> None:
+        """These chunks are no longer set aside, nor recorded as written down."""
+        names = [n for n in names or [] if isinstance(n, str)]
+        with self._write:
+            for name in names:
+                self.db.execute("DELETE FROM aside_chunks WHERE note_id=? AND name=?", (note_id, name))
+                self.db.execute("DELETE FROM written_chunks WHERE note_id=? AND name=?", (note_id, name))
+
     def _drop_lines(self, note_id: str) -> None:
         """Call with _write held."""
         self.db.execute("INSERT OR IGNORE INTO dropped_segments(id,note_id) "
@@ -634,6 +659,7 @@ class Store:
         self.db.execute("DELETE FROM segments WHERE note_id=?", (note_id,))
         self.db.execute("DELETE FROM segments_fts WHERE note_id=?", (note_id,))
         self.db.execute("DELETE FROM written_chunks WHERE note_id=?", (note_id,))
+        self.db.execute("DELETE FROM aside_chunks WHERE note_id=?", (note_id,))
 
     def add_segments(self, note_id: str, segments: list[dict], touch: bool = True,
                      new_text: bool = False, new_speaker: bool = False) -> list[dict]:
