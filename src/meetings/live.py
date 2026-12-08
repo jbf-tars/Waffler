@@ -660,10 +660,18 @@ class LiveWords:
                 self._cloud_sent.popleft()
             if len(self._cloud_sent) >= CLOUD_PER_MIN:
                 return False
+        duty = self._duty(s)
+        # Evenly: after each decode a rest that keeps it to its share (three
+        # times as long as it took, at a quarter). Spending the share in
+        # bursts left seconds with nothing written during long speech.
+        if self._decodes:
+            began, took = self._decodes[-1]
+            if now - (began + took) < took * (1.0 / duty - 1.0):
+                return False
         while self._decodes and now - self._decodes[0][0] > DUTY_WINDOW_S:
             self._decodes.popleft()
         spent = sum(d for _, d in self._decodes)
-        return spent + self._typical <= self._duty(s) * DUTY_WINDOW_S
+        return spent + self._typical <= duty * DUTY_WINDOW_S
 
     def _duty(self, s: _Session) -> float:
         if s.engine in ("cloud", "plus"):

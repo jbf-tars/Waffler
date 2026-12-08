@@ -709,3 +709,21 @@ def test_with_nobody_looking_none_are_made_and_they_come_back_when_someone_looks
     assert made <= 8, "only in the first moments, before anyone could ask"
     _play(live, clock, {"mic": speech(3.0), "system": _silence(3.0)})
     assert len(backend.calls) > made and _lines(live), "the page open again: words again"
+
+
+def test_live_words_are_paced_evenly_so_long_speech_never_waits_seconds_for_its_next_words():
+    clock = FakeClock(1000.0)
+    at = []
+
+    def decode(audio, language):
+        at.append(clock())
+        clock.advance(0.4)                                   # a quick decode on a processor
+        return [{"start": 0.0, "end": len(audio) / R, "text": SENTENCES[len(at) % len(SENTENCES)],
+                 "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+    live = lw.LiveWords(_Store(), backend=decode, clock=clock, run=False)
+    live.begin("n1", 1, 0.0, ["mic"])
+    began = clock()
+    _play(live, clock, {"mic": speech(40.0)})
+    gaps = [b - a for a, b in zip(at, at[1:])]
+    assert max(gaps) < 2.6, max(gaps)                        # bursts then a stall gave gaps of 5 s and more
+    assert len(at) * 0.4 / (clock() - began) <= lw.DUTY["cpu"] + 0.03
