@@ -6,8 +6,8 @@ device's own clock. A microphone 100 parts in a million fast put Me's lines
 1.08 s after Them's at the end of a 3-hour meeting, enough to put a quick
 answer before the question it answered. Now each source is kept on the
 computer's own clock, which both share: when one has moved DRIFT_DEADBAND_S
-from where it settled, a sample here and there is dropped or doubled until
-it is back. A sudden jump (a gap filled with silence, a stall, a source that
+from where it settled, it is played a touch faster or slower (a tenth of a
+percent at most, smoothly) until it is back. A sudden jump (a gap filled with silence, a stall, a source that
 lost a moment of audio) is not a clock running fast: it is left alone, and
 so is a source that is on time (every sample of it kept as it was given:
 tests/test_meetings_cut_per_source.py).
@@ -98,7 +98,7 @@ def test_a_moment_of_audio_lost_at_once_is_not_taken_for_a_clock(monkeypatch):
 
 def test_computer_sound_fills_no_gap_the_clock_keeper_has_already_filled():
     """Computer sound fills a gap in what it hears with silence, by the
-    computer's clock (_fill_gap). Samples the recorder added to keep a slow
+    computer's clock (_fill_gap). Samples the recorder put in to keep a slow
     device in step count as heard: they are not filled a second time."""
 
     class Src:

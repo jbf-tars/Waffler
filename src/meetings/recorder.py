@@ -98,7 +98,7 @@ def _fill_gap(src, data: np.ndarray) -> np.ndarray:
     played, so this source stays in step with the microphone. A gap longer
     than MAX_FILL_S (Waffler could not run: the computer slept) is filled
     only that far and the rest is let go, never allocated. Samples the
-    recorder doubled (+) or dropped (-) to keep a device's clock in step
+    recorder put in (+) or took out (-) to keep a device's clock in step
     (`clock_fix`, 16 kHz samples: _Drift) count as heard, so a slow device
     is never filled twice."""
     src._received += len(data)
@@ -160,8 +160,10 @@ def _own_pause(audio: np.ndarray, at: int, lo: int, hi: int) -> int:
 # where the clock says the meeting is) is taken every DRIFT_WINDOW_S, at its
 # highest in the window, which jitter in delivery cannot raise; once it has
 # moved DRIFT_DEADBAND_S from where it settled (DRIFT_SETTLE_S after it
-# opened), a sample in every few hundred is dropped or doubled (DRIFT_FIX at
-# most: no one hears it and no word changes) until it is back. A lead that
+# opened), its audio is played that little faster or slower (DRIFT_FIX at
+# most, a tenth of a percent: no one hears it and no word changes) until it
+# is back. Smoothly, never a sample dropped or doubled: a jump in the wave a
+# few dozen times a second puts a buzz beside every tone. A lead that
 # moves faster than any device clock runs off (DRIFT_MAX_PPM, with
 # DRIFT_SLACK_S for jitter) is a jump, not a clock: a gap filled with
 # silence, a stall, a moment of audio lost, a test's own fast source. It is
@@ -172,7 +174,7 @@ DRIFT_DEADBAND_S = 0.02
 DRIFT_DONE_S = 0.002
 DRIFT_MAX_PPM = 1000.0
 DRIFT_SLACK_S = 0.05
-DRIFT_FIX = 0.002
+DRIFT_FIX = 0.001
 
 
 class _Drift:
@@ -186,9 +188,9 @@ class _Drift:
         self.window_end = now + DRIFT_WINDOW_S
         self.last = 0.0                   # its clock's drift at the last window, seconds
         self.last_at = now
-        self.owed = 0.0                   # samples still to drop (+) or double (-)
+        self.owed = 0.0                   # samples still to take out (+) or put in (-)
         self.carry = 0.0
-        self.fixed = 0                    # samples doubled (+) or dropped (-) since `base`
+        self.fixed = 0                    # samples put in (+) or taken out (-) since `base`
         self.fixing = False
 
     def note(self, lead_s: float, now: float) -> None:
@@ -215,23 +217,23 @@ class _Drift:
             self.owed, self.fixing, self.carry = 0.0, False, 0.0
 
     def fix(self, block: np.ndarray) -> tuple[np.ndarray, int]:
-        """`block` with what is owed taken from it: a sample dropped (ahead)
-        or doubled (behind) here and there, never more than DRIFT_FIX of it.
-        Returns (the block, samples doubled (+) or dropped (-))."""
-        if not self.owed or len(block) < 2:
+        """`block` with what is owed taken from it: played a little faster
+        (ahead) or slower (behind), never by more than DRIFT_FIX, its first
+        and last samples where they were so blocks still join. Returns (the
+        block, samples put in (+) or taken out (-))."""
+        n = len(block)
+        if not self.owed or n < 2:
             return block, 0
-        cap = DRIFT_FIX * len(block)
+        cap = DRIFT_FIX * n
         want = self.carry + max(-cap, min(cap, self.owed))
         k = int(want)                                      # whole samples; the rest carried on
         self.carry = want - k
-        if not k:
+        if not k or abs(k) >= n // 2:
             return block, 0
         self.owed -= k
         self.fixed -= k
-        at = ((np.arange(abs(k)) + 0.5) * len(block) / abs(k)).astype(np.int64).clip(0, len(block) - 1)
-        if k > 0:
-            return np.delete(block, at), -k
-        return np.insert(block, at, block[at]), -k
+        out = np.interp(np.linspace(0.0, n - 1.0, n - k), np.arange(n), block.astype(np.float64))
+        return out.astype(np.float32), -k
 
 
 # ── sources ─────────────────────────────────────────────────────────────────
@@ -1508,9 +1510,9 @@ class Recorder:
 
     @staticmethod
     def _keep_on_clock(src: Source, drift: "_Drift", new: np.ndarray) -> np.ndarray:
-        """`new` with a sample dropped or doubled here and there when this
-        source's clock has run off the computer's (_Drift). Never raises:
-        the audio as it came, when anything goes wrong."""
+        """`new` played a touch faster or slower when this source's clock has
+        run off the computer's (_Drift). Never raises: the audio as it came,
+        when anything goes wrong."""
         try:
             fixed, k = drift.fix(new)
             if k:
