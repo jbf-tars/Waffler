@@ -949,10 +949,17 @@ def _move_into(src: Path, dest: Path) -> None:
     import os
     import shutil
     tmp = dest.with_name(dest.name + ".tmp")
-    shutil.copyfile(src, tmp)
-    with open(tmp, "rb+") as fh:
-        os.fsync(fh.fileno())
-    tmp.replace(dest)
+    try:
+        shutil.copyfile(src, tmp)
+        with open(tmp, "rb+") as fh:
+            os.fsync(fh.fileno())
+        tmp.replace(dest)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)        # no half copy left beside the meeting's audio
+        except OSError:
+            pass
+        raise
     try:
         src.unlink()
     except OSError:
@@ -1150,13 +1157,6 @@ class Recorder:
     def _start(self, note_id: str) -> dict:
         if self._state.recording:
             raise RuntimeError("Already recording.")
-        settings = self.store.settings()
-        sources = self._source_factory(settings)
-        self.warnings = []
-        # All opened at once: pressing record waits for the slowest, not the
-        # sum (each may take seconds). When each opened is kept, so one that
-        # opened later starts later on the meeting's clock (below).
-        opened: dict[int, float] = {}
         # Resumed while the end of its last recording is still to be stored
         # (the database refused it at Stop): put right first, or the new
         # recording would begin at the length stored so far, laid over the
@@ -1164,6 +1164,13 @@ class Recorder:
         if note_id in self._end_later and not self._end_now(note_id, tries=1):
             raise RuntimeError("The meeting couldn't start: Waffler's meetings database is busy. "
                                "Try again in a moment.")
+        settings = self.store.settings()
+        sources = self._source_factory(settings)
+        self.warnings = []
+        # All opened at once: pressing record waits for the slowest, not the
+        # sum (each may take seconds). When each opened is kept, so one that
+        # opened later starts later on the meeting's clock (below).
+        opened: dict[int, float] = {}
         failed: dict[int, Exception] = {}
 
         def open_one(i: int, src: Source) -> None:
