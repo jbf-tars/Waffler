@@ -1,0 +1,232 @@
+"""An answer with no words for audio in which someone clearly speaks.
+
+Found by the trust audit (Dec 2026, round two): a provider (or the model on
+this computer) that answered a chunk with no words was taken at its word,
+so whatever was said in it was missing from the transcript and nothing said
+so. Whisper does this now and then (an empty answer, or one phrase looping
+that the engine then rightly throws away). Now such a chunk is tried again
+once, another way when there is one (the other provider, else the model on
+this computer, else the same service again); still nothing, and it is
+treated exactly as a chunk the service refused: it waits and is tried again
+by itself, and after a few tries it is set aside with a line saying which
+stretch couldn't be transcribed, its audio kept for "Transcribe again".
+
+What counts as "clearly speaks" is the engine's own voice measures: enough
+of the audio loud above its floor AND pitched as a voice is. Typing, taps,
+a cough or a quiet room answered with no words are simply nothing, as
+before; so is an answer the model gives as a sound and not words ([Music]).
+"""
+import threading
+
+import numpy as np
+import pytest
+
+from _meeting_fakes import FastSource, isolate, speech, wait_for
+from meetings import audioproc
+from meetings import recorder as rec
+from meetings import transcribe as mt
+from meetings.paths import audio_dir
+from meetings.recorder import chunk_name
+from meetings.service import Service
+from meetings.store import Store
+
+RATE = 16000
+
+
+def clicks(seconds: float, every: float = 0.15, level: float = 0.5) -> np.ndarray:
+    """Typing: short, loud bursts of noise with nothing pitched in them."""
+    rng = np.random.default_rng(7)
+    out = np.zeros(int(seconds * RATE), dtype=np.float32)
+    step, width = int(every * RATE), int(0.008 * RATE)
+    for at in range(0, len(out) - width, step):
+        out[at:at + width] = rng.uniform(-level, level, width)
+    out += rng.normal(0, 0.0005, len(out)).astype(np.float32)        # the room
+    return out
+
+
+class Answers:
+    """A stand-in provider: `empty_for` providers answer with no words, the
+    others with a line. Keeps who was asked."""
+
+    def __init__(self, empty_for=("groq", "openai", "local"), text="Words were said here."):
+        self.empty_for = set(empty_for)
+        self.text = text
+        self.asked = []
+        self.lock = threading.Lock()
+
+    def __call__(self, audio, provider, model, language):
+        with self.lock:
+            self.asked.append(provider)
+        if provider in self.empty_for:
+            return []
+        return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": self.text}]
+
+
+@pytest.fixture
+def cloud(monkeypatch):
+    isolate(monkeypatch)
+    monkeypatch.setattr(mt, "_local_model_ready", lambda: False)
+
+
+# ── the voice measure ────────────────────────────────────────────────────────
+
+def test_speech_is_measured_as_speech_and_typing_is_not():
+    assert mt.speech_seconds(speech(10.0)) >= 4.0
+    assert mt.speech_seconds(clicks(10.0)) < 0.5
+    assert mt.speech_seconds(np.zeros(RATE * 5, dtype=np.float32)) == 0.0
+    assert audioproc.voiced_seconds(clicks(10.0)) >= 0.3, "typing reaches a provider: the test means something"
+
+
+# ── one chunk, one transcribe() ──────────────────────────────────────────────
+
+def test_an_empty_answer_for_speech_is_tried_again_with_the_other_provider(cloud):
+    answers = Answers(empty_for=("groq",))
+    segs = mt.transcribe(speech(12.0), {}, backend=answers)
+    assert [s["text"] for s in segs] == ["Words were said here."]
+    assert answers.asked == ["groq", "openai"]
+
+
+def test_an_empty_answer_for_speech_twice_is_not_taken_as_nothing_said(cloud):
+    answers = Answers()
+    with pytest.raises(mt.TranscribeError) as e:
+        mt.transcribe(speech(12.0), {}, backend=answers)
+    assert e.value.kind == "empty"
+    assert str(e.value) in mt.FAILURE_MESSAGES, "the meeting's error goes once the transcript is whole"
+    assert answers.asked == ["groq", "openai"], "tried again once, the other way"
+
+
+def test_with_one_provider_the_retry_is_the_model_on_this_computer_when_it_is_there(cloud, monkeypatch):
+    monkeypatch.setattr(mt, "_local_model_ready", lambda: True)
+    answers = Answers(empty_for=("groq",))
+    segs = mt._transcribe(speech(12.0), {}, answers, True, [], providers=["groq"])
+    assert [s["text"] for s in segs] == ["Words were said here."]
+    assert answers.asked == ["groq", "local"]
+
+
+def test_with_one_provider_and_no_model_here_the_same_service_is_asked_once_more(cloud):
+    answers = Answers()
+    with pytest.raises(mt.TranscribeError) as e:
+        mt._transcribe(speech(12.0), {}, answers, True, [], providers=["groq"])
+    assert e.value.kind == "empty"
+    assert answers.asked == ["groq", "groq"]
+
+
+def test_on_this_computer_only_the_retry_never_leaves_this_computer(cloud):
+    answers = Answers()
+    with pytest.raises(mt.TranscribeError) as e:
+        mt.transcribe(speech(12.0), {"transcribe_provider": "local"}, backend=answers)
+    assert e.value.kind == "empty"
+    assert answers.asked == ["local", "local"]
+
+
+def test_typing_answered_with_no_words_is_nothing_and_is_not_tried_again(cloud):
+    answers = Answers()
+    assert mt.transcribe(clicks(12.0), {}, backend=answers) == []
+    assert answers.asked == ["groq"]
+
+
+def test_a_cough_answered_with_no_words_is_nothing(cloud):
+    a = np.zeros(RATE * 12, dtype=np.float32)
+    a[RATE * 5:RATE * 5 + int(0.4 * RATE)] = speech(0.4)            # one short sound
+    answers = Answers()
+    assert mt.transcribe(a, {}, backend=answers) == []
+    assert len(answers.asked) <= 1
+
+
+@pytest.mark.parametrize("sound", ["[Music]", "(applause)", "♪ ♪", "[BLANK_AUDIO]"])
+def test_an_answer_that_is_a_sound_not_words_is_taken_at_its_word(cloud, sound):
+    """The model says it heard a sound and nobody speaking: believed, even
+    when the engine then throws that line away (the model unsure, no_speech
+    high), and never tried again or called a failure."""
+    asked = []
+
+    def music(audio, provider, model, language):
+        asked.append(provider)
+        return [{"start": 0.0, "end": 10.0, "text": sound, "no_speech_prob": 0.9, "avg_logprob": -0.7}]
+    assert mt.transcribe(speech(12.0), {}, backend=music) == []
+    assert asked == ["groq"]
+
+
+def test_one_phrase_looping_over_real_speech_is_tried_again(cloud):
+    """Whisper going round in a loop over real speech: the engine rightly
+    throws the loop away, which left the chunk with nothing."""
+    asked = []
+
+    def loop_then_words(audio, provider, model, language):
+        asked.append(provider)
+        if provider == "groq":
+            return [{"start": 0.0, "end": 11.0, "text": "I mean " * 40}]
+        return [{"start": 0.3, "end": 11.0, "text": "What was really said."}]
+    segs = mt.transcribe(speech(12.0), {}, backend=loop_then_words)
+    assert [s["text"] for s in segs] == ["What was really said."]
+    assert asked == ["groq", "openai"]
+
+
+# ── a meeting ────────────────────────────────────────────────────────────────
+
+def _waiting_meeting(store, lengths):
+    note = store.create_note()
+    s = store.start_session(note["id"])
+    t = 0.0
+    for n in lengths:
+        (audio_dir(note["id"]) / (chunk_name(1, t, "mic") + ".wait.flac")).write_bytes(audioproc.to_flac(speech(n)))
+        t += n
+    store.end_session(s["id"], note["id"], t)
+    store.update_note(note["id"], status="processing")
+    return note
+
+
+def test_a_chunk_that_always_comes_back_empty_is_set_aside_like_a_refused_one(cloud, monkeypatch):
+    monkeypatch.setattr(rec, "_refused_tries", {})
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    asked = []
+
+    def backend(audio, provider, model, language):
+        asked.append(round(len(audio) / RATE))
+        if round(len(audio) / RATE) == 21:
+            return []                                   # someone speaks; no words come back, every time
+        return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": f"Chunk of {len(audio) / RATE:.0f} s."}]
+    note = _waiting_meeting(store, [21, 20, 22, 23])
+    svc = Service(store=store, transcribe_backend=backend)
+    assert wait_for(lambda: len(store.segments(note["id"])) >= 3, timeout=20), "the rest is written down past it"
+    for _ in range(rec.UNREADABLE_TRIES + 1):
+        svc.retry_due(everything=True)
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready"
+                    and not list(audio_dir(note["id"]).glob("*.wait.flac")), timeout=20)
+    texts = [s["text"] for s in store.segments(note["id"])]
+    assert "0:00 to 0:21 couldn't be transcribed." in texts, texts
+    assert len(texts) == 4
+    assert asked.count(21) >= 2 * rec.UNREADABLE_TRIES, "each try asked twice (tried again once)"
+    names = [f.name for f in audio_dir(note["id"]).iterdir()]
+    assert chunk_name(1, 0.0, "mic") + ".flac" in names, f"its audio is kept for Transcribe again: {names}"
+
+
+def test_a_live_chunk_that_came_back_empty_waits_and_is_written_down_later(cloud):
+    """During the meeting the first chunk comes back empty twice: it is not
+    marked written down, the meeting says so, and at Stop it is tried again
+    and its words are in."""
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    calls = {"n": 0}
+    said = []
+
+    def backend(audio, provider, model, language):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return []
+        said.append(len(audio))
+        return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": f"Said in call {calls['n']}."}]
+    mic = FastSource("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=backend)
+    note = svc.start_recording()
+    assert wait_for(lambda: calls["n"] >= 2, timeout=20)
+    assert wait_for(lambda: store.get_note(note["id"])["error"] == mt.EMPTY_ANSWER, timeout=5), \
+        store.get_note(note["id"])["error"]
+    assert wait_for(lambda: mic.given >= 80, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready"
+                    and not list(audio_dir(note["id"]).glob("*.wait.flac")), timeout=30)
+    segs = store.segments(note["id"])
+    assert segs and segs[0]["start_s"] < 1.0, f"the first chunk's words are in: {[s['start_s'] for s in segs]}"
+    assert store.get_note(note["id"])["error"] == ""
