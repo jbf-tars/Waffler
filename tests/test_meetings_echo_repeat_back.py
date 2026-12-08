@@ -77,3 +77,42 @@ def test_written_down_again_the_reply_stays_and_the_echo_goes(monkeypatch):
     lines = [(s["source"], s["text"]) for s in store.segments(note["id"])]
     assert lines == [("system", "So we move the launch to the twenty eighth?"),
                      ("mic", "Yes, we move the launch to the twenty eighth.")], lines
+
+
+# ── short replies (the accuracy benchmark, Dec 2026) ─────────────────────────
+
+def _them_speaking(spans, seconds=20.0):
+    system = np.zeros(int(seconds * RATE), dtype=np.float32)
+    for s, e in spans:
+        system[int(s * RATE):int(e * RATE)] = speech(e - s)
+    return system
+
+
+def test_a_short_reply_right_after_them_is_kept():
+    """ "...still points at the old database." then, at once, "Sorry, the old
+    database?": most of its words are theirs and it begins within a second
+    of their line, but the other side was quiet while it was said."""
+    them = [{"start_s": 10.0, "end_s": 12.5, "text": "The login page still points at the old database.",
+             "source": "system"}]
+    me = [{"start_s": 12.7, "end_s": 13.9, "text": "Sorry, the old database?", "source": "mic"}]
+    assert drop_echo(me, them, _them_speaking([(10.0, 12.5)]), 0.0) == me
+
+
+def test_a_short_unsure_right_said_over_them_is_kept():
+    them = [{"start_s": 10.0, "end_s": 14.0, "text": "We moved the launch to the twenty eighth of March.",
+             "source": "system"}]
+    me = [{"start_s": 10.2, "end_s": 10.6, "text": "Right.", "source": "mic", "logprob": -0.8}]
+    assert drop_echo(me, them, _them_speaking([(10.0, 14.0)]), 0.0) == me
+
+
+def test_an_echo_while_they_speak_is_still_dropped_however_short():
+    them = [{"start_s": 10.0, "end_s": 12.5, "text": "The old database is still live.", "source": "system"}]
+    me = [{"start_s": 10.2, "end_s": 12.4, "text": "the old database is still live", "source": "mic"}]
+    assert drop_echo(me, them, _them_speaking([(10.0, 12.5)]), 0.0) == []
+
+
+def test_an_unsure_line_over_them_that_shares_their_words_is_still_dropped():
+    them = [{"start_s": 10.0, "end_s": 14.0, "text": "We moved the launch to the twenty eighth of March.",
+             "source": "system"}]
+    me = [{"start_s": 10.5, "end_s": 13.5, "text": "moved the launch", "source": "mic", "logprob": -0.8}]
+    assert drop_echo(me, them, _them_speaking([(10.0, 14.0)]), 0.0) == []

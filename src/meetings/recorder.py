@@ -739,13 +739,17 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
 
     A microphone line is dropped when nearly all of its words are in what the
     system audio said around the same time, and it was said while the other
-    side was being played (their lines cover most of its time, or their audio
-    was speaking through most of it): saying back what they said, after
-    them ("Yes, we move the launch to the twenty eighth"), is a reply, not an
-    echo, and stays. When the system audio was speaking for most of the line
-    (`system_audio`, this chunk's samples), a weaker sign is enough: most of
-    its words shared, or the model unsure of it. Someone genuinely talking
-    over the other side is clear speech with its own words, and stays."""
+    side was being played: their audio speaking through at least half of it
+    (`system_audio`, this chunk's samples), or, without their audio, their
+    lines covering most of its time. Saying back what they said, after them
+    ("Yes, we move the launch to the twenty eighth"; "Sorry, the old
+    database?" at once after "...still points at the old database"), is a
+    reply said while they were quiet, not an echo, and stays. When their
+    audio was speaking for most of the line, a weaker sign is enough: most
+    of its words shared, or the model unsure of a line of three words or
+    more, or of one sharing their words (a lone "Right." said over them
+    stays). Someone genuinely talking over the other side is clear speech
+    with its own words, and stays."""
     if not mic or (not system and system_audio is None):
         return mic
     mask = audioproc.voiced_mask(system_audio) if system_audio is not None else None
@@ -761,10 +765,14 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
         if mask is not None:
             a, b = m["start_s"] - chunk_start_s, m["end_s"] - chunk_start_s
             covered = audioproc.voiced_between(mask, a, b) / max(0.3, b - a)
-        if len(words) >= 3 and share >= 0.75 and (covered >= 0.5 or _in_their_time(m, system) >= 0.5):
+            in_their_time = covered >= 0.5          # their audio is the evidence when it is here
+        else:
+            in_their_time = _in_their_time(m, system) >= 0.5
+        if len(words) >= 3 and share >= 0.75 and in_their_time:
             continue
         if mask is not None and covered >= 0.6 and ((len(words) >= 4 and share >= 0.6)
-                                                     or m.get("logprob", 0.0) < -0.6):
+                                                     or (m.get("logprob", 0.0) < -0.6
+                                                         and (len(words) >= 3 or share >= 0.3))):
             continue
         kept.append(m)
     return kept
