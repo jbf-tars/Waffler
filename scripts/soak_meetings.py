@@ -159,6 +159,19 @@ class _Control:
         return self._cache.get(key, default)
 
 
+def _live_burner(audio, language):
+    """Live words in the soak (--live): a window written down in as long as a
+    quick decode takes on a processor (0.3 s of matrix work, the interpreter
+    let go as the engine lets it go), answering with words."""
+    import numpy as np
+    a = np.full((256, 256), 0.5, dtype=np.float32)
+    end = time.perf_counter() + 0.3
+    while time.perf_counter() < end:
+        a = np.tanh(a @ a.T * 1e-3)
+    return [{"start": 0.0, "end": len(audio) / 16000, "text": "Words heard while it records, as a draft.",
+             "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+
+
 def _child(run: Path, spec: dict) -> int:
     _isolate(run)
     import numpy as np
@@ -446,7 +459,26 @@ def _child(run: Path, spec: dict) -> int:
 
     # ── run ──
     mode = spec.get("mode", "record")
-    svc = service_mod.Service(source_factory=factory, transcribe_backend=backend, llm_backend=writer)
+    # --live: live words on throughout (src/meetings/live.py), each window
+    # written down by a stand-in as heavy as a quick decode on a processor.
+    live_backend = _live_burner if os.environ.get("WAFFLER_SOAK_LIVE") == "1" else None
+    svc = service_mod.Service(source_factory=factory, transcribe_backend=backend, llm_backend=writer,
+                              live_backend=live_backend)
+    if live_backend is not None:
+        import threading
+
+        def page():                       # the Meetings page, asking for them 4 times a second
+            n = 0
+            while True:
+                try:
+                    svc.live.state()
+                    n += 1
+                    if n % 8 == 0:        # what live words did, kept beside the scenario (--keep)
+                        (run / "live.json").write_text(json.dumps(svc.live.stats))
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.25)
+        threading.Thread(target=page, daemon=True, name="soak-page").start()
     if spec.get("settings"):
         svc.store.set_settings(spec["settings"])
     wall = {"s": 0.0}
@@ -1423,7 +1455,10 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep each scenario's folder")
     ap.add_argument("--speed", type=float, default=5.0, help="how much faster than real time meetings play")
     ap.add_argument("--root", default="", help="where the scenarios' folders go (a new temporary folder)")
+    ap.add_argument("--live", action="store_true", help="live words on throughout, with a stand-in as heavy as a decode")
     args = ap.parse_args()
+    if args.live:
+        os.environ["WAFFLER_SOAK_LIVE"] = "1"             # each scenario's own process reads it
     chosen = [s for s in SCENARIOS if (not args.quick or s[3])]
     if args.only:
         words = [w.strip().lower() for w in args.only.split(",") if w.strip()]
