@@ -33,6 +33,11 @@ NO_SPEECH = ("No speech was heard in this recording. If someone spoke, check tha
              "isn't muted and that the right one is chosen.")
 DAMAGED_DB = ("Waffler's meetings database was damaged, so a new one was started. The old one is "
               "kept in the meetings folder as {name}; your recordings' audio is where it was.")
+# "Transcribe again" for audio that now comes back with no words although
+# someone speaks in it (transcribe.EMPTY_ANSWER): nothing waits and nothing is
+# tried again by itself, so the meeting says only what is true.
+EMPTY_AGAIN = ("Part of this meeting came back with no words, so it wasn't written down again. "
+               "The transcript is as it was; try again later.")
 
 
 def is_transcript_error(text: str) -> bool:
@@ -43,7 +48,7 @@ def is_transcript_error(text: str) -> bool:
     if not text or text.startswith(INTERRUPTED_START):
         return False
     from . import recorder, transcribe
-    return text in (WAITING, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN) \
+    return text in (WAITING, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN, EMPTY_AGAIN) \
         or text in transcribe.FAILURE_MESSAGES \
         or text.startswith(("Transcription failed (", "Couldn't finish this meeting:",
                             "On-device transcription failed"))
@@ -810,7 +815,9 @@ class Service:
                 # Nothing set up to write it down is a state, not a failure
                 # (as for an import): the audio is kept, the page says what to do.
                 setup = isinstance(e, TranscribeError) and e.kind in ("no_key", "no_local")
-                self.store.update_note(note_id, status="ready", error=SPEECH_NEEDS_SETUP if setup else str(e))
+                empty = isinstance(e, TranscribeError) and e.kind == "empty" and not waiting_files(note_id)
+                self.store.update_note(note_id, status="ready",
+                                       error=SPEECH_NEEDS_SETUP if setup else EMPTY_AGAIN if empty else str(e))
                 try:
                     if self.store.rewriting(note_id):
                         self._requeue_rewrite(note_id)  # old lines gone, new ones not all in

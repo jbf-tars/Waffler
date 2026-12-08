@@ -230,3 +230,23 @@ def test_a_live_chunk_that_came_back_empty_waits_and_is_written_down_later(cloud
     segs = store.segments(note["id"])
     assert segs and segs[0]["start_s"] < 1.0, f"the first chunk's words are in: {[s['start_s'] for s in segs]}"
     assert store.get_note(note["id"])["error"] == ""
+
+
+def test_transcribe_again_that_comes_back_empty_keeps_the_transcript_and_says_so_truly(cloud):
+    """"Transcribe again" asked of a meeting whose audio now comes back with
+    no words: the transcript stays as it was (its lines are not swapped for
+    nothing) and the meeting says so, without promising a retry nobody
+    books."""
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    note = store.create_note()
+    (audio_dir(note["id"]) / (chunk_name(1, 0.0, "mic") + ".flac")).write_bytes(audioproc.to_flac(speech(20.0)))
+    store.add_chunk_lines(note["id"], [{"start_s": 1.0, "end_s": 4.0, "text": "What was said the first time.",
+                                        "source": "mic", "session_n": 1}], [chunk_name(1, 0.0, "mic")])
+    svc = Service(store=store, transcribe_backend=Answers())
+    svc.retranscribe(note["id"])
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert [s["text"] for s in store.segments(note["id"])] == ["What was said the first time."]
+    error = store.get_note(note["id"])["error"]
+    assert error and "by itself" not in error, error
+    assert "as it was" in error, error
