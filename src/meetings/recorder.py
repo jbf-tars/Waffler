@@ -25,7 +25,7 @@ import numpy as np
 from . import audioproc, speakers
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, safe_note_id
-from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, uses_plus
+from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, unpacked, uses_plus
 
 CHUNK_MIN_S = 15.0
 CHUNK_MAX_S = 28.0
@@ -2206,20 +2206,6 @@ def _packed(chunks: list[tuple[float, Path]], start_s: float):
         at += len(a) / RATE
         prev_end = said + len(a) / RATE
     return (np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)), spans
-
-
-def unpacked(t: float, spans: list[tuple[float, float, float]], end: bool = False) -> float:
-    """A time in packed audio, as the time it was said. A start belongs to the
-    last chunk that began at or before it, an end to the last that began
-    before it; a time in the gap is the edge of the chunk before it."""
-    pick = spans[0]
-    for sp in spans:
-        if (sp[0] < t) if end else (sp[0] <= t):
-            pick = sp
-        else:
-            break
-    packed_at, said_at, length = pick
-    return said_at + min(max(t - packed_at, 0.0), length)
 
 
 def finish_waiting(store, note_id: str, backend=None, progress=None) -> int:

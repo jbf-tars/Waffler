@@ -275,9 +275,13 @@ def strip_signoffs(text: str) -> str:
 
 
 def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
-    """Model segments → [{start_s, end_s, text}], hallucinations removed."""
+    """Model segments → [{start_s, end_s, text}], hallucinations removed.
+    A line dropped only for having no voice under its time (the model dated
+    it wrong) is moved onto voice no kept line covers, when it fits there
+    (_moved_onto_voice): a real line, not an invented one."""
     mask = voiced_mask(audio)
     out: list[dict] = []
+    homeless: list[dict] = []                 # no voice under its time: perhaps only misdated
     repeats = 0
     for seg in raw_segments or []:
         text = " ".join(str(_get(seg, "text", "") or "").split())
@@ -295,9 +299,18 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
             continue
         if is_outro(text) and (voiced < _SEGMENT_MIN_VOICED_S or no_speech > _NO_SPEECH_PROB):
             continue
+        near = voiced_between(mask, start - _EDGE_S, end + _EDGE_S)
+        # Dated from the start of the audio, with no voice there: perhaps the
+        # model's way with a line said after a silence (_moved_onto_voice).
+        misdated = start <= _MISDATED_FROM_S and near < _SEGMENT_MIN_VOICED_S and not is_outro(text) \
+            and _loop_ratio(text) <= _LOOP_RATIO
         if voiced < _SEGMENT_MIN_VOICED_S and no_speech > 0.8:
+            if misdated:
+                homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
-        if invented(text, voiced_between(mask, start - _EDGE_S, end + _EDGE_S)):
+        if invented(text, near):
+            if misdated:
+                homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
         # A model stuck in a loop repeats one line; keep the first two.
         if out and out[-1]["text"].casefold() == text.casefold():
@@ -307,6 +320,146 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
         else:
             repeats = 0
         out.append({"start_s": start, "end_s": max(end, start), "text": text, "logprob": logprob})
+    if homeless:
+        out = _moved_onto_voice(out, homeless, mask)
+    return out
+
+
+# A line the model dates from the start of its audio (within this) with no
+# voice under it may be a line said after a silence, misdated.
+_MISDATED_FROM_S = 1.0
+# Fewer letters than this for each second of voice: the line cannot be what
+# was said there (a sign-off the model invented, put on someone's speech).
+_MIN_LETTERS_PER_VOICED_S = 4.0
+
+
+def _moved_onto_voice(kept: list[dict], homeless: list[dict], mask: np.ndarray) -> list[dict]:
+    """Lines dated from the start of the audio and dropped only for having
+    no voice under their time, each moved onto the first stretch of voice
+    that no kept line covers (0.3 s either side), before every kept line,
+    whose length fits its letters (not too many, not too few); a line with
+    nowhere to go stays dropped. The model dates a line said after a silence
+    from the start of its audio ("0.0 to 7.0 s") although the words come
+    later: the words are real, only their time was wrong. A line invented
+    over silence has no such stretch to go to: a real line already covers
+    the voice, or its letters do not fit it."""
+    w = 0.03
+    covered = np.zeros(len(mask), dtype=bool)
+    for s in kept:
+        covered[max(0, int((s["start_s"] - 0.3) / w)):int(np.ceil((s["end_s"] + 0.3) / w))] = True
+    idx = np.flatnonzero(mask & ~covered)
+    runs: list[list[int]] = []
+    for i in idx:
+        if runs and (i - runs[-1][1]) * w <= 1.0:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    texts = {s["text"] for s in kept}
+    first = min((s["start_s"] for s in kept), default=float("inf"))
+    out = list(kept)
+    for line in homeless:
+        if line["text"] in texts:
+            continue
+        letters = sum(ch.isalpha() for ch in line["text"])
+        best = None
+        for r in runs:
+            voiced = float(mask[r[0]:r[1] + 1].sum()) * w
+            if r[0] * w >= first or voiced < 0.3 or letters / voiced < _MIN_LETTERS_PER_VOICED_S \
+                    or (letters > _MIN_LETTERS_TO_JUDGE and letters / voiced > _MAX_LETTERS_PER_VOICED_S):
+                continue
+            far = abs(r[0] * w - line["start_s"])
+            if best is None or far < best[0]:
+                best = (far, r)
+        if best is None:
+            continue
+        runs.remove(best[1])
+        texts.add(line["text"])
+        out.append({"start_s": best[1][0] * w, "end_s": (best[1][1] + 1) * w, "text": line["text"],
+                    "logprob": line["logprob"]})
+    return sorted(out, key=lambda s: s["start_s"])
+
+
+# Only the voiced part of a chunk goes to the model: its stretches of voice
+# (the guard's own voice meter), each with PACK_PAD_S either side, at most
+# PACK_JOIN_S of silence between two (with half a second the model ran two
+# separate sentences together in lower case), and the model's times put back
+# where the words were said (unpacked). Given a chunk with a long quiet
+# stretch, the model dated a line after it from 0.0 s and the guard deleted a
+# real line; given one nearly all silence, it went round in a loop.
+PACK_GAP_S = 1.0          # stretches of voice closer than this are one
+PACK_PAD_S = 0.3
+PACK_JOIN_S = 1.0
+
+
+def _voiced_only(audio: np.ndarray) -> tuple[np.ndarray, list]:
+    """(the audio to send, spans [(where it is in what is sent, where it was
+    said, its length)] in seconds, for unpacked). Audio with no voice, or
+    with no silence worth taking out, goes as it is."""
+    total = len(audio) / RATE
+    whole = (audio, [(0.0, 0.0, total)])
+    try:
+        mask = voiced_mask(audio)
+        idx = np.flatnonzero(mask)
+        if not len(idx):
+            return whole
+        w = 0.03
+        runs = [[idx[0], idx[0]]]
+        for i in idx[1:]:
+            if (i - runs[-1][1]) * w > PACK_GAP_S:
+                runs.append([i, i])
+            else:
+                runs[-1][1] = i
+        spans, pieces, at, prev = [], [], 0.0, None
+        for a, b in runs:
+            s0, s1 = max(0.0, a * w - PACK_PAD_S), min(total, (b + 1) * w + PACK_PAD_S)
+            if prev is not None:
+                s0 = max(s0, prev)
+                gap = min(max(0.0, s0 - prev), PACK_JOIN_S)
+                if gap:
+                    pieces.append(np.zeros(int(round(gap * RATE)), dtype=np.float32))
+                    at += gap
+            piece = audio[int(round(s0 * RATE)):int(round(s1 * RATE))]
+            spans.append((at, s0, len(piece) / RATE))
+            pieces.append(piece)
+            at += len(piece) / RATE
+            prev = s1
+        if at >= total - 0.05:
+            return whole                           # nothing worth taking out
+        return np.concatenate(pieces).astype(np.float32), spans
+    except Exception:  # noqa: BLE001
+        return whole
+
+
+def unpacked(t: float, spans: list[tuple[float, float, float]], end: bool = False) -> float:
+    """A time in packed audio, as the time it was said. A start belongs to the
+    last stretch that began at or before it, an end to the last that began
+    before it; a time in the silence between two is the edge of the one
+    before it."""
+    pick = spans[0]
+    for sp in spans:
+        if (sp[0] < t) if end else (sp[0] <= t):
+            pick = sp
+        else:
+            break
+    packed_at, said_at, length = pick
+    return said_at + min(max(t - packed_at, 0.0), length)
+
+
+def _times_back(raw, spans: list) -> list[dict]:
+    """A model's segments for packed audio, with their times where the words
+    were said."""
+    if len(spans) == 1 and spans[0][0] == 0.0 and spans[0][1] == 0.0:
+        return list(raw or [])
+    out = []
+    for seg in raw or []:
+        start = unpacked(float(_get(seg, "start", 0.0) or 0.0), spans)
+        end = max(start, unpacked(float(_get(seg, "end", 0.0) or 0.0), spans, end=True))
+        item = {"start": start, "end": end, "text": _get(seg, "text", "")}
+        for key in ("avg_logprob", "no_speech_prob"):
+            value = _get(seg, key)
+            if value is not None:
+                item[key] = value
+        out.append(item)
     return out
 
 
@@ -518,10 +671,11 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
         return clean_segments(raw, audio)
     try:
         # background: a dictation that arrives while a meeting is being
-        # written down goes first.
+        # written down goes first. Only the voiced part goes (_voiced_only).
         hint = _vocab.prompt(vocab or [], "local")
-        raw = local_stt.transcribe_segments(audio, language or None, background=True,
-                                            **({"prompt": hint} if hint else {}))
+        sent, spans = _voiced_only(audio)
+        raw = _times_back(local_stt.transcribe_segments(sent, language or None, background=True,
+                                                        **({"prompt": hint} if hint else {})), spans)
     except local_stt.LocalSTTError as e:
         kind = "no_local" if e.kind in ("unavailable", "not_downloaded") else "other"
         raise TranscribeError(str(e), kind) from e
@@ -633,9 +787,10 @@ def _ask_provider(provider: str, audio: np.ndarray, settings: dict, backend, lan
             if backend is not None:
                 return backend(audio, provider, model, language)
             hint = _vocab.prompt(vocab, provider)
-            return _call_openai_compatible(
-                audio, keys.get_key(provider), GROQ_BASE_URL if provider == "groq" else None, model, language,
-                *((hint,) if hint else ()))
+            sent, spans = _voiced_only(audio)          # only the voiced part goes
+            return _times_back(_call_openai_compatible(
+                sent, keys.get_key(provider), GROQ_BASE_URL if provider == "groq" else None, model, language,
+                *((hint,) if hint else ())), spans)
         except Exception as e:      # noqa: BLE001 - classified by the caller, never logged with a key
             kind = _classify(e)
             if kind == "rate" and attempt < 2:
