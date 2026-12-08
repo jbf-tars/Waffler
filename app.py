@@ -1006,6 +1006,7 @@ def _local_llm_changed():
 
 _meeting_clock_thread = None
 MEETING_DONE_SECONDS = 3.0      # how long the bar reads "Writing the notes" after Finish
+MEETING_BAR_TICK_S = 0.25       # the bar's meters (hearing you, hearing them) move this often
 
 
 def _meeting_menubar_sync():
@@ -1091,20 +1092,29 @@ def _meeting_clock():
         overlay = getattr(_pipeline, "overlay", None)
         setter = getattr(overlay, "set_meeting", None)
         if setter is not None:
-            setter(on, seconds, done=done)
+            # Hearing you, hearing them, while it records: read from the
+            # recorder's state, which is not changed (src/meetings/hearing.py).
+            hear = getattr(_meetings, "bar_hearing", lambda: {})() if on and not done else {}
+            if hear:
+                setter(on, seconds, done=done, hear=hear)
+            else:
+                setter(on, seconds, done=done)
 
     def recording():
         return _meetings is not None and _meetings.state()["recording"]
     try:
         while True:
             ran = False
+            shown = None
             while recording():
                 ran = True
                 s = int(_meetings.state()["elapsed_s"])
-                clock = f"{s // 3600}:{(s // 60) % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
-                set_title(clock)
+                if s != shown:                     # the menu bar's clock changes once a second
+                    shown = s
+                    clock = f"{s // 3600}:{(s // 60) % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+                    set_title(clock)
                 set_bar(True, s)
-                time.sleep(1.0)
+                time.sleep(MEETING_BAR_TICK_S)
             set_title("", on=False)
             if not ran:
                 break
@@ -7604,6 +7614,10 @@ class WafflerPipeline:
         data = data if isinstance(data, dict) else {}
         if name == "meeting_finish":               # Finish on the meeting bar
             self._finish_meeting_soon()
+            return
+        if name == "meeting_notice":               # Tell them on the meeting bar (src/meeting_notice.py)
+            import meeting_assist as _ma
+            _ma.answer(_ma.NOTICE_ACTION)
             return
         if name == "hover":
             self.overlay.show_pill_menu(self._pill_menu_items())

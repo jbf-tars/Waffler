@@ -37,14 +37,18 @@ Commands:  {"type": "show"}
                  their default, so without it this process is as it was.
            {"type": "pill_menu", "items": [{action, label, enabled}, ...]}
                  the idle pill's menu, in answer to "pill_hover"
-           {"type": "meeting", "on": bool, "elapsed": seconds, "done": bool}
+           {"type": "meeting", "on": bool, "elapsed": seconds, "done": bool,
+            "hear": {"mic", "system", "states"}}                  (hear optional)
                  the meeting bar: a dark capsule at the top of the screen
-                 with the red waffle record mark, the time and Finish, shown for as long as a
-                 meeting records. The app sends it every second; "on": false
-                 hides it. A click on Finish sends the event meeting_finish.
+                 with the red waffle record mark, the time, a meter for each
+                 side (hear), Tell them and Finish, shown for as long as a
+                 meeting records. The app sends it a few times a second; "on": false
+                 hides it. A click on Finish sends the event meeting_finish,
+                 one on Tell them meeting_notice.
            {"type": "quit"}
 
-Events:    {"event": "cancel_request"}
+Events:    {"event": "meeting_notice"}             Tell them, on the meeting bar
+           {"event": "cancel_request"}
            {"event": "stop"}
            {"event": "ready"}
            {"event": "toast_action", "action": "confirm"|"dismiss"|"select_mic"|...}
@@ -2400,18 +2404,83 @@ class IdlePillView(NSView):
 # Its own small panel, apart from the dictation pill, so the two can be on
 # screen together: a meeting records while the hotkey still dictates.
 
-MEET_W, MEET_H = 190, 40
+MEET_W, MEET_H = 300, 40
 MEET_FINISH_W = 66
 MEET_MARK_X = _pl.PAD_LEFT                    # the red waffle record mark, where a pill's mark is
 MEET_MARK_Y = (MEET_H - _pl.MARK) / 2.0
 MEET_TIME_X = MEET_MARK_X + _pl.MARK + 10
 MEET_PULSE_TICK_S = 0.1                       # how often the mark is redrawn while it breathes
+# Hearing both sides (src/meetings/hearing.py, sent by the app with each
+# "meeting" command as "hear"): two short meters after the time, you on top
+# in the ink, them under it in gold, as the Meetings page draws its wave. A
+# side silent for a long while has a gold track and no fill, one that stopped
+# a red track, one not recorded a faint one.
+MEET_METER_X = MEET_TIME_X + 54               # after the time ("12:34"; an hour pushes it on)
+MEET_METER_W, MEET_METER_H, MEET_METER_GAP = 34.0, 4.0, 3.0
+# "Tell them" (src/meeting_notice.py): the note that the meeting is recorded,
+# pasted where the person's cursor is in the call (the bar never takes the
+# focus) or copied. A quiet capsule beside Finish.
+MEET_TELL_W = 78
+MEET_TELL_LABEL = "Tell them"
 _meet_pulse_timer = None
 _meet_pulse_from = 0.0                        # time.monotonic() when this recording's bar came up
 _meet_win = None
 _meet_view = None
 _meet_elapsed = 0
 _meet_done = False          # just finished: the bar reads "Writing the notes"
+_meet_hear = {"mic": 0.0, "system": 0.0, "states": {"mic": "ok", "system": "ok"}}
+
+
+def _apply_hear(hear):
+    """Take the app's "hear" ({"mic", "system": levels 0..1, "states": {side:
+    "ok" | "quiet" | "down" | "missing" | "off"}}). Anything else leaves the
+    meters as they were. Never raises."""
+    global _meet_hear
+    try:
+        if not isinstance(hear, dict):
+            return
+        states = hear.get("states") if isinstance(hear.get("states"), dict) else {}
+        out = {"states": {}}
+        for side in ("mic", "system"):
+            try:
+                out[side] = max(0.0, min(1.0, float(hear.get(side) or 0.0)))
+            except (TypeError, ValueError):
+                out[side] = 0.0
+            st = states.get(side)
+            out["states"][side] = st if st in ("ok", "quiet", "down", "missing", "off") else "ok"
+        _meet_hear = out
+    except Exception:
+        pass
+
+
+def _meet_tell_x():
+    return MEET_W - MEET_FINISH_W - 6 - 6 - MEET_TELL_W
+
+
+def _draw_meters(x, mid):
+    """The two meters, their tops at mid - (MEET_METER_H + gap/2)."""
+    h, g, w = MEET_METER_H, MEET_METER_GAP, MEET_METER_W
+    for i, (side, ink) in enumerate((("mic", "#F4F0EA"), ("system", "#E8C267"))):
+        y = mid - h - g / 2.0 if i == 0 else mid + g / 2.0
+        state = _meet_hear["states"].get(side, "ok")
+        track = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, w, h), h / 2.0, h / 2.0)
+        if state == "quiet":
+            hex_to_ns_color("#E8C267").colorWithAlphaComponent_(0.55).set()
+        elif state in ("down", "missing"):
+            hex_to_ns_color(_pl.RED).colorWithAlphaComponent_(0.85).set()
+        elif state == "off":
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.07).set()
+        else:
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.14).set()
+        track.fill()
+        if state != "ok":
+            continue
+        level = _meet_hear.get(side, 0.0)
+        fill_w = max(h, min(w, w * (level ** 0.8)))
+        if level < 0.04:
+            continue
+        hex_to_ns_color(ink).set()
+        NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, fill_w, h), h / 2.0, h / 2.0).fill()
 
 
 def _meet_clock(seconds):
@@ -2452,20 +2521,22 @@ class MeetingBarView(NSView):
         body.setLineWidth_(1)
         body.stroke()
         if _meet_done:
-            # Finished: a gold tick and "Writing the notes", nothing to press.
+            # Finished: a gold tick and "Writing the notes", nothing to press,
+            # in the middle of the bar.
+            done_attrs = {NSFontAttributeName: NSFont.systemFontOfSize_(13),
+                          NSForegroundColorAttributeName: hex_to_ns_color("#FDFCFB")}
+            said = NSAttributedString.alloc().initWithString_attributes_("Writing the notes", done_attrs)
+            left = max(17.0, (MEET_W - (21 + said.size().width)) / 2.0)
             tick = NSBezierPath.bezierPath()
-            tick.moveToPoint_((17, MEET_H / 2.0 + 0.5))
-            tick.lineToPoint_((21, MEET_H / 2.0 + 4.5))
-            tick.lineToPoint_((28, MEET_H / 2.0 - 4))
+            tick.moveToPoint_((left, MEET_H / 2.0 + 0.5))
+            tick.lineToPoint_((left + 4, MEET_H / 2.0 + 4.5))
+            tick.lineToPoint_((left + 11, MEET_H / 2.0 - 4))
             tick.setLineWidth_(1.8)
             tick.setLineCapStyle_(1)
             tick.setLineJoinStyle_(1)
             hex_to_ns_color("#E8C86C").set()
             tick.stroke()
-            done_attrs = {NSFontAttributeName: NSFont.systemFontOfSize_(13),
-                          NSForegroundColorAttributeName: hex_to_ns_color("#FDFCFB")}
-            said = NSAttributedString.alloc().initWithString_attributes_("Writing the notes", done_attrs)
-            said.drawAtPoint_((38, (MEET_H - said.size().height) / 2.0))
+            said.drawAtPoint_((left + 21, (MEET_H - said.size().height) / 2.0))
             return
         # recording now: the waffle record mark, in red
         _draw_record_mark(MEET_MARK_X, MEET_MARK_Y, _pl.MARK, recording=True, alpha=_meet_mark_alpha())
@@ -2478,6 +2549,27 @@ class MeetingBarView(NSView):
                       NSForegroundColorAttributeName: hex_to_ns_color("#FDFCFB")}
         text = NSAttributedString.alloc().initWithString_attributes_(_meet_clock(_meet_elapsed), time_attrs)
         text.drawAtPoint_((MEET_TIME_X, (MEET_H - text.size().height) / 2.0))
+        # hearing you, hearing them: two short meters after the time
+        try:
+            _draw_meters(max(MEET_METER_X, MEET_TIME_X + text.size().width + 12), MEET_H / 2.0)
+        except Exception as e:
+            _dbg("meeting.meters.error", err=str(e)[:80])
+        # Tell them: a quiet capsule, a hairline round it
+        try:
+            tx = _meet_tell_x()
+            tell = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                NSMakeRect(tx + 0.5, 6.5, MEET_TELL_W - 1, MEET_H - 13), (MEET_H - 13) / 2.0, (MEET_H - 13) / 2.0)
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.06).set()
+            tell.fill()
+            NSColor.colorWithCalibratedWhite_alpha_(1.0, 0.18).set()
+            tell.setLineWidth_(1)
+            tell.stroke()
+            tell_attrs = {NSFontAttributeName: NSFont.systemFontOfSize_weight_(12, 0.23),
+                          NSForegroundColorAttributeName: hex_to_ns_color("#F4F0EA")}
+            words = NSAttributedString.alloc().initWithString_attributes_(MEET_TELL_LABEL, tell_attrs)
+            words.drawAtPoint_((tx + (MEET_TELL_W - words.size().width) / 2.0, (MEET_H - words.size().height) / 2.0))
+        except Exception as e:
+            _dbg("meeting.tell.error", err=str(e)[:80])
         # Finish
         fx = MEET_W - MEET_FINISH_W - 6
         pill = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
@@ -2499,6 +2591,8 @@ class MeetingBarView(NSView):
             x = self.convertPoint_fromView_(event.locationInWindow(), None).x
             if not _meet_done and x >= MEET_W - MEET_FINISH_W - 10:
                 emit("meeting_finish")
+            elif not _meet_done and _meet_tell_x() - 2 <= x < MEET_W - MEET_FINISH_W - 10:
+                emit("meeting_notice")              # Tell them: the app pastes or copies the note
         except Exception as e:
             _dbg("meeting.click.error", err=str(e)[:80])
 
@@ -2540,6 +2634,7 @@ def _apply_meeting(cmd):
             _meet_win.orderOut_(None)
         return
     _meet_elapsed = float(cmd.get("elapsed", 0.0) or 0.0)
+    _apply_hear(cmd.get("hear"))
     if _meet_win is None:
         _meet_win = _new_overlay_window(NSMakeRect(0, 0, MEET_W, MEET_H))
         _meet_win.setLevel_(NSStatusWindowLevel)

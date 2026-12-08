@@ -313,16 +313,19 @@ class RecordingOverlay:
     def _pill_config_is_default(config) -> bool:
         return not config or (not config.get("idle") and not config.get("positions"))
 
-    def set_meeting(self, on: bool, elapsed: float = 0.0, done: bool = False):
+    def set_meeting(self, on: bool, elapsed: float = 0.0, done: bool = False, hear=None):
         """The meeting bar (Mac): shown with the time while a meeting records,
         hidden when it ends. `done` is the few seconds after Finish, when it
-        reads "Writing the notes" in place of the time. The app sends this
-        every second, so a restarted subprocess shows it again by itself.
-        Never raises."""
+        reads "Writing the notes" in place of the time. `hear` is whether it
+        hears each side (src/meetings/hearing.py bar()), drawn as two meters.
+        The app sends this a few times a second, so a restarted subprocess
+        shows it again by itself. Never raises."""
         try:
             if self._is_alive():
-                self._send({"type": "meeting", "on": bool(on), "elapsed": float(elapsed),
-                            "done": bool(done)})
+                cmd = {"type": "meeting", "on": bool(on), "elapsed": float(elapsed), "done": bool(done)}
+                if isinstance(hear, dict):
+                    cmd["hear"] = hear
+                self._send(cmd)
         except Exception as e:
             self._log(f"[overlay] meeting bar not updated: {type(e).__name__}")
 
@@ -699,13 +702,13 @@ class RecordingOverlay:
                     self._on_toast_action(data.get("action", ""))
                 elif event == "quit_request" and self._on_quit_request:
                     self._on_quit_request()
-                elif event == "meeting_finish":
+                elif event in ("meeting_finish", "meeting_notice"):
                     callback = getattr(self, "_on_pill_event", None)
                     if callback:
                         try:
-                            callback("meeting_finish", data)
+                            callback(event, data)
                         except Exception as e:
-                            self._log(f"[overlay] meeting_finish not handled: {type(e).__name__}: {e}")
+                            self._log(f"[overlay] {event} not handled: {type(e).__name__}: {e}")
                 elif event in ("pill_hover", "pill_action", "pill_moved"):
                     callback = getattr(self, "_on_pill_event", None)
                     if callback:
