@@ -567,3 +567,19 @@ def test_a_window_that_says_its_last_sentence_again_is_shown_saying_it_once():
                     "with Brightwater, since that") == "Sure. Shall I start with Brightwater, since that one has a deadline?"
     for real in ("No. No. No.", "I think so. I think so, yes.", "Thanks. Thanks very much."):
         assert lw._once(real) == real
+
+
+def test_on_windows_a_busy_processor_is_read_as_its_busy_share(monkeypatch):
+    backend = _say()
+    live, clock = _live(backend=backend)
+    live._load.share = True                                  # Windows: the processor's busy share, 0..1
+    busy = {"now": 0.95}
+    monkeypatch.setattr(lw._Load, "read", lambda self: busy["now"])
+    _play(live, clock, {"mic": speech(lw.CHECK_EVERY_S + 0.4), "system": _silence(lw.CHECK_EVERY_S + 0.4)})
+    assert live.state()["reason"] == "load" and backend.calls == []
+    busy["now"] = 0.85
+    _play(live, clock, {"mic": speech(lw.CHECK_EVERY_S + 0.2), "system": _silence(lw.CHECK_EVERY_S + 0.2)})
+    assert live.state()["reason"] == "load", "still busy enough: it waits until clearly less"
+    busy["now"] = 0.7
+    _play(live, clock, {"mic": speech(lw.CHECK_EVERY_S + 2.0), "system": _silence(lw.CHECK_EVERY_S + 2.0)})
+    assert live.state()["state"] == "on" and backend.calls

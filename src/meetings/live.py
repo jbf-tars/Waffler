@@ -77,7 +77,8 @@ BEHIND_S = 5.0                # speech waiting longer than this to be written: "
 CHECK_EVERY_S = 3.0           # settings and the computer's state are looked at this often
 LATE_FEED_S = 1.5             # the recording's own loop this late (it ticks every 0.2 s): live words rest
 LATE_REST_S = 20.0
-LOAD_PAUSE, LOAD_RESUME = 1.2, 0.9   # load average per core: rest above, go on below
+LOAD_PAUSE, LOAD_RESUME = 1.2, 0.9   # load average per core (Mac): rest above, go on below
+BUSY_PAUSE, BUSY_RESUME = 0.92, 0.8  # the processor's busy share (Windows): the same
 FAILS_BEFORE_REST = 3
 FAIL_REST_S = 60.0
 CLOUD_PER_MIN = 10            # with a key: at most this many windows a minute (rate limits are shared)
@@ -282,11 +283,13 @@ def battery_saver() -> bool:
 
 
 class _Load:
-    """How busy the whole computer is, 0..1 a core or more (load average on a
-    Mac; the processor's busy share on Windows). None when it cannot tell."""
+    """How busy the whole computer is: the load average per core (Mac), or
+    the processor's busy share since the last reading, 0..1 (Windows, where
+    `share` is True). None when it cannot tell."""
 
     def __init__(self):
         self._last = None
+        self.share = not hasattr(os, "getloadavg")
 
     def read(self):
         try:
@@ -603,7 +606,8 @@ class LiveWords:
         self._final_local = self._final_is_local(settings)
         load = self._load.read()
         if load is not None:
-            self._load_high = load > (LOAD_RESUME if self._load_high else LOAD_PAUSE)
+            pause_at, resume_at = (BUSY_PAUSE, BUSY_RESUME) if self._load.share else (LOAD_PAUSE, LOAD_RESUME)
+            self._load_high = load > (resume_at if self._load_high else pause_at)
         self._saver = battery_saver()
         fed = self._fed_at
         if fed and now - fed > LATE_FEED_S:
