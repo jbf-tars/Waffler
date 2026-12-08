@@ -154,6 +154,12 @@ DEFAULT_SETTINGS = {
     "recording_notice": "",
     "notice_reminder": True,
     "notice_explained": False,
+    # Live words (live.py): what is said shows on the Meetings page within a
+    # couple of seconds, as a draft the transcript replaces; and, with no
+    # speech model on this computer, whether the person's own key may write
+    # them (it costs: off unless they turn it on).
+    "live_words": True,
+    "live_words_cloud": False,
 }
 
 

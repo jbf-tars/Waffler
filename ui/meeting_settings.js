@@ -4,8 +4,10 @@
 // so they are read with GET /app and saved with PUT /settings through the same
 // bridge the Meetings page uses (app.py meetings_api, src/meetings_bridge.py).
 //
-// Two more groups are built here, under the Meetings rows, so index.html is
-// left as it is:
+// Two rows and two more groups are built here, under the Meetings rows, so
+// index.html is left as it is:
+//  * Live words (src/meetings/live.py): on or off, and, with no speech model
+//    on this computer, whether the person's own key writes them (with its cost).
 //  * Let them know (src/meeting_notice.py): whether "Tell them you're
 //    recording?" is offered when a call is recorded, and the words of the note.
 //  * People Waffler knows (src/meetings/people_memory.py, the people API in
@@ -88,6 +90,44 @@
     ta.addEventListener('blur', save);
     ta._count = count;
     sheet.append(offer, row);
+  }
+
+  // ── live words (src/meetings/live.py) ────────────────────────────────────
+  // What is said shows on the Meetings page within a couple of seconds, a
+  // draft the transcript replaces, never saved: on by default when the speech
+  // model is on this computer. With no model, the person's own key can write
+  // them, only when they turn it on, with what it costs said under it.
+  function buildLive(after) {
+    const row = switchRow('mtLiveRow', 'mtLiveToggle', 'Live words',
+      "What's said shows in a couple of seconds, until the transcript replaces it. Never saved.");
+    row.querySelector('input').addEventListener('change', (e) => window.setMeetingSetting('live_words', e.target.checked));
+    const cloud = switchRow('mtLiveCloudRow', 'mtLiveCloudToggle', 'Live words with my key', '');
+    cloud.querySelector('input').addEventListener('change', (e) => window.setMeetingSetting('live_words_cloud', e.target.checked));
+    cloud.hidden = true;
+    after.insertAdjacentElement('afterend', row);
+    row.insertAdjacentElement('afterend', cloud);
+  }
+
+  function showLive(app) {
+    const s = (app && app.settings) || {};
+    const live = (app && app.live) || {};
+    const on = s.live_words !== false;
+    const tog = document.getElementById('mtLiveToggle');
+    if (tog) tog.checked = on;
+    const desc = document.getElementById('mtLiveToggleDesc');
+    if (desc) {
+      desc.textContent = live.local
+        ? "What's said shows in a couple of seconds, until the transcript replaces it. Made here, never saved."
+        : live.provider ? 'Needs the free speech model on this computer, or your key below.'
+          : 'Needs the free speech model on this computer.';
+    }
+    const cloud = document.getElementById('mtLiveCloudRow');
+    if (!cloud) return;
+    cloud.hidden = !!live.local || !live.provider || !on;
+    const ct = document.getElementById('mtLiveCloudToggle');
+    if (ct) ct.checked = s.live_words_cloud === true;
+    const cd = document.getElementById('mtLiveCloudToggleDesc');
+    if (cd) cd.textContent = live.cost || '';
   }
 
   // ── people Waffler knows ────────────────────────────────────────────────
@@ -205,6 +245,7 @@
     const keep = document.getElementById('mtAutoNotesRow');
     if (!keep || document.getElementById('mtNoticeRow')) return;
     const sheet = keep.parentElement;
+    buildLive(keep);
     buildNotice(sheet);
     buildPeople(sheet);
   }
@@ -223,6 +264,7 @@
       ta.maxLength = noticeMax;
       if (ta._count) ta._count();
     }
+    showLive(app);
     voiceModel = !!(app && app.voices && app.voices.backend === 'model');
     const recDesc = document.getElementById('mtRecogniseToggleDesc');
     if (recDesc) {
@@ -259,7 +301,7 @@
   window.setMeetingSetting = function (key, value) {
     if (key === 'mic_device' && value !== '' && /^\d+$/.test(String(value))) value = Number(value);
     const values = {}; values[key] = value;
-    bridge('PUT', '/settings', values).then(() => { if (key === 'recognise_voices') load(); }).catch(() => load());     // not saved: show what is kept
+    bridge('PUT', '/settings', values).then(() => { if (key === 'recognise_voices' || key === 'live_words') load(); }).catch(() => load());     // not saved: show what is kept
   };
   window.loadMeetingSettings = load;
   document.addEventListener('DOMContentLoaded', build);

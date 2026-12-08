@@ -105,7 +105,7 @@ class Service:
     _open: "set[Service]" = set()
 
     def __init__(self, store: Store | None = None, source_factory=None,
-                 transcribe_backend=None, llm_backend=None):
+                 transcribe_backend=None, llm_backend=None, live_backend=None):
         self._closed = threading.Event()
         self._loops: list[threading.Thread] = []      # the retry and sync loops, for close()
         self.notices: list[str] = []                   # said with the recorder's warnings (state())
@@ -121,6 +121,12 @@ class Service:
                                  transcribe_backend=transcribe_backend, on_idle=self._after_recording,
                                  on_stuck=self._schedule_retry, on_warning=self._changed)
         self.recorder.adopt_held(held)             # still no room for these: the recorder keeps trying
+        # Live words (live.py): what is said, on the page within a couple of
+        # seconds, a draft beside the transcript that is never stored.
+        # `live_backend(audio, language)` stands in for the engine (tests).
+        from .live import LiveWords
+        self.live = LiveWords(self.store, pending=lambda: self.recorder._pending > 0, backend=live_backend)
+        self.recorder.live = self.live
         # Called when something the page shows changes on its own (a warning
         # during a recording): src/meetings_ctl.py passes the app's.
         self.on_change = None
@@ -162,6 +168,9 @@ class Service:
         close = getattr(self.recorder, "close", None)  # a test's stand-in recorder may have none
         if close is not None:
             close(timeout)
+        live = getattr(self, "live", None)
+        if live is not None:
+            live.close()
 
     def _open_store(self) -> Store:
         """The meetings database. One that is damaged ("file is not a

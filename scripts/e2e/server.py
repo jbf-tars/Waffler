@@ -264,11 +264,34 @@ from src.meetings import service as _service  # noqa: E402
 _RealService = _service.Service
 
 
+def _live_burner(audio, language):
+    """Live words in the check (e2e_meeting_check.py --live): a window written
+    down in as long as a quick decode takes on a processor, answering with words."""
+    import numpy as np
+    a = np.full((256, 256), 0.5, dtype=np.float32)
+    end = time.perf_counter() + 0.3
+    while time.perf_counter() < end:
+        a = np.tanh(a @ a.T * 1e-3)
+    return [{"start": 0.0, "end": len(audio) / 16000, "text": "Words heard while it records, as a draft.",
+             "avg_logprob": -0.2, "no_speech_prob": 0.02}]
+
+
 class _Service(_RealService):
     def __init__(self, *a, **k):
         k.setdefault("transcribe_backend", TRANSCRIBE)
         k.setdefault("llm_backend", fake_writer)
+        if os.environ.get("WAFFLER_E2E_LIVE") == "1":
+            k.setdefault("live_backend", _live_burner)
         super().__init__(*a, **k)
+        if os.environ.get("WAFFLER_E2E_LIVE") == "1":
+            def page():                   # the Meetings page, asking for them 4 times a second
+                while True:
+                    try:
+                        self.live.state()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    time.sleep(0.25)
+            threading.Thread(target=page, daemon=True, name="e2e-page").start()
 
 
 _service.Service = _Service

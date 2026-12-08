@@ -139,6 +139,19 @@ def _system_supported() -> bool:
         return False
 
 
+def _live_info(settings: dict) -> dict:
+    """{"local": the speech model is here (live words by it, free), "provider":
+    the person's provider with a key ("" none), "cost": what live words with
+    that key cost, in one line, "plus": Waffler Plus writes them}. Never raises."""
+    try:
+        lw, tr = _engine("live"), _engine("transcribe")
+        provider = lw._cloud_provider(settings)
+        return {"local": bool(tr._local_model_ready()), "provider": provider,
+                "cost": lw.cloud_cost_line(provider) if provider else "", "plus": lw.plus_covers_live()}
+    except Exception:  # noqa: BLE001
+        return {"local": False, "provider": "", "cost": "", "plus": False}
+
+
 def _seconds(query: dict, name: str):
     """A time in the query, as seconds, or None."""
     try:
@@ -214,6 +227,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if s.get("recording"):
             supported = True if "system" in (s.get("sources") or []) else _system_supported()
             s["hearing"] = _engine("hearing").read(s, store.settings(), supported)
+            # Live words (live.py): the draft of what is being said, never stored.
+            live = getattr(svc, "live", None)
+            s["live"] = live.state() if live is not None else {}
         return s
 
     # ── app ─────────────────────────────────────────────────────────────────
@@ -247,7 +263,11 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 # Let them know: the note for the others on a call, the person's
                 # words or Waffler's (src/meeting_notice.py).
                 "notice": {"text": _notice().text(settings), "default": _notice().DEFAULT_NOTICE,
-                           "max": _notice().MAX_CHARS}}
+                           "max": _notice().MAX_CHARS},
+                # Live words (live.py): what can write them here, for the
+                # page's line and Settings: the model on this computer, or the
+                # person's provider with the cost of using it.
+                "live": _live_info(settings)}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -258,7 +278,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         allowed = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS and k != "theme"}
         if "recording_notice" in allowed:              # one paragraph, tidied, at most 400 characters
             allowed["recording_notice"] = _notice().clean(allowed["recording_notice"])
-        for switch in ("notice_reminder", "notice_explained"):
+        for switch in ("notice_reminder", "notice_explained", "live_words", "live_words_cloud"):
             if switch in allowed and not isinstance(allowed[switch], bool):
                 raise _Reply(400, "That setting can only be on or off.")
         if "mic_device" in allowed:

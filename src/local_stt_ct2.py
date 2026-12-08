@@ -287,6 +287,83 @@ def status() -> dict:
 # Whisper's temperature ladder (faster-whisper's own default).
 TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 
+# Live words (Ct2Engine.transcribe_quick): the encoder is fed the window's
+# own seconds, at least QUICK_MIN_S, with QUICK_PAD_S of silence after the
+# words, so the model hears that they ended (with 0.6 s it said the last
+# sentence again in 2 of 6 windows of a benchmark meeting; with 2 s, 1, which
+# live.py's own check then puts right); a decode that runs past
+# QUICK_TOKENS_PER_S of the window (more than speech can carry: a loop) stops.
+QUICK_MIN_S = 3.0
+QUICK_PAD_S = 2.0
+QUICK_TOKENS_PER_S = 8.0
+
+
+def _quick(model, audio: np.ndarray, language, times: bool = False) -> list[dict]:
+    """One draft decode with the encoder fed only `audio`'s seconds
+    (CTranslate2 takes a shorter input; Whisper's positions simply end
+    sooner, as whisper.cpp's audio_ctx does). `times`: with Whisper's time
+    tokens, split into its lines (about 40% slower; asked for when a
+    microphone window may hold the other side's echo, which is then taken out
+    line by line); without, one line. Raises when the library or the model
+    cannot do it, for the caller's usual way."""
+    import ctranslate2
+    from faster_whisper.tokenizer import Tokenizer
+    rate = 16000
+    multilingual = bool(model.model.is_multilingual)
+    if multilingual and not language:
+        raise ValueError("finding the language takes the usual way")
+    seconds = len(audio) / rate
+    n = int(round(min(30.0, max(QUICK_MIN_S, seconds + QUICK_PAD_S)) * rate))
+    padded = np.zeros(n, dtype=np.float32)
+    padded[:min(n, len(audio))] = audio[:n]
+    feats = model.feature_extractor(padded)
+    frames = min(3000, int(feats.shape[-1]), n // 160)
+    frames -= frames % 2
+    feats = np.ascontiguousarray(feats[None, :, :frames], dtype=np.float32)
+    encoded = model.model.encode(ctranslate2.StorageView.from_array(feats), to_cpu=False)
+    tk = Tokenizer(model.hf_tokenizer, multilingual, task="transcribe", language=language if multilingual else None)
+    prompt = list(tk.sot_sequence) + ([] if times else [tk.no_timestamps])
+    budget = int(min(240.0, 20.0 + QUICK_TOKENS_PER_S * seconds))
+    res = model.model.generate(encoded, [prompt], beam_size=1, max_length=len(prompt) + budget,
+                               return_scores=True, return_no_speech_prob=True, suppress_blank=True,
+                               suppress_tokens=[-1])[0]
+    seq = res.sequences_ids[0]
+    words = [t for t in seq if t < tk.eot]
+    score = float(res.scores[0]) if res.scores else 0.0
+    avg = score * len(seq) / (len(seq) + 1)
+    out = []
+    for start, end, ids in _by_times(seq, tk.timestamp_begin, tk.eot, seconds):
+        text = tk.decode(ids)
+        if text.strip():
+            out.append({"start": start, "end": end, "text": text, "avg_logprob": avg,
+                        "no_speech_prob": float(res.no_speech_prob)})
+    if not out and words:                       # no times came back: the window as one line
+        out = [{"start": 0.0, "end": round(seconds, 3), "text": tk.decode(words), "avg_logprob": avg,
+                "no_speech_prob": float(res.no_speech_prob)}]
+    return out
+
+
+def _by_times(seq, ts_begin: int, eot: int, seconds: float) -> list:
+    """Whisper's answer split at its time tokens, as faster-whisper splits it:
+    [(start s, end s, word tokens)]. Two time tokens together end one line
+    and start the next; a line left open at the end runs to the window's end."""
+    out, ids, start = [], [], None
+    for tok in seq:
+        if tok >= ts_begin:
+            t = min(seconds, (tok - ts_begin) * 0.02)
+            if start is not None and ids:
+                out.append((start, max(start, t), ids))
+                ids, start = [], None
+            else:
+                start = t
+        elif tok < eot:
+            if start is None:
+                start = out[-1][1] if out else 0.0
+            ids.append(tok)
+    if ids:
+        out.append((start or 0.0, round(seconds, 3), ids))
+    return out
+
 
 class Ct2Engine:
     """One model folder, opened on the device that is free at each call."""
@@ -348,6 +425,33 @@ class Ct2Engine:
                 self._gpu_failed(e)
                 device, compute_type = _plan(self._name)    # now the CPU's choice
         return self._run(device, compute_type, audio, language, prompt)
+
+    def transcribe_quick(self, audio, language, times: bool = False) -> list[dict]:
+        """Live words (src/meetings/live.py, through local_stt.transcribe_live):
+        a few seconds of a meeting, words only, as a draft shown until the
+        meeting's own transcript replaces it. Greedy, no times, and the
+        encoder fed just these seconds instead of Whisper's thirty: on a
+        processor about three times faster (0.4 s for 8 s of speech with
+        small.en on an M5, against 1.0 to 1.2 s). Only the model already in
+        memory is used, never one opened for it. Anything the library does
+        not offer (an older faster-whisper, a model in another language
+        set to find its own): the usual way, greedy. Never changes what the
+        usual way (transcribe) does."""
+        if not self._models:
+            raise RuntimeError("no model open")
+        (device, _compute), model = next(iter(self._models.items()))
+        audio = np.ascontiguousarray(audio, dtype=np.float32)
+        try:
+            out = _quick(model, audio, language, times)
+        except Exception:                   # noqa: BLE001 - the usual way, greedy
+            segments, _info = model.transcribe(
+                audio, language=language or None, vad_filter=False, beam_size=1, temperature=0.0,
+                condition_on_previous_text=False)
+            out = [{"start": float(s.start), "end": float(s.end), "text": s.text,
+                    "avg_logprob": float(s.avg_logprob), "no_speech_prob": float(s.no_speech_prob)}
+                   for s in segments]
+        self.device = device
+        return out
 
     def _gpu_failed(self, exc: Exception) -> None:
         """Note why, free the card, and decide how long to stay away."""

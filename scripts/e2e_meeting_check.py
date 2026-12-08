@@ -158,8 +158,17 @@ def check_record_and_finish(c: Client, script: dict, speed: float) -> str:
     check("recording runs with both sources", state["recording"] and sorted(state["sources"]) == ["mic", "system"],
           str(state["sources"]))
     check("no warnings during a clean recording", not state["warnings"], str(state["warnings"]))
+    live = os.environ.get("WAFFLER_E2E_LIVE") == "1"
+    if live:                                      # --live: drafts on the page while it records
+        words = state.get("live") or {}
+        check("live words shown while recording", words.get("state") == "on" and bool(words.get("lines")),
+              f"{words.get('state')}, {len(words.get('lines') or [])} lines")
     c.data("POST", "/record/stop", {})
     note = c.wait_note(nid, lambda n: n["status"] != "processing", timeout=300)
+    if live:
+        check("live words never stored, gone after the meeting",
+              not any("as a draft" in s["text"] for s in note["segments"]) and not c.data("GET", "/state").get("live"),
+              f"{len(note['segments'])} lines")
     texts = whole_lines(note["segments"], script)
     want = [line["text"] for line in script["lines"]]
     check("status is ready, no error", note["status"] == "ready" and not note["error"],
@@ -358,7 +367,10 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--keep", action="store_true", help="keep the run folder")
     ap.add_argument("--no-ui", action="store_true")
+    ap.add_argument("--live", action="store_true", help="live words on throughout, with a stand-in as heavy as a decode")
     args = ap.parse_args()
+    if args.live:
+        os.environ["WAFFLER_E2E_LIVE"] = "1"              # the server's process reads it
     if sys.platform == "win32":                  # what the checks print, whatever the console's code page
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     run = Path(args.run_dir) if args.run_dir else Path(tempfile.mkdtemp(prefix="waffler-e2e-"))
