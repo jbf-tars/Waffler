@@ -989,18 +989,20 @@ def held_ceiling() -> int:
     return int(min(1e9, max(128e6, (_physical_memory() or 8e9) / 16)))
 
 
-def held_dir() -> Path:
+def held_dir(meetings: Path | None = None) -> Path:
     """Where held audio goes past the ceiling: a folder of the system's
     temporary folder, one for each meetings folder (so tests and a second
     copy of Waffler never share it), a folder per meeting inside.
-    WAFFLER_HELD_DIR moves it (tests)."""
+    `meetings`: that meetings folder's (Delete all my data, given the data
+    folder), else this engine's. WAFFLER_HELD_DIR moves it (tests)."""
     import hashlib
     import os
     import tempfile
     override = os.environ.get("WAFFLER_HELD_DIR")
     if override:
         return Path(override)
-    key = hashlib.sha1(str(data_dir()).encode("utf-8", "replace")).hexdigest()[:12]
+    folder = meetings if meetings is not None else data_dir()
+    key = hashlib.sha1(str(folder).encode("utf-8", "replace")).hexdigest()[:12]
     return Path(tempfile.gettempdir()) / "Waffler held audio" / key
 
 

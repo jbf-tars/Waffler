@@ -215,9 +215,11 @@ class Service:
         disk was full, recorder.held_dir) when Waffler closed: moved into its
         meeting's folder now, as a chunk waiting to be written down. One
         already there (Waffler closed between copying it and removing the
-        copy) just goes; one of a deleted meeting goes with it; a half-saved
-        one (.tmp) goes. Returns the files that still cannot be moved (no
-        room yet), for the recorder to keep trying. Never raises."""
+        copy) just goes; one of a deleted meeting goes with it, and so does
+        one of a meeting that is not there at all (Delete all my data leaves
+        no tombstone: moved in, it would be audio nobody sees or deletes);
+        a half-saved one (.tmp) goes. Returns the files that still cannot be
+        moved (no room yet), for the recorder to keep trying. Never raises."""
         left = []
         try:
             root = held_dir()
@@ -232,7 +234,7 @@ class Service:
                         continue
                     note_id = safe_note_id(f.parent.name)
                     note = self.store.get_note(note_id)
-                    if note and note["deleted"]:
+                    if not note or note["deleted"]:
                         f.unlink(missing_ok=True)
                         continue
                     folder = audio_dir(note_id)

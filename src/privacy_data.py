@@ -281,6 +281,25 @@ def _delete_meetings(d: Path) -> bool:
     return not folder.exists()
 
 
+def _delete_held_audio(d: Path) -> bool:
+    """Audio a recording held in the system's temporary folder because the
+    disk was full (src/meetings/recorder.held_dir: one folder for each
+    meetings folder), to be saved with its meeting later: it goes too. True
+    when none is left."""
+    try:
+        try:
+            from src.meetings.recorder import held_dir
+        except ImportError:
+            from meetings.recorder import held_dir
+        held = held_dir(d / MEETINGS_FOLDER)
+    except Exception:  # noqa: BLE001 - the engine cannot be loaded: it never held any
+        return True
+    if not held.exists():
+        return True
+    shutil.rmtree(held, ignore_errors=True)
+    return not any(p.is_file() for p in held.rglob("*")) if held.exists() else True
+
+
 def delete_my_data(data_dir) -> dict:
     """Delete history, usage, recordings (recent and not sent), logs and
     every meeting.
@@ -329,6 +348,8 @@ def delete_my_data(data_dir) -> dict:
                 failed.append(name)
     if not _delete_meetings(d):
         failed.append(MEETINGS_FOLDER)
+    if not _delete_held_audio(d):
+        failed.append("held audio")
     return {"ok": not failed, "failed": failed}
 
 
