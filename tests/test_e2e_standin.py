@@ -6,7 +6,7 @@ left the next chunk, six seconds of voice, with no words from the stand-in
 (it gave whole lines to the piece holding their middle), so the meeting was
 left with a part set aside and the check failed. Now a line is split at its
 sentences, timed by the voice's pauses, and a piece gets the sentences that
-begin in it; the check joins a line split that way back before counting.
+lie in it; the check joins a line split that way back before counting.
 """
 import sys
 from pathlib import Path
@@ -44,6 +44,14 @@ def test_a_piece_cut_at_that_pause_gets_its_own_sentence_and_the_other_the_rest(
     assert standin.pick(spans, 0.0, 2.7)[0] == "Good."
     assert standin.pick(spans, 2.7, 20.0)[0] == "And who answers the support inbox during launch week?"
     assert standin.pick(spans, 0.0, 20.0)[0] == LINE, "a line wholly inside a piece is given whole"
+
+
+def test_a_sentence_the_first_piece_begins_a_moment_into_is_still_given_whole():
+    """The helper opens a moment after the meeting's first word: the first
+    piece begins inside "Good.", and a model still writes it down."""
+    track = _voice([(2.0, 2.4), (3.1, 6.0)])
+    spans = standin.sentence_spans(LINE, 2.0, 6.0, track, RATE)
+    assert standin.pick(spans, 2.05, 20.0)[0] == LINE
 
 
 def test_the_check_joins_a_split_line_back_before_counting():

@@ -7,8 +7,8 @@ line ("Good. | And who answers the support inbox during launch week?"),
 the next chunk, six seconds of voice, came back with no words at all: not
 what a model does, and since round two that is a part set aside. Now each
 line is split at its sentences, timed by the pauses the voice left between
-them, and a piece gets the sentences that begin inside it, those of one line
-joined, so a line wholly inside a piece is given whole, as before.
+them, and a piece gets the sentences that lie inside it (by their middle), those
+of one line joined, so a line wholly inside a piece is given whole, as before.
 """
 from __future__ import annotations
 
@@ -71,10 +71,13 @@ def sentence_spans(text: str, start_s: float, end_s: float, track=None, rate: in
 
 
 def pick(spans: list[tuple[str, float, float]], off: float, length: float) -> tuple[str, float, float] | None:
-    """The sentences of one line that begin inside [off, off + length), as
-    one piece of text with its start and end in the piece's own time (the
-    end no later than the piece's), or None."""
-    inside = [s for s in spans if off <= s[1] < off + length]
+    """The sentences of one line whose middle is inside [off, off + length),
+    as one piece of text with its start and end in the piece's own time
+    (within the piece), or None. The middle, not the start: the first piece
+    of a meeting begins when the helper opened, a moment into the first
+    sentence, which a model still writes down whole; a cut falls at a pause,
+    so a sentence is in one piece or the other."""
+    inside = [s for s in spans if off <= (s[1] + s[2]) / 2 < off + length]
     if not inside:
         return None
-    return " ".join(s[0] for s in inside), inside[0][1] - off, min(length, inside[-1][2] - off)
+    return " ".join(s[0] for s in inside), max(0.0, inside[0][1] - off), min(length, inside[-1][2] - off)

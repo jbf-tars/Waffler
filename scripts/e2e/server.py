@@ -149,7 +149,7 @@ class FakeTranscriber:
         for line in SCRIPT["lines"]:
             if line["track"] != track or line["end_s"] <= off or line["start_s"] >= off + length:
                 continue
-            # The sentences that begin in this piece (standin.py): a line a
+            # The sentences that lie in this piece (standin.py): a line a
             # chunk cut runs through, at a pause inside it, is written down
             # in both pieces, a part in each, as a model would.
             key = (line["track"], line["start_s"])
