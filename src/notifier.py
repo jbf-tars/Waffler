@@ -214,6 +214,9 @@ _REGISTRY = (
     # what became of the note after a click (pasted, or copied to paste).
     Kind("meeting_notice_offer", INFO, hold_s=20),
     Kind("meeting_notice_done", INFO, hold_s=10),
+    # Check before a meeting (src/preflight.py): "Check Waffler before your
+    # 10:00?" a few minutes before a calendar meeting, only when switched on.
+    Kind("meeting_check_offer", INFO, hold_s=60),
 )
 KINDS: Dict[str, Kind] = {k.id: k for k in _REGISTRY}
 

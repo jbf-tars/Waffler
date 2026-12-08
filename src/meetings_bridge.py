@@ -421,6 +421,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         note_id = body.get("note_id")
         # A new meeting gets the template picked for it, or the one for new meetings.
         template_id = body.get("template_id") or (None if note_id else _engine("note_templates").default_id(store))
+        getattr(ctl, "before_recording", lambda: None)()    # a running check before a meeting gives way
         try:
             note = svc.start_recording(note_id, template_id)
         except KeyError:

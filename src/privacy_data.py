@@ -138,10 +138,14 @@ KEPT_FILES = (".env", "settings.json", "config.json", "setup_complete.json",
 # when: read at most once a day, and only while dictations arrive very quiet,
 # for the tip that suggests turning it up. A number and a time, and on Windows
 # the microphone's short name, which the tip says.
+# meeting_checks.json (src/preflight.py) is when each check before a meeting
+# ran and which of its lines passed, for "Checked 9 minutes ago": times and
+# plain lines, never the words heard or any audio.
 DATA_FILES = ("history.json", "usage.json", "usage.jsonl", "quality.jsonl", "notifications.json",
               "inflight.json", "mic_devices.json", "audio_restarts.json", "mic_volume.json",
               "app.log", "app.log.1", "crash.log", "crash.log.1", "hotkey.log", "hotkey.log.1",
-              "loose_ends.json")   # Loose Ends' promises (src/loose_ends_store.py): quotes of what was said
+              "loose_ends.json",   # Loose Ends' promises (src/loose_ends_store.py): quotes of what was said
+              "meeting_checks.json")
 # The *.unreadable-* copies are a history.json or usage.json that could not
 # be read, kept aside instead of being written over (src/atomic_json.py).
 DATA_GLOBS = ("usage.backup-*.json", "history.unreadable-*.json", "usage.unreadable-*.json")

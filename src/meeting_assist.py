@@ -31,6 +31,12 @@ the meeting's first ten minutes, unless the meetings engine's setting
 paste a short note where the person's cursor is (only into a text field,
 never pressing Return) or copy it. Nothing is ever sent by itself.
 
+Check before a meeting (src/preflight.py): with the calendar on and the
+offer switched on ("preflight_offer", off unless exactly true), about five
+minutes before a meeting with others, "Check Waffler before your 10:00?"
+[Check] opens the check in Waffler's window. Once a meeting, never while
+one records, and not when a check passed in the last twenty minutes.
+
 Nothing about a meeting's title or its people is ever logged.
 """
 
@@ -61,8 +67,11 @@ RECORD_ACTION = "meeting_record"
 FINISH_PREFIX = "meeting_finish:"
 NOT_NOW_ACTION = "meeting_not_now"
 NOTICE_ACTION = "meeting_notice"          # "Paste notice" on the pill, "Tell them" on the meeting bar
+CHECK_ACTION = "meeting_check"            # "Check" on the offer before a calendar meeting
 
 OFFER_KIND = "meeting_call_offer"
+CHECK_OFFER_KIND = "meeting_check_offer"
+CHECK_OFFER_SECONDS = 60
 REMINDER_KIND = "meeting_reminder"
 FINISH_KIND = "meeting_finish_offer"
 NOTICE_OFFER_KIND = "meeting_notice_offer"
@@ -155,6 +164,29 @@ def notice_offer() -> tuple:
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
 
+def check_offer(heading: str) -> tuple:
+    """Check before a meeting: the offer a few minutes before one."""
+    return heading, ("About twenty seconds, to see that Waffler hears you and the call. "
+                     "Turn this off in Settings, Meetings."), [
+        {"label": "Check", "action": CHECK_ACTION, "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
+def _preflight_copies():
+    """src/preflight.py, as each way the app imports it has loaded it (the
+    window opener and the running check live in the copy app.py loaded).
+    Imported here only if no copy is loaded yet."""
+    import sys as _sys
+    loaded = [m for m in (_sys.modules.get("preflight"), _sys.modules.get("src.preflight")) if m is not None]
+    if loaded:
+        return loaded
+    try:
+        import preflight as _pf
+    except ImportError:
+        from src import preflight as _pf
+    return [_pf]
+
+
 class MeetingAssist:
     def __init__(self, controller, read_settings: Callable[[], dict],
                  show: Callable[..., None], hide: Callable[[], None] = lambda: None,
@@ -179,6 +211,7 @@ class MeetingAssist:
         self._shown_kind: Optional[str] = None   # the last pill shown: what "Not now" answers
         self._next_calendar = 0.0
         self._reminded: set = set()
+        self._check_offered: set = set()          # calendar meetings a check was offered for
         self._asked_access = False
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -208,7 +241,30 @@ class MeetingAssist:
             self._show(REMINDER_KIND, heading, body, buttons, REMINDER_SECONDS)
             self._shown_kind = REMINDER_KIND
             self._log("[calendar] reminder shown")
-            break
+            return
+        self._offer_check(cal, now)
+
+    def _offer_check(self, cal, now: float) -> None:
+        """Check before a meeting: offered once for a calendar meeting with
+        others, about five minutes before it, when the person switched the
+        offer on. Not when a check passed a little while ago. Never raises."""
+        try:
+            pf = _preflight_copies()[0]
+            if not pf.offer_on(self._settings() or {}):
+                return
+            event = pf.offer_due(cal.events(now, now + pf.OFFER_EARLIEST_S + 60), now, self._check_offered)
+            if event is None:
+                return
+            self._check_offered.add(event.key)
+            if pf.checked_recently(pf.Deps()):
+                self._log("[check] not offered: a check passed a little while ago")
+                return
+            heading, body, buttons = check_offer(pf.offer_heading(event))
+            self._show(CHECK_OFFER_KIND, heading, body, buttons, CHECK_OFFER_SECONDS)
+            self._shown_kind = CHECK_OFFER_KIND
+            self._log("[check] offered before a calendar meeting")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[check] offer not made: {type(e).__name__}")
 
     def _brief_line(self, event) -> str:
         """Never raises: the reminder goes without a brief."""
@@ -317,7 +373,7 @@ class MeetingAssist:
     @staticmethod
     def owns(action) -> bool:
         a = str(action or "")
-        return a in (RECORD_ACTION, NOT_NOW_ACTION, NOTICE_ACTION) or a.startswith(FINISH_PREFIX)
+        return a in (RECORD_ACTION, NOT_NOW_ACTION, NOTICE_ACTION, CHECK_ACTION) or a.startswith(FINISH_PREFIX)
 
     def on_action(self, action: str) -> None:
         self._hide()
@@ -331,6 +387,18 @@ class MeetingAssist:
             self._run_later(lambda: self._finish(note_id))
         elif action == NOTICE_ACTION:
             self._run_later(self.let_them_know)
+        elif action == CHECK_ACTION:
+            self._run_later(self._open_check)
+
+    def _open_check(self) -> None:
+        """ "Check" on the offer: Waffler's window comes up on the check."""
+        for pf in _preflight_copies():
+            try:
+                if pf.request_open("offer"):
+                    return
+            except Exception:  # noqa: BLE001
+                continue
+        self._log("[check] the window could not be brought up for the check")
 
     def let_them_know(self) -> dict:
         """The person clicked "Paste notice" (the pill) or "Tell them" (the

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 import threading
 import time
 
@@ -294,12 +295,28 @@ class MeetingsController:
                 reason = f"something went wrong ({type(e).__name__})."
             return None, "Meetings can't start: " + reason
 
+    @staticmethod
+    def before_recording() -> None:
+        """A meeting is about to record: a check before a meeting that is
+        running stops first, its test sound over, so that sound is never in
+        the meeting (src/preflight.py yield_to_meeting). Whichever copy of
+        the module the app loaded; nothing is imported for it. Never raises.
+        Called by start() and by the Meetings page's own record button."""
+        for name in ("preflight", "src.preflight"):
+            mod = sys.modules.get(name)
+            if mod is not None:
+                try:
+                    mod.yield_to_meeting()
+                except Exception:  # noqa: BLE001
+                    pass
+
     def start(self) -> dict:
         svc, why = self._engine_or_reason()
         if svc is None:
             return {"ok": False, "error": why, **self.state()}
         if svc.state().get("recording"):
             return {"ok": True, **self.state()}
+        self.before_recording()
         try:
             # The template for new meetings, as the Meetings page uses ("General"
             # unless the person picked another).

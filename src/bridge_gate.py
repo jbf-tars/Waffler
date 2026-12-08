@@ -138,6 +138,7 @@ ALLOWED = frozenset({
     "open_url",
     "paste_last",
     "peek_clipboard_key",
+    "preflight",
     "preview_history_retention",
     "preview_snippets_import",
     "preview_style",

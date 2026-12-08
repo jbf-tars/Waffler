@@ -210,6 +210,10 @@ try:                    # Loose Ends (src/loose_ends_app.py): never stops Waffle
     import loose_ends_app as _loose_ends
 except Exception:       # noqa: BLE001
     _loose_ends = None
+try:                    # Check before a meeting (src/preflight.py): never stops Waffler starting
+    import preflight as _preflight
+except Exception:       # noqa: BLE001
+    _preflight = None
 import snippets_io as _snippets_io
 import table_io as _table_io
 import transcribe_whisper as _transcribe_whisper
@@ -1400,6 +1404,41 @@ def _account_changed():
         pass
 
 
+def _preflight_deps(api):
+    """What the check before a meeting needs from the app (src/preflight.py
+    Deps): the meetings controller, whether a dictation is running, the
+    dictation microphone's deafen_for (so it never hears the test sound),
+    the hotkey listener's state, settings.json, and a restart. Everything
+    is read when the check asks, so a pipeline made later is seen."""
+    def dictation_busy():
+        p = _pipeline
+        return bool(p is not None and p._dictation_busy())
+
+    def deafen(seconds):
+        fn = getattr(getattr(_pipeline, "audio", None), "deafen_for", None)
+        if fn is not None:
+            fn(seconds)
+
+    def hotkey():
+        p = _pipeline
+        if p is None:
+            return {}
+        listener = getattr(p, "hotkey_listener", None)
+        alive = listener.is_alive() if hasattr(listener, "is_alive") else None
+        problem = ""
+        if alive is False and _platform.system() == "Darwin" and _mac_perms.accessibility_trusted() is False:
+            problem = "accessibility"
+        return {"alive": alive, "two_taps": p._read_settings().get("meeting_double_tap") is not False,
+                "key": p._hotkey_name(), "problem": problem}
+
+    def restart():
+        threading.Thread(target=api.restart_app, daemon=True, name="CheckRestart").start()
+
+    return _preflight.Deps(controller=_get_meetings(), dictation_busy=dictation_busy, deafen=deafen,
+                           hotkey=hotkey, read_settings=api._load_settings_file,
+                           edit_settings=api._editing_settings, restart=restart, log=_log_to_file)
+
+
 class Api:
     """Exposed to JS via pywebview.api.*"""
 
@@ -1597,6 +1636,20 @@ class Api:
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] sync_now failed: {type(e).__name__}")
             return {"ok": False, "error": "That didn't work. Try again.", "reason": "failed"}
+
+    # ── Check before a meeting (src/preflight.py; ui/preflight.js) ──────────
+    def preflight(self, action="", args=None) -> dict:
+        """The check before a meeting, from Settings, the Meetings page, the
+        menu bar or tray, and the calendar offer: "status", "start" (with
+        {"origin"}), "cancel", "fix" (with {"item"}: only what the last check
+        offered) and "offer" (with {"on"}). Never raises."""
+        if _preflight is None:
+            return {"ok": False, "error": "The check isn't available in this copy of Waffler."}
+        try:
+            return _preflight.handle(action, args, _preflight_deps(self))
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[check] {action or 'status'} failed: {type(e).__name__}")
+            return {"ok": False, "error": "That didn't work. Try again."}
 
     # ── Loose Ends (src/loose_ends_app.py; ui/loose_ends.js) ────────────────
     def loose_ends(self, action="", args=None) -> dict:
@@ -11277,6 +11330,9 @@ def _create_mac_menubar_icon():
                 threading.Thread(target=lambda: _pipeline and _pipeline._on_meeting_double_tap(),
                                  daemon=True, name="MeetingMenu").start()
 
+            def checkMeeting_(self, _sender):  # noqa: N802 — Check before a meeting (src/preflight.py)
+                _preflight_open("menu")
+
             def factoryReset_(self, _sender):  # noqa: N802
                 _perform_factory_reset()
 
@@ -11307,6 +11363,13 @@ def _create_mac_menubar_icon():
         )
         item_meeting.setTarget_(target)
         menu.addItem_(item_meeting)
+
+        # Check before a meeting: the window comes up on the check.
+        item_check = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            "Check before a meeting…", b"checkMeeting:", ""
+        )
+        item_check.setTarget_(target)
+        menu.addItem_(item_check)
 
         menu.addItem_(NSMenuItem.separatorItem())
 
@@ -11428,6 +11491,8 @@ def _create_windows_tray_icon():
                              lambda icon=None, item=None: threading.Thread(
                                  target=lambda: _pipeline and _pipeline._on_meeting_double_tap(),
                                  daemon=True, name="MeetingMenu").start()),
+            pystray.MenuItem("Check before a meeting",
+                             lambda icon=None, item=None: _preflight_open("menu")),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(lambda item=None: _last_transcript_menu()[0],
                              lambda icon=None, item=None: _paste_last_async(),
@@ -11489,6 +11554,23 @@ def _tray_show_window(icon=None, item=None):
         except Exception as e:
             _log_to_file(f"Tray show error: {e}")
     notify_js_window_visible(True)
+
+
+def _preflight_open(origin: str = "menu") -> None:
+    """Bring the window up on the check before a meeting: the menu bar or
+    tray item, and "Check" on the offer before a calendar meeting
+    (src/meeting_assist.py). The window opens the check (ui/preflight.js);
+    nothing starts until the person presses Start there. Never raises."""
+    try:
+        _tray_show_window()
+        if not _post_js(f"window.wafflerPreflightOpen && window.wafflerPreflightOpen({json.dumps(str(origin))})"):
+            _log_to_file("[check] the window did not take the check")
+    except Exception as e:  # noqa: BLE001
+        _log_to_file(f"[check] window not brought up: {type(e).__name__}")
+
+
+if _preflight is not None:
+    _preflight.set_opener(_preflight_open)
 
 
 def _tray_check_for_updates(icon=None, item=None):

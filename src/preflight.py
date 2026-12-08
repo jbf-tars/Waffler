@@ -435,7 +435,8 @@ def verdict(items: list[dict]) -> dict:
         n = len(fails)
         return {"kind": "fix", "fails": n, "warns": len(warns),
                 "title": "Fix this before your meeting" if n == 1 else f"Fix {n} things before your meeting",
-                "line": "Each one has a button where Waffler can take you there."}
+                "line": "Everything else is working." if not warns else
+                ("And one thing to know." if len(warns) == 1 else f"And {len(warns)} things to know.")}
     if warns:
         n = len(warns)
         return {"kind": "notes", "fails": 0, "warns": n,
@@ -1389,9 +1390,9 @@ class Check:
             return
         if notices:
             self._set("database", WARN, "Waffler started a new meetings database because the old one was "
-                                        "damaged. It opens and saves now.")
+                                        "damaged. The new one opens and saves.")
             return
-        self._set("database", OK, "Opens and saves.")
+        self._set("database", OK, "The meetings database opens and saves.")
 
     def _db_words(self, e: Exception) -> str:
         try:
@@ -1549,8 +1550,7 @@ class Check:
             self._set("helpers", FAIL, "Waffler's recorder isn't right: " + ", ".join(problems) + ".",
                       {"label": "Restart Waffler", "do": "restart"})
             return
-        started = ["the microphone"] + (["computer sound"] if self._sound_opened else [])
-        self._set("helpers", OK, "Its helpers for " + " and ".join(started) + " start, and audio saves.")
+        self._set("helpers", OK, "Waffler's recorder starts and can save audio.")
 
 
 # ── engine helpers (the real ones; the tests stand in for them) ──────────────

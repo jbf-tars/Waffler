@@ -321,6 +321,11 @@ TABLE = (
          _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     _Row("Meeting in a minute", ASK, "Meeting in a minute", "Record",
          _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    # Check before a meeting (src/preflight.py, offered by src/meeting_assist.py
+    # a few minutes before a calendar meeting, only when switched on): "Check"
+    # brings Waffler's window up on the check. Left alone it goes by itself.
+    _Row(re.compile(r"^Check Waffler before your \d{1,2}:\d{2}\?$"), ASK, lambda m, _b: m.group(0), "Check",
+         _from_caller("meeting_check"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     _Row(re.compile(r"^.{1,40} Finish( the meeting)?\?$"), ASK, lambda m, _b: m.group(0), "Finish",
          _from_caller("meeting_finish:"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     # Let them know (src/meeting_notice.py): offered once early in a meeting
