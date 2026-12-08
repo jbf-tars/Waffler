@@ -186,6 +186,7 @@ import languages as _languages
 import mac_permissions as _mac_perms
 import snippets as _snippets
 import style_layer as _style_layer
+import spelling as _spelling
 import notifier as _notifier
 import pill as _pill
 import sounds as _sound_cues
@@ -9402,8 +9403,11 @@ class WafflerPipeline:
                 # speech service heard (after the Vocabulary above and the
                 # Snippets below), with nothing taken out: not even the
                 # filler words the plain tidy-up removes. Its own provider
-                # tag, so nothing reads it as a clean-up that failed.
-                _sty = _pw.CallResult("ok", value=(transcript.strip(), _style_layer.off_usage()))
+                # tag, so nothing reads it as a clean-up that failed. British
+                # spelling when the person chose it (src/spelling.py): only the
+                # AI clean-up used to apply it.
+                _sty = _pw.CallResult("ok", value=(_spelling.apply(transcript.strip(), _settings),
+                                                   _style_layer.off_usage()))
             else:
                 _sty = run.call(self.styler.style, transcript, stage=_pw.STYLING,
                                 deadline=_pw.STYLE_DEADLINE_S, app_context=_target_ctx)
@@ -10021,11 +10025,16 @@ class WafflerPipeline:
 
     def _unstyled(self, transcript: str) -> str:
         """The words as said, with only the regex tidy-up the styler falls
-        back to itself. Used for "Paste as is" and when the clean-up fails."""
+        back to itself, and British spelling when the person chose it
+        (src/spelling.py). Used for "Paste as is" and when the clean-up fails."""
         try:
-            return self.styler._format_email_layout(self.styler._basic_clean(transcript))
+            text = self.styler._format_email_layout(self.styler._basic_clean(transcript))
         except Exception:
-            return transcript
+            text = transcript
+        try:
+            return _spelling.apply(text, self._read_settings())
+        except Exception:
+            return text
 
     def _plus_words(self, transcript: str, info, settings=None):
         """The clean-up step of a dictation that went through Waffler Plus:
@@ -10537,8 +10546,9 @@ class WafflerPipeline:
             # Through Waffler Plus, as in _process: its text is the clean-up.
             styled, cleanup = plus[0], "plus"
         elif _style_layer.cleanup_is_off(settings) or self._no_cleanup_key(settings):
-            # Off (or no key at all), as in _process: the words as heard, no model.
-            styled = transcript.strip()
+            # Off (or no key at all), as in _process: the words as heard, no
+            # model, in British spelling when that is the person's choice.
+            styled = _spelling.apply(transcript.strip(), settings)
             cleanup = _style_layer.PROVIDER_OFF
         elif style:
             run = _pw.DictationRun(label)

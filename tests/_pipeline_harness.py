@@ -57,6 +57,7 @@ import privacy_data  # noqa: E402
 import quiet_mic  # noqa: E402
 import recent_audio  # noqa: E402
 import snippets  # noqa: E402
+import spelling  # noqa: E402
 import style_layer  # noqa: E402
 import sounds  # noqa: E402
 import take_guard  # noqa: E402
@@ -533,7 +534,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         cleanup_skipped_message=user_messages.cleanup_skipped_message,
         limit_reached_message=user_messages.limit_reached_message,
         _recent_audio=recent_audio, _cleanup_pause=cleanup_pause, _privacy=privacy_data,
-        _snippets=snippets, _style_layer=style_layer, _languages=languages,
+        _snippets=snippets, _style_layer=style_layer, _languages=languages, _spelling=spelling,
         _set_cleanup_pause=page.pauses.append,
         _pasteboard=pasteboard, _paste_order=paste_order, _provider_link=provider_link,
         _mac_perms=mac_permissions,
