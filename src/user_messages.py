@@ -339,6 +339,12 @@ def paste_failed_message(reason: str, platform: str):
     if reason == "clipboard_error":
         return ("Couldn't copy to the clipboard",
                 "Your text is saved in the Journal. Copy it from there.")
+    if reason == "clipboard_changed":
+        # Something else was copied just as the words were about to go in
+        # (security review round two, S2-7): nothing was typed.
+        return ("Not pasted",
+                "Something else was copied just then, so nothing was typed. "
+                "Your text is in the Journal.")
     return ("Couldn't paste", f"Your text is on the clipboard. Click a text box and press {keys}.")
 
 

@@ -356,8 +356,11 @@ class MacPasteboard:
             return False
         if self.change_count() != expect_change_count:
             return False
+        # Put back kept to this Mac, like every write Waffler makes: a plain
+        # clear would offer a copy that was kept here to the person's other
+        # devices (security review round two, S2-9).
         if not snap.items:
-            self._pb.clearContents()
+            self._clear_for_ours()
             return True
         from AppKit import NSPasteboardItem
         from Foundation import NSData
@@ -367,7 +370,7 @@ class MacPasteboard:
             for t, data in row:
                 item.setData_forType_(NSData.dataWithBytes_length_(data, len(data)), t)
             objs.append(item)
-        self._pb.clearContents()
+        self._clear_for_ours()
         if not self._pb.writeObjects_(objs):
             # The clipboard is now empty: tell the caller, which keeps the
             # dictation as a normal copy instead of leaving nothing at all.
@@ -629,6 +632,16 @@ class SafePaster:
         looked = self._clock()
         before = self._read_focus(started)
         look_took = self._clock() - looked
+        # Someone else wrote the clipboard after our write (Universal Clipboard
+        # from a phone, a clipboard manager): Cmd+V would paste theirs, and
+        # report it as ours (security review round two, S2-7). Nothing is
+        # typed; the words are in the Journal.
+        try:
+            if self.pb.change_count() != ours:
+                self._log("[paste] the clipboard changed before the keystroke; not sent")
+                return PasteOutcome(FAILED, "clipboard_changed", on_clipboard=False)
+        except Exception:
+            pass
         try:
             self._send_key(self._keycode())
         except Exception as e:
@@ -1064,6 +1077,16 @@ def paste_text(text: str, window_handle=None, restore: bool = True,
     return PasteOutcome(FAILED, "unsupported_platform", on_clipboard=True)
 
 
+def _windows_clipboard_sequence():
+    """The Windows clipboard's sequence number (it moves on with every write,
+    by anyone), or None when it cannot be read."""
+    try:
+        import ctypes
+        return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+    except Exception:
+        return None
+
+
 def _windows_paste(text: str, window_handle, settle_delay, ticket) -> PasteOutcome:
     """The Windows paste: the words on the clipboard, then Ctrl+V, with the
     clipboard held from the one to the other, so nothing Waffler copies (the
@@ -1080,12 +1103,19 @@ def _windows_paste(text: str, window_handle, settle_delay, ticket) -> PasteOutco
         _wait_for_last_paste_to_land()
         if not copy_text(text):
             return PasteOutcome(FAILED, "clipboard_error")
+        ours = _windows_clipboard_sequence()
         try:
             if settle_delay:
                 time.sleep(settle_delay)
             _wait_for_windows_keys_up()
             if ticket is not None and ticket.abandoned:
                 return PasteOutcome(FAILED, "gave_up", on_clipboard=True)
+            # Another app wrote the clipboard since our write: Ctrl+V would
+            # paste theirs (as on a Mac, security review round two, S2-7).
+            now = _windows_clipboard_sequence()
+            if ours is not None and now is not None and now != ours:
+                _logger("[paste] the clipboard changed before the keystroke; not sent")
+                return PasteOutcome(FAILED, "clipboard_changed", on_clipboard=False)
             if _windows_ctrl_v(window_handle) is False:
                 return PasteOutcome(FAILED, "focus_changed", on_clipboard=True)
         except Exception as e:
