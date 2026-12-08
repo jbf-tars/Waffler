@@ -349,14 +349,20 @@ def _read_default_capture(com: Optional[_Com] = None) -> MicInput:
 
 
 _E_RENDER = 0
+# The default output for calls (Windows' "default communication device"):
+# call apps play there, and a Bluetooth headset in call mode is a device of
+# its own. Read by the check before a meeting (src/preflight.py), which says
+# when it is not the device computer sound records.
+E_COMMUNICATIONS = 2
 
 
-def read_default_output_name(com: Optional[_Com] = None) -> Optional[str]:
+def read_default_output_name(com: Optional[_Com] = None, role: int = _E_CONSOLE) -> Optional[str]:
     """The default output device's friendly name ("Speakers (Realtek(R)
     Audio)"), or None. For Meetings: computer sound records the loopback of
     the output that was the default when the meeting started, and starts
     again when this changes (src/meetings/recorder.py SystemSource). The same
-    read-only calls as _read_default_capture, for the other direction. Every
+    read-only calls as _read_default_capture, for the other direction.
+    ``role`` E_COMMUNICATIONS reads the default for calls instead. Every
     object is released and COM is left as it was found. May raise (no
     ctypes, not Windows); the caller catches."""
     from ctypes import byref, c_int, c_uint32, c_void_p
@@ -373,7 +379,7 @@ def read_default_output_name(com: Optional[_Com] = None) -> Optional[str]:
             return None
         held.append(enumerator.value)
         device = c_void_p()
-        if _call(com, enumerator.value, _ENUM_GET_DEFAULT_ENDPOINT, _E_RENDER, _E_CONSOLE,
+        if _call(com, enumerator.value, _ENUM_GET_DEFAULT_ENDPOINT, _E_RENDER, int(role),
                  byref(device), argtypes=(c_int, c_int, c_void_p)) < 0 or not device.value:
             return None                          # no output at all
         held.append(device.value)
