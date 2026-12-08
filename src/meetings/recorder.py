@@ -711,17 +711,41 @@ def list_microphones() -> list[dict]:
 _WORD = re.compile(r"[^\W_]+")
 
 
+# The other side's lines are widened this much when judging whether a
+# microphone line was said while they were being played: Whisper's line times
+# for an echo and for its original can differ by about that.
+ECHO_PAD_S = 1.0
+
+
+def _in_their_time(m: dict, system: list[dict]) -> float:
+    """How much of a microphone line's time the other side's lines cover
+    (each widened by ECHO_PAD_S), 0 to 1: an echo is heard while they are
+    played; a reply comes after them."""
+    a, b = m["start_s"], max(m["end_s"], m["start_s"] + 0.3)
+    spans = sorted((max(a, s["start_s"] - ECHO_PAD_S), min(b, s["end_s"] + ECHO_PAD_S)) for s in system)
+    covered, at = 0.0, a
+    for x, y in spans:
+        x = max(x, at)
+        if y > x:
+            covered += y - x
+            at = y
+    return covered / (b - a)
+
+
 def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | None = None,
               chunk_start_s: float = 0.0) -> list[dict]:
     """Without headphones the microphone also hears the speakers, so the other
     side's words arrive twice, or as a faint mumble the model guesses at.
 
     A microphone line is dropped when nearly all of its words are in what the
-    system audio said around the same time. When the system audio was
-    speaking for most of the line (`system_audio`, this chunk's samples), a
-    weaker sign is enough: most of its words shared, or the model unsure of it.
-    Someone genuinely talking over the other side is clear speech with its
-    own words, and stays."""
+    system audio said around the same time, and it was said while the other
+    side was being played (their lines cover most of its time, or their audio
+    was speaking through most of it): saying back what they said, after
+    them ("Yes, we move the launch to the twenty eighth"), is a reply, not an
+    echo, and stays. When the system audio was speaking for most of the line
+    (`system_audio`, this chunk's samples), a weaker sign is enough: most of
+    its words shared, or the model unsure of it. Someone genuinely talking
+    over the other side is clear speech with its own words, and stays."""
     if not mic or (not system and system_audio is None):
         return mic
     mask = audioproc.voiced_mask(system_audio) if system_audio is not None else None
@@ -733,14 +757,15 @@ def drop_echo(mic: list[dict], system: list[dict], system_audio: np.ndarray | No
             if s["start_s"] <= m["end_s"] + 3 and s["end_s"] >= m["start_s"] - 3:
                 near.update(w.lower() for w in _WORD.findall(s["text"]))
         share = (sum(1 for w in words if w in near) / len(words)) if words else 0.0
-        if len(words) >= 3 and share >= 0.75:
-            continue
+        covered = 0.0
         if mask is not None:
             a, b = m["start_s"] - chunk_start_s, m["end_s"] - chunk_start_s
             covered = audioproc.voiced_between(mask, a, b) / max(0.3, b - a)
-            if covered >= 0.6 and ((len(words) >= 4 and share >= 0.6)
-                                   or m.get("logprob", 0.0) < -0.6):
-                continue
+        if len(words) >= 3 and share >= 0.75 and (covered >= 0.5 or _in_their_time(m, system) >= 0.5):
+            continue
+        if mask is not None and covered >= 0.6 and ((len(words) >= 4 and share >= 0.6)
+                                                     or m.get("logprob", 0.0) < -0.6):
+            continue
         kept.append(m)
     return kept
 
