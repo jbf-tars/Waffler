@@ -268,7 +268,45 @@ class TakeSpool:
             self._discarded = True
             path, self._dir = self._dir, None
         if path is not None:
-            shutil.rmtree(path, ignore_errors=True)
+            _remove_folder(path)
+
+
+def _remove_folder(path: Path) -> None:
+    """Remove a take's folder for good. It is renamed out of the spool's
+    names first, in one step, so a folder Windows will not let go of whole (a
+    virus scanner reading a piece) can never come back at the next start as a
+    take that was cut short: it is only tidied away (sweep). Never raises."""
+    gone = path.with_name(f".gone-{path.name}")
+    try:
+        os.replace(path, gone)
+        path = gone
+    except OSError:
+        pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def sweep(data_dir) -> int:
+    """Tidy away what removing a folder left behind (a renamed folder, a
+    piece's temporary file in no take): everything in the spool that is not a
+    take. Returns how many went. Never raises."""
+    base = folder(data_dir)
+    n = 0
+    try:
+        entries = list(base.iterdir()) if base.is_dir() else []
+    except OSError:
+        return 0
+    for p in entries:
+        if p.is_dir() and is_valid_id(p.name):
+            continue
+        try:
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink()
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 # ── Start-up: takes that never finished ───────────────────────────────────
@@ -406,7 +444,7 @@ def remove(data_dir, take_id) -> bool:
     path = _take_dir(data_dir, take_id)
     if path is None or not path.exists():
         return False
-    shutil.rmtree(path, ignore_errors=True)
+    _remove_folder(path)
     return not path.exists()
 
 

@@ -432,3 +432,19 @@ def test_a_wedged_take_kept_as_not_sent_is_not_brought_back_again(pipe, tmp_path
     assert take_spool.pending(tmp_path) == []
     assert pipe.ns["_recover_spooled_takes"]() == 0
     assert len(history(pipe)) == 1
+
+
+def test_a_folder_windows_will_not_let_go_of_never_comes_back_as_a_cut_short_take(pipe, tmp_path, monkeypatch):
+    import shutil as _shutil
+    rec = Recorder(chunks_of(voice(2.0)))
+    spool = take_spool.TakeSpool(tmp_path, rec.read)
+    spool.prepare()
+    spool.flush()
+    real = _shutil.rmtree
+    monkeypatch.setattr(take_spool.shutil, "rmtree", lambda path, ignore_errors=False: None)
+    spool.discard()                                      # the words went; the folder is held
+    assert take_spool.pending(tmp_path) == [], "renamed out of the takes at once"
+    monkeypatch.setattr(take_spool.shutil, "rmtree", real)
+    assert pipe.ns["_recover_spooled_takes"]() == 0
+    assert history(pipe) == []
+    assert list(take_spool.folder(tmp_path).iterdir()) == [], "and tidied away at the next start"

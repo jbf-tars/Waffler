@@ -781,6 +781,8 @@ def copy_text(text: str) -> bool:
     locked = _PASTE_LOCK.acquire(timeout=LOCK_WAIT_SECONDS)
     try:
         if sys.platform == "win32":
+            # Not under a keystroke the last paste's app has still to read.
+            _wait_for_last_paste_to_land()
             try:
                 _windows_private_copy(text)
                 return True
@@ -942,13 +944,39 @@ def _windows_private_copy(text: str) -> None:
     windows_put_private_text(text)
 
 
-def _windows_ctrl_v(hwnd=None, user32=None, sleep=time.sleep) -> None:
-    """Restore focus to ``hwnd`` and send Ctrl+V (the long-standing approach).
+# When Waffler last sent Ctrl+V on Windows (on _now's clock), and how long the
+# app that got it is given to read the clipboard before Waffler writes to it
+# again. Ctrl+V is only queued; the app reads the clipboard when it gets to the
+# keystroke, which a busy one takes a moment to do. A write before then is what
+# it pastes: the earlier words are lost and the later ones go in twice (round
+# two of the dictation audit: dictations now go in one after another).
+WINDOWS_PASTE_SETTLE_S = 0.5
+_win_last_keystroke = [None]
+_now = time.monotonic
+_settle_sleep = time.sleep
 
-    The 0.15 s for a window to take the focus back is waited only when it
-    had lost it: the window is almost always still in front, and every
-    Windows dictation used to wait it anyway (the dictation audit, December
-    2026). ``user32`` and ``sleep`` are for the tests."""
+
+def _wait_for_last_paste_to_land() -> None:
+    """Hold a clipboard write back until the app that got Waffler's last
+    Ctrl+V has had WINDOWS_PASTE_SETTLE_S to read the clipboard. Usually there
+    is nothing to wait for. Call with the clipboard lock held."""
+    last = _win_last_keystroke[0]
+    if last is None:
+        return
+    left = last + WINDOWS_PASTE_SETTLE_S - _now()
+    if left > 0:
+        _settle_sleep(min(left, WINDOWS_PASTE_SETTLE_S))
+
+
+def _windows_ctrl_v(hwnd=None, user32=None, sleep=time.sleep) -> bool:
+    """Send Ctrl+V to ``hwnd``, the window the take ended in. True when sent.
+
+    The window is almost always still in front, and Ctrl+V goes straight to it.
+    If it is not, Windows is asked to bring it back (0.15 s), and Ctrl+V is
+    sent only if it really is in front then: Windows often refuses (its
+    foreground lock), and Ctrl+V used to go into whatever was in front, which
+    put the words in the wrong place (round two of the dictation audit).
+    False then: nothing was typed. ``user32`` and ``sleep`` are for the tests."""
     if user32 is None:
         import ctypes
         user32 = ctypes.windll.user32
@@ -963,11 +991,20 @@ def _windows_ctrl_v(hwnd=None, user32=None, sleep=time.sleep) -> None:
         if not in_front:
             user32.SetForegroundWindow(hwnd)
             sleep(0.15)  # let window regain focus
+            try:
+                if user32.GetForegroundWindow() != hwnd:
+                    _logger("[paste] the window the take ended in could not be brought back; "
+                            "nothing typed")
+                    return False
+            except Exception:
+                pass        # cannot tell: as before, the keystroke goes
     user32.keybd_event(VK_CONTROL, 0, 0, 0)
     user32.keybd_event(VK_V, 0, 0, 0)
     sleep(0.05)
     user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
     user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+    _win_last_keystroke[0] = _now()
+    return True
 
 
 # How long the Windows paste waits for the shortcut's own keys (Ctrl, Alt,
@@ -1020,21 +1057,46 @@ def paste_text(text: str, window_handle=None, restore: bool = True,
     if sys.platform == "darwin":
         return _default_paster().paste(text, restore=restore, settle_delay=settle_delay,
                                        ticket=ticket)
+    if sys.platform == "win32":
+        return _windows_paste(text, window_handle, settle_delay, ticket)
     if not copy_text(text):
         return PasteOutcome(FAILED, "clipboard_error")
-    if sys.platform == "win32":
+    return PasteOutcome(FAILED, "unsupported_platform", on_clipboard=True)
+
+
+def _windows_paste(text: str, window_handle, settle_delay, ticket) -> PasteOutcome:
+    """The Windows paste: the words on the clipboard, then Ctrl+V, with the
+    clipboard held from the one to the other, so nothing Waffler copies (the
+    next dictation, "Paste last", a Transform) can come between them, and
+    counted as a paste in progress meanwhile (paste_in_progress). The next
+    clipboard write then waits for this one to land
+    (_wait_for_last_paste_to_land). It cannot be verified, and the words stay
+    on the clipboard."""
+    token = object()
+    with _ACTIVE_LOCK:
+        _active[token] = time.monotonic()
+    locked = _PASTE_LOCK.acquire(timeout=LOCK_WAIT_SECONDS)
+    try:
+        _wait_for_last_paste_to_land()
+        if not copy_text(text):
+            return PasteOutcome(FAILED, "clipboard_error")
         try:
             if settle_delay:
                 time.sleep(settle_delay)
             _wait_for_windows_keys_up()
             if ticket is not None and ticket.abandoned:
                 return PasteOutcome(FAILED, "gave_up", on_clipboard=True)
-            _windows_ctrl_v(window_handle)
+            if _windows_ctrl_v(window_handle) is False:
+                return PasteOutcome(FAILED, "focus_changed", on_clipboard=True)
         except Exception as e:
             _logger(f"[paste] Ctrl+V failed: {type(e).__name__}")
             return PasteOutcome(FAILED, "keystroke_error", on_clipboard=True)
         return PasteOutcome(UNVERIFIED, "no_verification", on_clipboard=True)
-    return PasteOutcome(FAILED, "unsupported_platform", on_clipboard=True)
+    finally:
+        if locked:
+            _PASTE_LOCK.release()
+        with _ACTIVE_LOCK:
+            _active.pop(token, None)
 
 
 # ── Settings ──────────────────────────────────────────────────────────────

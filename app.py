@@ -639,6 +639,7 @@ def _recover_spooled_takes(covered=()) -> int:
     spooled, costs one folder check. Never raises; logs counts only."""
     made = 0
     try:
+        _take_spool.sweep(DATA_DIR)      # what an earlier removal left behind
         ids = _take_spool.pending(DATA_DIR)
         if not ids:
             return 0
