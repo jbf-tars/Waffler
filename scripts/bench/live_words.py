@@ -67,7 +67,7 @@ def run_meeting(a) -> dict:
     from src.meetings.store import Store
     tracks = {"mic": W.read_audio(item / truth["files"]["mic"]), "system": W.read_audio(item / truth["files"]["system"])}
 
-    sent = {"requests": 0, "seconds": 0.0}
+    sent = {"requests": 0, "seconds": 0.0, "groq_billed_s": 0.0}
     if a.engine == "usual":
         C = L._ct2()
         if hasattr(C.Ct2Engine, "transcribe_quick"):
@@ -81,6 +81,7 @@ def run_meeting(a) -> dict:
         def provider(audio, key, base_url, model_name, language, prompt=""):
             sent["requests"] += 1
             sent["seconds"] += len(audio) / RATE
+            sent["groq_billed_s"] += max(10.0, len(audio) / RATE)     # Groq bills at least 10 s a request
             time.sleep(0.6)
             return script(audio, "groq", model_name, language)
         T._call_openai_compatible = provider
@@ -194,9 +195,12 @@ def run_meeting(a) -> dict:
     from src.meetings.paths import audio_dir
     import soundfile as sf
     kept = {"mic": 0, "system": 0}
+    chunk_files = []                                        # each one request of the transcript's, with a key
     for f in sorted(audio_dir(nid).glob("s*_*.flac")):
         side = "mic" if f.name.endswith("_mic.flac") or f.name.endswith("_mic.wait.flac") else "system"
-        kept[side] += sf.info(str(f)).frames
+        frames = sf.info(str(f)).frames
+        kept[side] += frames
+        chunk_files.append(round(frames / RATE, 2))
     ticks = cap["ticks"]
     gaps = sorted(b - x for x, b in zip(ticks, ticks[1:]))
     res = {
@@ -212,7 +216,7 @@ def run_meeting(a) -> dict:
         "cpu_s": round((ru1.ru_utime - ru0.ru_utime) + (ru1.ru_stime - ru0.ru_stime), 2),
         "wall_s": round(t_ready - t_start, 2), "after_stop_s": round(t_ready - t_fed, 2),
         "peak_rss_mb": round(ru1.ru_maxrss / (1e6 if sys.platform == "darwin" else 1e3), 1),
-        "cloud_sent": sent, "network_blocked": W.NETWORK["blocked"],
+        "cloud_sent": sent, "chunk_files_s": chunk_files, "network_blocked": W.NETWORK["blocked"],
     }
     try:
         svc.close(timeout=5)
@@ -269,7 +273,7 @@ def agreement(truth: dict, res: dict) -> dict:
     there; how much of the transcript's words had a live line."""
     live = last_texts(res)
     out = {}
-    tot = {"lf": [0, 0], "lt": [0, 0], "ft": [0, 0], "covered": [0, 0]}
+    tot = {"lf": [0, 0], "lt": [0, 0], "ft": [0, 0], "covered": [0, 0], "wrong": 0, "unshown": 0}
     for side in ("mic", "system"):
         lv = [x for x in live if x["source"] == side]
         fin = sorted([x for x in res["lines"] if x["source"] == side], key=lambda x: x["start"])
@@ -295,10 +299,14 @@ def agreement(truth: dict, res: dict) -> dict:
             tot[k][1] += c["ref"]
         tot["covered"][0] += len(fw)
         tot["covered"][1] += len(all_f)
+        tot["wrong"] += lf["sub"] + lf["ins"]                 # shown, but not the transcript's words
+        tot["unshown"] += lf["del"]                           # the transcript's words never shown live
     out["all"] = {"live_vs_final": round(tot["lf"][0] / max(1, tot["lf"][1]), 4),
                   "live_vs_truth": round(tot["lt"][0] / max(1, tot["lt"][1]), 4),
                   "final_vs_truth": round(tot["ft"][0] / max(1, tot["ft"][1]), 4),
-                  "covered": round(tot["covered"][0] / max(1, tot["covered"][1]), 4)}
+                  "covered": round(tot["covered"][0] / max(1, tot["covered"][1]), 4),
+                  "shown_wrong": round(tot["wrong"] / max(1, tot["lf"][1]), 4),
+                  "not_shown": round(tot["unshown"] / max(1, tot["lf"][1]), 4)}
     return out
 
 
@@ -327,6 +335,15 @@ def summary(paths: list[str]) -> None:
                "samples": {k: v["kept"] - v["played"] for k, v in r["samples"].items()},
                "chunk_latency_med": round(_pct(chunk_latency(r), 0.5) or 0, 2), "chunk_latency_max": round(max(chunk_latency(r) or [0]), 2),
                "stats": r["live_stats"], "cloud": r.get("cloud_sent")}
+        if r["engine"] == "cloud" and r.get("chunk_files_s"):
+            files = r["chunk_files_s"]
+            final_s, final_groq = sum(files), sum(max(10.0, x) for x in files)
+            c = r["cloud_sent"]
+            row["cloud_cost"] = {"transcript_requests": len(files), "transcript_s": round(final_s, 1),
+                                 "live_requests": c["requests"], "live_s": round(c["seconds"], 1),
+                                 "times_with_groq": round(c["groq_billed_s"] / max(1.0, final_groq), 2),
+                                 "times_per_second_billing": round(c["seconds"] / max(1.0, final_s), 2),
+                                 "live_requests_per_min": round(c["requests"] / (r["length_s"] / 60), 1)}
         if r["live"] == "on":
             d = delays(truth, r)
             key = (r["engine"], r["model"])

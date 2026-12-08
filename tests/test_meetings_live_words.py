@@ -585,9 +585,10 @@ def test_on_windows_a_busy_processor_is_read_as_its_busy_share(monkeypatch):
     assert live.state()["state"] == "on" and backend.calls
 
 
-def test_a_split_the_model_has_no_time_for_is_let_go_and_what_follows_is_its_own_line():
+def test_a_split_waits_for_the_model_so_no_word_before_the_cut_is_lost_and_what_follows_is_its_own_line():
     busy = {"on": False}
-    live, clock = _live(_Store(transcribe_provider="local"), backend=_say(_varied), pending=lambda: busy["on"])
+    backend = _say(_varied)
+    live, clock = _live(_Store(transcribe_provider="local"), backend=backend, pending=lambda: busy["on"])
     talk = speech(8.0)
     for i in range(0, len(talk), int(0.2 * R)):
         t = (i + int(0.2 * R)) / R
@@ -601,7 +602,8 @@ def test_a_split_the_model_has_no_time_for_is_let_go_and_what_follows_is_its_own
             busy["on"] = False
         live.step()
     lines = _lines(live)
-    assert lines[0]["start_s"] < 3.0 and not lines[0]["open"]
+    assert lines[0]["start_s"] < 3.0 and not lines[0]["open"] and abs(lines[0]["end_s"] - 3.0) < 0.05
+    assert any(abs(c - 3.0) < 0.3 for c in backend.calls), "once the model was free, written down to the cut"
     assert any(ln["start_s"] >= 2.95 for ln in lines[1:]), "the words after the cut are a line of their own"
     live.written({"mic": 3.0})
     clock.advance(lw.GRACE_S + 0.5)
@@ -641,3 +643,21 @@ def test_what_the_recorder_works_out_for_live_words_can_never_raise_into_it():
         assert got == [({"mic": 3.0}, 3.0)]
     finally:
         r.close()
+
+
+def test_a_cut_behind_the_last_decode_is_written_down_again_to_the_cut_so_no_word_shows_twice():
+    backend = _say(_varied)
+    live, clock = _live(backend=backend)
+    talk = speech(7.0)
+    for i in range(0, len(talk), int(0.2 * R)):
+        t = (i + int(0.2 * R)) / R
+        clock.advance(0.2)
+        live.feed("mic", talk[i:i + int(0.2 * R)], t)
+        live.feed("system", _silence(0.2), t)
+        if abs(t - 4.6) < 1e-6:
+            assert max(backend.calls) > 3.2, "a decode already went past where the cut will be"
+            live.cut({"mic": 3.0, "system": 3.0}, 3.0)       # the recorder's cut, behind it
+        live.step()
+    first = _lines(live)[0]
+    assert abs(first["end_s"] - 3.0) < 0.05 and not first["open"], "the line ends at the cut"
+    assert any(abs(c - 3.0) < 0.3 for c in backend.calls), "written down again, to the cut"

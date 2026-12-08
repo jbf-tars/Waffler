@@ -66,7 +66,6 @@ MAX_UTTER_S = 9.0             # an utterance longer than this is ended at a paus
 FIRST_SPEECH_S = 0.45         # pitched speech before an utterance is first written down
 LAST_SPEECH_S = 0.2           # ... and for a short one, once it has ended ("Yes.")
 STEP_S = {"local": 0.9, "test": 0.9, "cloud": 3.0, "plus": 3.0}   # more speech before it is written again
-CLOSE_GIVE_UP_S = 2.0         # an ended utterance not written down by then is left as it is
 # ── the meeting first ───────────────────────────────────────────────────────
 TICK_S = 0.2
 DUTY_WINDOW_S = 12.0
@@ -120,7 +119,6 @@ class _Side:
     u_start: float | None = None       # the utterance being heard
     line: _Line | None = None
     decoded_to: float = 0.0            # its audio's end at its last decode
-    closing_since: float | None = None
     written: float = 0.0               # the transcript is written down up to here
 
     def audio(self, a: float, b: float) -> tuple[float, np.ndarray]:
@@ -439,7 +437,7 @@ class LiveWords:
                 start = end_s - n / RATE
                 if side.blocks and abs(start - side.end_s) > 0.05:
                     side.blocks.clear()                # a gap or a jump: begun again from here
-                    side.u_start, side.closing_since = None, None
+                    side.u_start = None
                     if side.line is not None:
                         side.line.open = False
                         side.line = None
@@ -599,7 +597,7 @@ class LiveWords:
                 if not engine:
                     s.lines = []
                     for side in s.sides.values():
-                        side.u_start, side.line, side.closing_since = None, None, None
+                        side.u_start, side.line = None, None
                         side.closed_to = side.end_s
             if engine == "cloud":
                 s.provider = _cloud_provider(settings)
@@ -694,7 +692,6 @@ class LiveWords:
             if cut_at is not None:
                 if side.u_start is not None and side.u_start < cut_at - 0.1:
                     # the utterance being heard is split where the chunk was cut
-                    side.closing_since = side.closing_since or self._clock()
                     return self._closing(side, side.u_start, cut_at, "cut", next_from=cut_at)
                 side.closed_to = max(side.closed_to, cut_at)
                 side.cut_at = None
@@ -707,7 +704,6 @@ class LiveWords:
                     return None
                 side.u_start = max(side.closed_to, times[first[0]] - PAD_S, ctx_start)
                 side.decoded_to = side.u_start
-                side.closing_since = None
             u_start = side.u_start
         vi = voiced_after(u_start)
         if not len(vi):
@@ -725,7 +721,6 @@ class LiveWords:
                 if speech_s < LAST_SPEECH_S:
                     self._give_up(side, close_at)        # a cough, a knock, typing: nothing
                     return None
-                side.closing_since = side.closing_since or self._clock()
                 return self._closing(side, u_start, close_at, "pause", next_from=close_at)
             if last_voice - u_start >= MAX_UTTER_S:       # long: ended at a pause of its own
                 from .recorder import _own_pause
@@ -736,9 +731,7 @@ class LiveWords:
                 close_at = at
                 if 0 <= lo < i_at <= hi:
                     close_at = ctx_start + _own_pause(audio, i_at, lo, hi) / RATE
-                side.closing_since = side.closing_since or self._clock()
                 return self._closing(side, u_start, close_at, "long", next_from=close_at)
-            side.closing_since = None                     # still going (speech came back before its last decode)
             if speech_s < FIRST_SPEECH_S:
                 return None
             step = STEP_S.get(s.engine, 1.0)
@@ -759,19 +752,20 @@ class LiveWords:
             return _Job(side.name, u_start, b, False, "again" if side.line is not None else "first")
 
     def _closing(self, side: _Side, start: float, end: float, reason: str, next_from: float) -> _Job | None:
-        """Holds the lock. The utterance has ended at `end`: written a last
-        time if its audio changed since, else left as it is. One ended at a
-        pause waits for its last decode however long the model is busy (its
-        side is quiet); one split at a cut or for its length, while its side
-        is still speaking, is left as it was written last after
-        CLOSE_GIVE_UP_S, so the words that follow are not held up."""
-        if side.decoded_to >= end - 0.05 and side.line is not None:
+        """Holds the lock. The utterance has ended at `end` (a pause, the
+        recorder's cut, its length): written a last time if its audio changed
+        since, else left as it is. It waits for the model however long that
+        is busy (a chunk being written down takes it for a few seconds right
+        after each cut): letting it go lost the words between its last decode
+        and its end, shown in neither line (a benchmark meeting: 1 word in 8
+        of the transcript's never shown live). Its audio stays here
+        KEEP_AUDIO_S; one older than that is let go (_plan)."""
+        # Written down to its end already? After a pause only silence lies
+        # beyond it; a split must be written down exactly to where it was
+        # split, or the words after it are in both lines.
+        done = side.decoded_to >= end - 0.05 if reason == "pause" else abs(side.decoded_to - end) <= 0.05
+        if done and side.line is not None:
             self._finish(side, next_from)
-            return None
-        if reason != "pause" and side.closing_since is not None \
-                and self._clock() - side.closing_since > CLOSE_GIVE_UP_S:
-            self._finish(side, next_from)                 # behind: left as it was written last
-            self.stats["skipped"] += 1
             return None
         job = _Job(side.name, start, end, True, reason)
         job.next_from = next_from                         # type: ignore[attr-defined]
@@ -782,7 +776,7 @@ class LiveWords:
         (and a cut it was split at is done with)."""
         if side.line is not None:
             side.line.open = False
-        side.line, side.u_start, side.closing_since = None, None, None
+        side.line, side.u_start = None, None
         side.closed_to = max(side.closed_to, next_from)
         if side.cut_at is not None and side.cut_at <= next_from + 1e-6:
             side.cut_at = None
@@ -839,7 +833,8 @@ class LiveWords:
                     s.count += 1
                     side.line = _Line(f"{s.key[1]}-{job.side[:1]}{s.count}", job.side, job.start_s, job.end_s)
                     s.lines.append(side.line)
-                side.line.text, side.line.end_s = text, max(side.line.end_s, job.end_s)
+                side.line.text = text
+                side.line.end_s = job.end_s if job.closing else max(side.line.end_s, job.end_s)
                 if side.written > side.line.start_s + 0.1 and side.line.covered_at is None:
                     side.line.covered_at = self._clock()
                 self.stats["shown"] += 1
