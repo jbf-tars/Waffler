@@ -26,7 +26,7 @@ python scripts/bench/report.py --scores <results>/scores.json --old <old-replay>
     --headline headline.md --fixes fixes.md --notes notes.md --out accuracy.md
 ```
 
-The 7 December 2026 report (`~/waffler-work/reports/accuracy.md`) compared
+The first report (December 2026, `~/waffler-work/reports/accuracy.md`) compared
 one-app (`baf0e79`) with `806d10e`, ran `--experiment pack` on the clean, no
 Vocabulary, long silence, quiet, office noise and phone meetings, `fallback` on
 clean and phone, `words` on clean, and every `experiments.py` option on all 55

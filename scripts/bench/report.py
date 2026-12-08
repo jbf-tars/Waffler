@@ -298,10 +298,11 @@ def build(scores: dict, old: dict | None, new: dict | None, people: dict | None,
     rows = []
     for label, items in (("clean", clean), ("every condition", M)):
         a = pool(items)
-        rows.append([label] + [f"{fmt(pct(a[f'kind_{k}_lost'], a[f'kind_{k}_words']))} of {int(a[f'kind_{k}_words'])}"
+        rows.append([label] + [f"{fmt(pct(a[f'kind_{k}_lost'], a[f'kind_{k}_words'], 0))}% of {int(a[f'kind_{k}_words'])} words"
                                for k in ("turn", "overlap", "backchannel", "interrupts")])
-    w(table(rows, ["meetings", "ordinary turns: % lost", "started over the last speaker", "short replies said over someone",
-                   "the line that interrupted"]) + "\n")
+    w(table(rows, ["meetings", "ordinary turns", "lines started over the last speaker",
+                   "short replies said over someone", "the line that interrupted"]) + "\n")
+    w("Each cell: the share of that kind of line's words missing from the transcript.\n")
     if old and new:
         w("## Speaker code: before (806d10e) and now, on the same lines and audio\n")
         oc, nc = by(old["meetings"], "condition"), by(new["meetings"], "condition")
