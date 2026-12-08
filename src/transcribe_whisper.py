@@ -772,6 +772,49 @@ def is_everyday_entry(entry) -> bool:
 # them (vocab_prompt_hint): there the word helps the name be heard, and with
 # the local model it was never seen to turn "our" into the name.
 
+# Letters at the start of a word that are said as other letters: "Xero" is said
+# "zero", "Kool" "cool", "Phat" "fat", "Knight" "night". The accuracy benchmark
+# (December 2026) saw "zero" typed as "Xero" in 7 of 8 dictation conditions with
+# a Vocabulary: told the name as a hint, the model wrote it for the word. Longer
+# starts first.
+_SOUND_ALIKE_STARTS = (("ph", "f"), ("kn", "n"), ("wr", "r"), ("gn", "n"), ("ps", "s"),
+                       ("x", "z"), ("k", "c"), ("c", "k"))
+
+
+def sounds_like_everyday(entry) -> str:
+    """The everyday word a one-word Vocabulary entry is said like, because its
+    first letters are said as other letters ("Xero" -> "zero", "Kool" ->
+    "cool", "Knight" -> "night"); "" when there is none, for more than one
+    word, and for an entry that is itself an everyday word. Never raises."""
+    try:
+        if not isinstance(entry, str):
+            return ""
+        e = " ".join(entry.split())
+        if not e or re.search(r"[\s'’\-]", e) or not _ENTRY_RE.fullmatch(e):
+            return ""
+        w = _fold_accents(e)
+        if _is_everyday(w):
+            return ""
+        for start, said in _SOUND_ALIKE_STARTS:
+            if w.startswith(start) and len(w) > len(start):
+                cand = said + w[len(start):]
+                if len(cand) >= 3 and _is_everyday(cand):
+                    return cand
+        return ""
+    except Exception:
+        return ""
+
+
+def speech_safe_vocab(words) -> list:
+    """The Vocabulary as a dictation's speech hint may carry it: the list
+    without the entries said exactly like an everyday word
+    (sounds_like_everyday), in the list's order. The other look-alikes stay
+    ("Nour", "Will": 1004b4a; the benchmark saw "our" stay "our")."""
+    if not isinstance(words, list):
+        return []
+    return [w for w in words if isinstance(w, str) and w.strip() and not sounds_like_everyday(w)]
+
+
 def everyday_lookalike(entry) -> str:
     """The everyday word a Vocabulary entry is, or sounds very like, in lower
     case; "" when there is none. An entry made only of everyday words is
@@ -789,6 +832,9 @@ def everyday_lookalike(entry) -> str:
             return e.lower()
         if re.search(r"[\s'’\-]", e):
             return ""
+        said = sounds_like_everyday(e)
+        if said:
+            return said
         w = _fold_accents(e)
         for cand in (w[1:], w[:-1]):
             if len(cand) >= 3 and _is_everyday(cand):
@@ -3998,7 +4044,9 @@ class WhisperTranscriber:
         or could not run); the caller keeps the recording."""
         t0 = time.time()
         vocab    = load_vocab()
-        hint     = vocab_prompt_hint(vocab)
+        # Not the entries said exactly like an everyday word ("Xero" for
+        # "zero"): the model writes the name for the word.
+        hint     = vocab_prompt_hint(speech_safe_vocab(vocab))
         settings = load_settings()
         # The person's pick, "auto" if they chose Auto-detect, else this
         # computer's own language (src/languages.py): never left to a guess.
@@ -4033,7 +4081,7 @@ class WhisperTranscriber:
             # ``WAFFLER_WHISPER_PROMPT=1`` restores the old behaviour.
             hint = ""
             if os.environ.get("WAFFLER_WHISPER_PROMPT") == "1":
-                hint = vocab_to_prompt(load_vocab())
+                hint = vocab_to_prompt(speech_safe_vocab(load_vocab()))
 
             def ask(response_format):
                 kwargs = dict(
