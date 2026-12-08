@@ -260,12 +260,17 @@ def delays(truth: dict, res: dict) -> dict:
 
 def _taken_at(res: dict):
     """When (on the meeting's clock) the transcript's lines took each
-    stretch: [(chunk start, chunk end, when stored)]. The meeting's clock
-    began 28 s (plus the recorder's tick) before the first cut."""
+    stretch: [(chunk start, chunk end, when stored)]. The recorder decides to
+    cut once 28 s past the last cut are in (wherever the cut then lands), on
+    a tick up to 0.2 s later, so each cut's moment says where the clock was;
+    the last cut (at Stop) is left out of that."""
     cuts = res.get("cuts") or []
     if not cuts:
         return []
-    t0 = cuts[0]["wall"] - (cuts[0]["start_s"] + cuts[0]["len_s"]) - 0.1
+    import statistics
+    clocked = [c["wall"] - (c["start_s"] + 28.0) - 0.1 for c in cuts[:-1]] or \
+              [cuts[0]["wall"] - (cuts[0]["start_s"] + cuts[0]["len_s"]) - 0.1]
+    t0 = statistics.median(clocked)
     out = []
     for c in cuts:
         later = [x["wall"] for x in res["stored"] if x["wall"] >= c["wall"]
