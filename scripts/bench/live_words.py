@@ -258,20 +258,49 @@ def delays(truth: dict, res: dict) -> dict:
     return {"lines": len(first) + missed, "missed": missed, "first": first, "whole": whole}
 
 
-def last_texts(res: dict) -> list[dict]:
-    """Each live line as it was last shown."""
+def _taken_at(res: dict):
+    """When (on the meeting's clock) the transcript's lines took each
+    stretch: [(chunk start, chunk end, when stored)]. The meeting's clock
+    began 28 s (plus the recorder's tick) before the first cut."""
+    cuts = res.get("cuts") or []
+    if not cuts:
+        return []
+    t0 = cuts[0]["wall"] - (cuts[0]["start_s"] + cuts[0]["len_s"]) - 0.1
+    out = []
+    for c in cuts:
+        later = [x["wall"] for x in res["stored"] if x["wall"] >= c["wall"]
+                 and any(abs(st - c["start_s"]) <= 4.5 for st in x["starts"])]
+        if later:
+            out.append((c["start_s"], c["start_s"] + c["len_s"], (min(later) - t0) * res.get("speed", 1.0)))
+    return out
+
+
+def last_texts(res: dict, as_shown: bool = False) -> list[dict]:
+    """Each live line as it was last shown; `as_shown`: as it was last shown
+    before the transcript's lines took its stretch (the page then swaps it
+    within a quarter of a second), not what it was changed to after."""
+    taken = _taken_at(res) if as_shown else []
     out = []
     for revs in res["live_log"].values():
         r = revs[-1]
+        if taken:
+            start = revs[0]["start_s"]
+            when = next((m for a, b, m in taken if a - 0.1 <= start < b - 0.1), None)
+            if when is not None:
+                shown = [x for x in revs if x["m"] <= when + 0.25]
+                if not shown:
+                    continue                                 # taken before it ever showed
+                r = shown[-1]
         out.append({"source": r["source"], "start": r["start_s"], "end": r["end_s"], "text": r["text"]})
     return sorted(out, key=lambda x: (x["source"], x["start"]))
 
 
-def agreement(truth: dict, res: dict) -> dict:
+def agreement(truth: dict, res: dict, as_shown: bool = False) -> dict:
     """Word error of the live words against the transcript's lines over the
     same stretches (each side), and of both against what was really said
-    there; how much of the transcript's words had a live line."""
-    live = last_texts(res)
+    there; how much of the transcript's words had a live line. `as_shown`:
+    each draft as the page showed it until the transcript took its place."""
+    live = last_texts(res, as_shown)
     out = {}
     tot = {"lf": [0, 0], "lt": [0, 0], "ft": [0, 0], "covered": [0, 0], "wrong": 0, "unshown": 0}
     for side in ("mic", "system"):
@@ -355,6 +384,7 @@ def summary(paths: list[str]) -> None:
             row.update({"first_med": round(_pct(d["first"], 0.5), 2), "first_p90": round(_pct(d["first"], 0.9), 2),
                         "whole_med": round(_pct(d["whole"], 0.5), 2), "whole_p90": round(_pct(d["whole"], 0.9), 2),
                         "missed": f'{d["missed"]}/{d["lines"]}', "agreement": agreement(truth, r)["all"],
+                        "agreement_as_shown": agreement(truth, r, as_shown=True)["all"],
                         "behind_s": round(_behind_seconds(r), 1), "paused": sorted({s[2] for s in r["live_states"] if s[1] == "paused"})})
         rows.append(row)
     for row in rows:
