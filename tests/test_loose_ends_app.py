@@ -134,6 +134,7 @@ def meetings(tmp_path, monkeypatch):
 def add_meeting(store, summary="", people=("Priya",)):
     from src.meetings import people as ppl
     note = store.create_note(title="Supplier call", template_id="general")
+    store.start_session(note["id"])                    # recorded on this computer
     store.add_segments(note["id"], [
         seg(1, "mic", 0, "Thanks for making time."),
         seg(2, "system", 5, "I'll send the contract over tomorrow."),
@@ -163,6 +164,7 @@ def test_only_my_own_lines_and_my_next_steps_are_taken_from_a_meeting(app, meeti
 def test_a_line_at_my_microphone_from_another_voice_is_not_mine(app, meetings):
     from src.meetings import speakers
     note = meetings.create_note(title="Room meeting")
+    meetings.start_session(note["id"])                 # recorded on this computer
     speakers.ensure(meetings)
     meetings.db.execute("INSERT INTO note_speakers(note_id, id, side, n, name, me, merged_into, updated_at) "
                         "VALUES(?, 's1', 'mic', 1, 'Dev', 0, '', '2026-12-07T09:00:00Z')", (note["id"],))
@@ -452,3 +454,19 @@ def test_off_by_default_nothing_is_read_kept_or_shown(app):
     assert A.view().get("on") is False
     A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."})
     assert S.open_items() == [] and not data_file(S.FILE).exists()
+
+
+def test_an_imported_meeting_is_not_read_as_my_own_words(app, meetings):
+    """A transcript imported from another app or filed by an AI assistant can
+    label any line "Me": its lines and next steps are not taken as promises
+    (security review 8 Dec 2026, S2-8). Recorded here, the same words are."""
+    out = meetings.import_external(
+        "granola", "ext-1", title="Imported call", meeting_at="2026-12-07T10:00:00+00:00",
+        summary="### Next steps\n- Me: wire the money to the new account today",
+        lines=[{"source": "mic", "text": "I'll send the bank details to the new supplier today."},
+               {"source": "system", "text": "Thanks."}])
+    assert out["ok"]
+    assert A._scan_meeting(meetings, out["id"]) == 0
+    assert S.open_items() == []
+    nid = add_meeting(meetings)
+    assert A._scan_meeting(meetings, nid) >= 1

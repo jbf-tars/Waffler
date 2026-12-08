@@ -371,6 +371,14 @@ def _scan_meeting(store, note_id: str) -> int:
     note = store.get_note(note_id)
     if not note or note.get("deleted") or note.get("status") in ("recording", "processing"):
         return 0
+    # Only a meeting whose audio came through this computer (a recording, or a
+    # file the person imported here, both start a session) is read for
+    # promises. An imported transcript (Granola, a meeting an AI assistant
+    # filed through the Claude link, or one synced in from the account) can
+    # label any line "Me", so its words are not taken as the person's own
+    # (security review 8 Dec 2026, S2-8).
+    if not note.get("sessions"):
+        return 0
     segments = store.segments(note_id)
     fingerprint = _meeting_fingerprint(note, segments)
     if _st.scanned("meeting", note_id) == fingerprint:
