@@ -42,10 +42,14 @@ class WhisperCppEngine:
     def transcribe(self, audio, language, prompt) -> list:
         """16 kHz mono float32 → segments. Parameters stay set on the model
         between calls, so every one that matters is given every time."""
+        # Whisper's own retry, a little hotter each time a decode loops or
+        # is very unsure (whisper.cpp's defaults, given every time like the
+        # rest: a single temperature with no step would switch it off).
         segments = self._model.transcribe(
             audio, extract_probability=True,
             language=language or "auto", initial_prompt=prompt or "",
-            temperature=0.0, no_context=True, translate=False,
+            temperature=0.0, temperature_inc=0.2, entropy_thold=2.4, logprob_thold=-1.0,
+            no_context=True, translate=False,
             beam_search={"beam_size": BEAM_SIZE, "patience": -1.0})
         out = []
         for s in segments:
