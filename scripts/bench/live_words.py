@@ -406,24 +406,32 @@ def summary(paths: list[str]) -> None:
                           "first_med": round(_pct(v["first"], 0.5), 2), "first_p90": round(_pct(v["first"], 0.9), 2),
                           "whole_med": round(_pct(v["whole"], 0.5), 2), "whole_p90": round(_pct(v["whole"], 0.9), 2)}))
     for item, rs in by.items():
-        on = [r for r in rs if r["live"] == "on"]
-        off = [r for r in rs if r["live"] == "off"]
-        for x in on:
-            for y in off:
+        truth = json.loads((audio / "items" / item / "truth.json").read_text())
+
+        def words(lines, side, key="source"):
+            return textnorm.normalise(" ".join(x["text"] for x in sorted(
+                [x for x in lines if x[key] == side], key=lambda x: x["start"])))
+
+        def wer(ref, hyp):
+            c = textnorm.wer_counts(ref, hyp)
+            return round((c["sub"] + c["del"] + c["ins"]) / max(1, c["ref"]), 4)
+
+        def said(r):                     # each side's words wrong against what was really said
+            return {side: wer(words(truth["lines"], side, "channel"), words(r["lines"], side)) for side in ("mic", "system")}
+        offs = [r for r in rs if r["live"] == "off"]
+        for x in rs:
+            for y in offs:
+                if x is y or (x["live"] == "off" and rs.index(x) > rs.index(y)):
+                    continue
                 same = [(a["source"], a["text"], round(a["start"], 2)) for a in x["lines"]] == \
                        [(b["source"], b["text"], round(b["start"], 2)) for b in y["lines"]]
-                diff = sum(1 for a, b in zip(x["lines"], y["lines"]) if a["text"] != b["text"]) + abs(len(x["lines"]) - len(y["lines"]))
-                truth = json.loads((audio / "items" / item / "truth.json").read_text())
-                tw = textnorm.normalise(" ".join(t["text"] for t in sorted(truth["lines"], key=lambda t: t["start"])))
-
-                def wer_of(r):
-                    fw = textnorm.normalise(" ".join(t["text"] for t in sorted(r["lines"], key=lambda t: t["start"])))
-                    c = textnorm.wer_counts(tw, fw)
-                    return round((c["sub"] + c["del"] + c["ins"]) / max(1, c["ref"]), 4)
-                print(json.dumps({"item": item, "engine": x["engine"], "transcript_identical": same, "lines_differing": diff,
-                                  "final_wer_on": wer_of(x), "final_wer_off": wer_of(y),
-                                  "cpu_on": x["cpu_s"], "cpu_off": y["cpu_s"],
-                                  "live_cpu_share_of_a_core": round((x["cpu_s"] - y["cpu_s"]) / x["length_s"], 3)}))
+                print(json.dumps({"item": item, "a": f'{x["live"]}/{x["engine"]}', "b": "off",
+                                  "lines_identical": same,
+                                  "words_differing": {side: wer(words(y["lines"], side), words(x["lines"], side))
+                                                      for side in ("mic", "system")},
+                                  "wrong_vs_said_a": said(x), "wrong_vs_said_b": said(y),
+                                  "cpu_a": x["cpu_s"], "cpu_b": y["cpu_s"],
+                                  "extra_cores": round((x["cpu_s"] - y["cpu_s"]) / x["length_s"], 3)}))
 
 
 def _behind_seconds(r: dict) -> float:
