@@ -355,3 +355,93 @@ model (5.2 GB) are downloaded from Settings.
   text-reading test only.
 - The DMG's Finder layout (icon positions over the background): the Finder
   script was not run here.
+
+---
+
+## 10) Manual checks added on 9 Dec 2026
+
+Everything below was built and tested with stand-ins and computer voices
+only. Each box needs a person, a real Mac or PC, and the release build (not a
+test build). Tick it only after seeing it happen.
+
+### Check before a meeting
+
+- [ ] On a real Mac: Meetings, Check first. It hears your voice ("Waffler,
+      check my microphone"), plays its short sound, and the check hears that
+      sound through the computer-sound path (ScreenCaptureKit), then says
+      "Ready for your meeting".
+- [ ] On a real PC: the same, with the sound heard through the loopback.
+- [ ] With headphones on, or the sound turned down: the check says what to fix
+      and its button takes you to the right Settings page.
+- [ ] Starting a meeting while a check runs, and a check while a meeting
+      records: neither opens the microphones twice or plays the sound into the
+      meeting.
+- [ ] Delete all my data, then Settings: "Checked ... ago" is gone.
+
+### A real call with live words on
+
+- [ ] Record a real call (two or more people, the other side on speakers
+      once and on headphones once) with Live words on. Words show within a
+      few seconds in lighter text and give way to the transcript lines.
+- [ ] On an Apple Silicon Mac with the turbo model: live words keep up (note
+      the delay), and the Mac stays cool and the meeting is not slowed.
+- [ ] After Stop: no live line is left, the transcript has every line once,
+      and the notes do not mention live words.
+- [ ] With "On this computer" chosen and the model not yet downloaded: nothing
+      is sent to a provider by live words.
+- [ ] You and Them meters both move; mute the other side or pull the
+      microphone, and the warning tint and message appear.
+- [ ] Switch the call's output to AirPods mid-meeting: Them is still heard
+      and the transcript has no gap.
+
+### Hear the moment and where it went
+
+- [ ] Tap a line in a finished meeting: the moment plays from just before the
+      line to just after it, on Me and on Them, with -5s and +5s. It never
+      plays while a meeting records.
+- [ ] A meeting's "where it went" line names the right provider (your key,
+      Waffler Plus, or the model on this computer), also after Transcribe
+      again and after a part was set aside and Try again was pressed.
+
+### Let them know
+
+- [ ] During a call, click Let them know (and Tell them on the bar): the note
+      is copied or pasted only after your click, the app in front is the call
+      window, nothing is sent until you press Return yourself, and a
+      password field is left alone.
+- [ ] Copy something else during the click: your note is not replaced by it,
+      and what was on the clipboard before comes back.
+
+### Delete all my data
+
+- [ ] After recording a meeting with a full-disk warning (fill a small disk
+      image if you can), a dictation, a named person, a check and, if on, a
+      Loose Ends item: Delete all my data leaves no meeting, audio (also in
+      the computer's temporary folder), People entry, Loose Ends item,
+      check result or kept dictation recording, and none comes back after the
+      next start.
+
+### A real crash mid-meeting
+
+- [ ] Record a real call for a few minutes, force quit Waffler (and once pull
+      the power or let the battery die if you can), and start it again: the
+      meeting is there with the audio up to that moment, and a part that could
+      not be written down shows "Try again".
+- [ ] Close the laptop lid mid-meeting for a minute and open it: the meeting
+      continues and Me and Them still line up.
+- [ ] Hold the dictation key and force quit: at the next start a card with
+      "Try again" holds what was said.
+
+### Dictation on a real keyboard
+
+- [ ] Say a short reply ("OK, thank you.") and a message ending "Thank you.":
+      both arrive in full.
+- [ ] Dictate, then click into another app before the words arrive: nothing
+      is typed there, the words are on the clipboard and in the Journal.
+- [ ] Windows: a dictation does not appear in Win+V Clipboard History. Mac:
+      a dictation copy does not reach an iPhone's paste.
+- [ ] Windows: hold the dictation shortcut (including the Win key) and
+      release it quickly several times in a row; every take is pasted once,
+      in order, in the right window.
+- [ ] Mac: an external keyboard's Fn key held and released; and with Secure
+      Keyboard Entry on, a held dictation is not cut short.

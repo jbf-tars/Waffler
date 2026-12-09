@@ -2,6 +2,9 @@
 
 Branch `one-app`, 26 Nov 2026. Nothing pushed, tagged or released.
 
+Updated 9 Dec 2026: see "State on 9 Dec 2026" at the end of this file. The older
+sections are kept as they were, apart from two small corrections listed there.
+
 ## Go / no-go (read this first)
 
 | # | Check | State |
@@ -12,7 +15,7 @@ Branch `one-app`, 26 Nov 2026. Nothing pushed, tagged or released.
 | 4 | Security items 3, 6, 7, 8, 9 | **Go**: done, with the notes below |
 | 5 | GPLv3 FFmpeg bundled with an MIT app | **Decided 26 Nov**: no GPL program or library in either installer. Mac done (macOS's afconvert); Windows to do (below) |
 | 6 | Meeting double-tap now on for people who never used hands-free taps | **Owner confirms** (product call) |
-| 7 | Full suite | Green (last line at the end of this file) |
+| 7 | Full suite | Green (last line at the end of this file; newer figures in "State on 9 Dec 2026") |
 | 8 | Real-machine runs still needed | Windows: update 3.17.2 to 4.0.0 once with the real release; Mac: the same; the CSP check on WebView2 (`scripts/check_csp_webview.py`) |
 
 If 1, 2 (re-checked on the tagged DMG), 3 and 8 hold and 5 and 6 are decided: go.
@@ -102,7 +105,7 @@ computer's sound.
   Delete all my data and the full reset put them back. Every test uses a fake
   `defaults`. Not run against the real `defaults` on a Mac: try the switch
   once on a Mac with two keyboard languages.
-- **(6) Window**: the page reaches only the 161 allow-listed Api methods
+- **(6) Window**: the page reaches only the allow-listed Api methods (161 when this was written, 168 on 9 Dec 2026)
   (`src/bridge_gate.py`; `js_api` is an object with no attributes, each
   allowed method is exposed by name). Private names, dunders and attribute
   paths reach nothing (tested through pywebview's own `js_bridge_call`).
@@ -209,3 +212,128 @@ Found and fixed on the way to that run:
 Not re-checked in that run, still as rows 2, 6 and 8 say: the tagged DMG, the
 double-tap decision, the real 3.17.2 to 4.0.0 update on both platforms and the
 CSP check on WebView2.
+
+## State on 9 Dec 2026
+
+Branch `one-app` at a00cf35 (this section was written on branch `docs-dec9`
+from it; documentation only). Nothing pushed, tagged, built or released. The
+work of 7 to 9 December (trust audits of meetings and dictation, two rounds
+each, people memory and speaker work, security reviews, the meeting screen,
+Check before a meeting, live words, Loose Ends and the combined-state check)
+is merged. The detailed reports are the files in `reports/` outside this
+repository; `integration.md` there is the summary.
+
+### Tests
+
+- Whole suite at a00cf35: **11,079 passed, 27 skipped, 0 failed** (run on a
+  Mac in six parts; the earlier 11,045 plus 34 new tests in five
+  `tests/test_integration_*.py` files).
+- Soak of recording faults, `scripts/soak_meetings.py`, all 49 scenarios:
+  **49 of 49 with live words off, 49 of 49 with live words on** (kill -9 at
+  every stage, devices failing, a full disk, sleep, providers failing, a
+  3 hour meeting).
+- End to end at the speed of speech, `scripts/e2e_meeting_check.py`:
+  **37 of 37** with live words off, **39 of 39** with them on.
+- At four times speed the restart half of the end-to-end check failed now
+  and then. That is the stand-in transcriber, not Waffler; do not use that
+  speed as a gate.
+
+### Headline numbers (benchmark of 55 meetings, `scripts/bench`)
+
+Made with computer voices (not people) over 248.9 minutes, 11 conditions, 2
+to 8 people, through Waffler's own meeting engine with the `small.en` model.
+On the combined code:
+
+| Figure | Result |
+|---|---|
+| Words wrong in 100 | 4.1 (earlier 4.6; benchmark start 6.1) |
+| Your own words wrong in 100 | 2.7 |
+| The other side's words wrong in 100 | 4.7 |
+| Real words thrown away by the made-up-lines guard | 0 (was 553 at the start) |
+| Words made up in silence | 0 |
+| Words under the wrong person in 100 | 3.2 |
+| Right number of people | 50 of 55 (22 of 22 for calls of 2 or 3) |
+| Live words: first words on screen | 1.8 s after a line begins (median; 4.0 s at the 90th percentile) |
+| Live words: a line's last words | 1.2 s after it ends (3.4 s at the 90th percentile) |
+
+### Proven only with stand-ins, not on real hardware
+
+Everything above ran on one Apple Silicon Mac with computer voices, stand-in
+microphones and providers, and no real call. Not proven:
+
+- Real microphones and real calls: AirPods and Bluetooth switching, USB
+  unplug, sleep and wake, real echo from speakers into a microphone, real
+  device clocks and drift.
+- ScreenCaptureKit hearing the sound that Check before a meeting plays.
+- Windows for all of it: following a new default output, sleep, Battery
+  saver and processor priority for live words, an NVIDIA card, paths with
+  non-ASCII user names.
+- Dictation on a real keyboard and clipboard: the app-in-front check, a
+  missed key release on Mac and Windows, the Windows modifier wait, Windows
+  Clipboard History and cloud clipboard staying clear (written to a fake
+  Win32), and the Mac copy staying off a real iPhone.
+- The model Waffler really uses on Apple Silicon (turbo) for meetings and
+  for live words: figures were taken with `small.en`.
+- A really full disk on APFS and NTFS, and a power cut (only kill -9 was
+  tested).
+- The new meeting screen in Waffler's own window (drawn in a headless
+  browser and shown as pictures only).
+- Real provider answers (Groq, OpenAI, Plus), and real output of the
+  clean-up writer against its new guard (checked on invented and corpus text).
+
+### Open items
+
+1. Real microphones and calls (above), on a Mac and a PC.
+2. ScreenCaptureKit hearing the check's sound, on a real Mac.
+3. Windows dictation checks on a real keyboard: paste, key release,
+   clipboard history.
+4. The turbo model: live words' speed and the meeting figures with it.
+5. The voice model: the download needs James's yes; its checksum and source
+   revision must then be pinned (`scripts/fetch_voice_model.py`,
+   `src/meetings/voices.py`, until then no voice model is used and Waffler
+   never names anyone from another meeting); it must be calibrated on held-out
+   voices; the default and wording for "Recognise people by voice" (which
+   keeps other people's voice prints) must be decided.
+6. Windows code signing: Windows installers are not signed, so a Windows
+   update rests on the release's SHA-256 digest alone.
+7. The account server: the production fixes are written but not deployed.
+   Follow `docs/PRODUCTION-RUNBOOK.md` in the server's repository: Part A
+   (15 steps) before open sign-up, Part B (5 steps) before selling Plus, and
+   keep `NATTER_MAX_ACCOUNTS` at 200 or below at first.
+8. Smaller decisions left to James: which message shows when a meeting is
+   closed mid-way and a part is then set aside; live draft lines staying on
+   screen until Stop when a chunk could not be written down; dictating with
+   the model on this computer while live words run can wait one live window.
+9. Loose Ends is included but off by default. Before it is on for everyone:
+   decide whether imported meetings' "Me" lines count as the user's own
+   (security finding S2-8).
+
+### What must be true before tagging v4.0.0
+
+- Rows 1, 2 (on the tagged DMG), 3 and 8 of the table at the top still hold,
+  and 5 and 6 are decided. Row 8's real-machine runs now also include a real
+  3.17.2 to 4.0.0 update on both platforms.
+- The first four items of the open list are done on real hardware: James has
+  recorded real calls on a Mac and a PC, with live words on, and the manual
+  checks in `docs/RELEASE-CHECKLIST-ONE-APP.md` section 10 are ticked.
+- The voice model is either pinned and calibrated or left unshipped, and the
+  People wording says which.
+- The account server runbook's Part A is done before the build asks anyone to
+  sign in at scale.
+- `scripts/check_built_app.py` (which now runs `--load-check`) passes on the
+  tagged build, and the whole suite and `scripts/check_doc_drift.py` are
+  clean on the tagged commit.
+- `CHANGELOG.md` 4.0.0 heading carries the real release date.
+- No tag and no public push without James's word.
+
+### Corrected in this section's update
+
+- Section 3, item 6: "161 allow-listed Api methods" was out of date; the
+  count is 168 on 9 Dec (the doc now says both).
+- The Go / no-go row 7 pointed only at the old suite line; it now also points
+  here.
+- The full-suite figures above (11,079) replace 9,561 (26 Nov) and 10,017 (4
+  Dec) as the current ones; those older lines are kept for history.
+- No earlier claim was found false, but the Windows items in "Full suite"
+  (3 failures fixed on 4 Dec) were Windows-run and have not been repeated
+  since; the 9 Dec run was on a Mac.

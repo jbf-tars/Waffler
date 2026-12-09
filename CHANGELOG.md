@@ -53,6 +53,70 @@ Waffler now takes meeting notes as well as dictation. One app for both.
   converter; on Windows, the converter for those files downloads the first
   time you import one.
 
+- **Meetings never lose audio.** If the disk fills up, Waffler keeps the
+  audio it has not saved yet (in memory first, then in the computer's
+  temporary folder), tells you, and saves it with the meeting as soon as
+  there is room, or finds it again the next time Waffler starts. A crash, a
+  force quit or a computer that goes to sleep mid-meeting leaves the meeting
+  with everything up to that moment. A part that the speech service refused,
+  or answered with no words although someone was speaking, is asked again
+  another way, and if it still fails it is set aside with a line saying so
+  and a "Try again" button. Its audio is kept.
+- **Meeting accuracy.** Real lines are no longer thrown away after a quiet
+  moment, short replies such as "Yes" or "Sounds good" are kept by the echo
+  filter even when the other side said the same, and a word is no longer cut
+  in two where the recording is divided: your side and theirs are each cut at
+  their own pause. Your side and the computer's sound are kept in step by the
+  computer's clock, so a long call no longer drifts apart. On Waffler's test
+  set of 55 meetings made with computer voices, 4.1 words in 100 were wrong,
+  no real word was thrown away and none was made up in silence.
+- **Who said what.** Waffler counts the people on a call more carefully,
+  and name suggestions fit who actually spoke (a voice saying "Thanks Tom" is
+  not offered as Tom). Settings, People Waffler knows, lists the people it
+  has learned from names you confirmed, and lets you rename, merge or forget
+  them. People are recognised by voice only when the voice model has been
+  downloaded and checked, and a guess is shown as a guess, never as a name.
+- **Dictation you can trust.** A closing "Thank you." and quick replies such
+  as "OK" or "Love you" are kept instead of being dropped. If you move to
+  another app while a dictation is being made, nothing is typed there: the
+  words go on the clipboard with a message and are in your Journal. The
+  clean-up can no longer answer your dictation, rewrite it or drop or add a
+  sentence; if it tries, your own words are used. A dictation is saved to
+  disk while you speak, so a crash or power cut brings it back as a card with
+  "Try again". Dictations made in quick succession are pasted in order. If a
+  Mac misses your key release, the dictation is ended for you within about a
+  second. Replies
+  are faster: Waffler connects to the speech service as you start speaking
+  and sends a long dictation in parts while you talk. Words said like an
+  everyday word ("Xero" for "zero") no longer spoil the dictation, and
+  British spelling is kept even when no clean-up ran.
+- **A new meeting screen.** Click any line of a transcript to hear the
+  moment, from just before to just after it, on your side or theirs. Each
+  meeting says where its words went ("Heard by ..."), and whether both sides
+  were heard. While recording, you see a level meter for You and one for
+  Them, with a warning when one side has gone quiet. **Let them know** pastes
+  a short note for the others on a call, only when you click it and never
+  into a password field. The Meetings tab and Settings gain a People list.
+- **Check before a meeting.** One button (Meetings, Settings, the menu bar
+  or the tray) says "Waffler, check my microphone", writes down what it
+  hears, plays a short sound to check the computer's side, and looks at the
+  disk, the notes writer, sign-in and the shortcut. It answers "Ready for
+  your meeting" or a short list of what to fix, each with a button that
+  takes you there. It keeps nothing but when it last ran. On a Mac it can
+  also offer a check a few minutes before a calendar meeting (off until you
+  turn it on). It never starts while a meeting is recording or starting.
+- **Live words.** While a meeting records, what is being said shows within a
+  couple of seconds, in lighter text, until the written transcript replaces
+  it. Live words are made on this computer, are never saved, synced or sent
+  to the notes writer, and are gone when the meeting ends. They rest when the
+  computer is busy or on battery saver. With no speech model on this
+  computer they can use your own key if you turn that on (off by default,
+  and never when you chose "On this computer").
+- **Loose Ends.** A short list on Home of what you said you would do, in your
+  own words, found in your dictations and your own lines in meetings, on this
+  computer with no AI needed. It is included in 4.0.0 but off by default;
+  switch it on in Settings, Privacy and data, Find my promises.
+
 ### Changed
 - **A new look.** Dark, bolder and with fewer words, the same across Home,
   Meetings and Settings. The waffle is the record button. Each Settings
@@ -70,6 +134,15 @@ Waffler now takes meeting notes as well as dictation. One app for both.
   Shortcuts.
 - **After an update from inside Waffler**, Home says once which version is
   now installed, and Settings, About lists what is new in 4.0.
+- **Delete all my data covers everything new.** It also removes held meeting
+  audio, where each meeting's words went, the people Waffler learned, Loose
+  Ends, the last check's result and any dictation saved while recording.
+- **Dictation on Windows and Mac keeps the clipboard private.** On Windows
+  a dictation no longer stays in Clipboard History or the cloud clipboard,
+  and on a Mac a copy stays on this Mac and is not offered to your other
+  devices.
+- **A built Waffler is asked whether it loads all the way** before it is
+  released, so a build that cannot start is caught.
 
 ### Security and privacy
 - **Mac: the keyboard-language shortcuts are yours.** Waffler no longer
@@ -88,6 +161,16 @@ Waffler now takes meeting notes as well as dictation. One app for both.
   file can be read only by your own user account.
 - **Terminals.** Transforms and Command mode paste one line into a terminal
   without a line break, so nothing runs by itself.
+- **The model on this computer is locked to Waffler (Windows).** Its local
+  writing engine now needs a key made for each start, so another program or
+  a web page cannot use it.
+- **Waffler's settings file for Claude is kept private.** Connecting Claude
+  no longer loosens who can read its settings file or Waffler's backup of it.
+- **Voice model.** A voice model is used only when its checksum matches the
+  one Waffler expects, and a damaged or planted file cannot use up memory or
+  a processor.
+- **Loose Ends** drops a promise when its dictation or meeting is deleted,
+  and Claude never reads promises from things you deleted.
 
 ## [3.17.2] - 2026-11-19
 
