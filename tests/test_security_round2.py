@@ -143,7 +143,10 @@ def test_a_hostile_graph_cannot_take_the_memory_or_a_processor(name, nodes, init
     started = time.monotonic()
     with pytest.raises(OL.Unsupported):
         OL.Session(_graph(nodes, inits)).run(None, _FEEDS)
-    assert time.monotonic() - started < 3.0, name
+    # Refused, and soon: the graphs here ran for minutes or for good before the limits.
+    # Thirty seconds, not three: a slow shared build machine took longer than three to
+    # reach the work limit (the public repo's checks, 10 Dec 2026), and is still "soon".
+    assert time.monotonic() - started < 30.0, name
 
 
 def test_a_hostile_file_is_refused_while_it_is_read():

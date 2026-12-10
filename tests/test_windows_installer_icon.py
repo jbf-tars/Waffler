@@ -11,6 +11,8 @@ commit).
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 ISS = ROOT / "installer" / "windows" / "Waffler.iss"
 
@@ -68,6 +70,9 @@ def _pictures(name):
 
 
 def test_the_wizard_shows_waffler_s_pictures_at_every_dpi():
+    # Pillow is a build tool, not something Waffler needs to run: where it is not
+    # installed (the public repo's checks), these two are skipped, not failed.
+    pytest.importorskip("PIL")
     from PIL import Image
     for name, sizes in (("WizardImageFile", LARGE), ("WizardSmallImageFile", SMALL)):
         files = _pictures(name)
@@ -76,6 +81,7 @@ def test_the_wizard_shows_waffler_s_pictures_at_every_dpi():
 
 def test_the_pictures_are_made_from_the_app_icon(tmp_path):
     import importlib.util
+    pytest.importorskip("PIL")
     from PIL import Image
     spec = importlib.util.spec_from_file_location("installer_images", ROOT / "scripts" / "installer_images.py")
     mod = importlib.util.module_from_spec(spec)
