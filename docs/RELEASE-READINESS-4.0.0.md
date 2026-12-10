@@ -304,9 +304,9 @@ microphones and providers, and no real call. Not proven:
    closed mid-way and a part is then set aside; live draft lines staying on
    screen until Stop when a chunk could not be written down; dictating with
    the model on this computer while live words run can wait one live window.
-9. Loose Ends is included but off by default. Before it is on for everyone:
-   decide whether imported meetings' "Me" lines count as the user's own
-   (security finding S2-8).
+9. Loose Ends is on by default since 10 Dec 2026 (the owner approved it from
+   pictures). Security finding S2-8 is settled: only meetings recorded on
+   this computer are read for promises, never imported ones.
 
 ### What must be true before tagging v4.0.0
 

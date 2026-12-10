@@ -35,11 +35,11 @@ def items():
     return json.loads(data_file(S.FILE).read_text(encoding="utf-8"))["items"]
 
 
-def test_settings_default_off_and_only_true_or_false_changes_them():
-    assert S.settings_of({}) == {"on": False, "nudge": True, "model_check": False}
-    assert S.settings_of({"loose_ends": {"on": "yes", "nudge": False}}) == \
-        {"on": False, "nudge": False, "model_check": False}
-    assert S.settings_of({"loose_ends": {"on": True}})["on"] is True
+def test_settings_default_on_and_only_true_or_false_changes_them():
+    assert S.settings_of({}) == {"on": True, "nudge": True, "model_check": False}
+    assert S.settings_of({"loose_ends": {"on": "no", "nudge": False}}) == \
+        {"on": True, "nudge": False, "model_check": False}
+    assert S.settings_of({"loose_ends": {"on": False}})["on"] is False
     assert S.merged_settings({}, {"on": False})["on"] is False
     for bad in ({"on": "false"}, {"colour": True}):
         try:

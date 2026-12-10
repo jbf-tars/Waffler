@@ -446,14 +446,19 @@ def test_delete_all_my_data_takes_loose_ends_with_it(app):
     assert not data_file(S.FILE).exists() and S.open_items() == []
 
 
-def test_off_by_default_nothing_is_read_kept_or_shown(app):
-    """With no setting stored, Loose Ends finds nothing and keeps nothing:
-    it stays off until the person (or a release) switches it on."""
-    app.settings.clear()
+def test_switched_off_nothing_is_read_kept_or_shown(app):
+    """Switched off in Settings, Loose Ends finds nothing and keeps nothing."""
+    app.settings["loose_ends"] = {"on": False}
     assert A.settings()["on"] is False
     assert A.view().get("on") is False
     A._scan_dictation({"id": 1, "timestamp": now_stamp(), "text": "I'll call the bank tomorrow."})
     assert S.open_items() == [] and not data_file(S.FILE).exists()
+
+
+def test_on_by_default_since_the_owner_said_yes(app):
+    app.settings.clear()
+    assert A.settings()["on"] is True
+
 
 
 def test_an_imported_meeting_is_not_read_as_my_own_words(app, meetings):

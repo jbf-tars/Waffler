@@ -114,8 +114,9 @@ Waffler now takes meeting notes as well as dictation. One app for both.
   and never when you chose "On this computer").
 - **Loose Ends.** A short list on Home of what you said you would do, in your
   own words, found in your dictations and your own lines in meetings, on this
-  computer with no AI needed. It is included in 4.0.0 but off by default;
-  switch it on in Settings, Privacy and data, Find my promises.
+  computer with no AI needed. Only meetings recorded on this computer are
+  read, never imported ones. Switch it off in Settings, Privacy and data,
+  Find my promises.
 
 ### Changed
 - **A new look.** Dark, bolder and with fewer words, the same across Home,

@@ -52,9 +52,9 @@ FILE = "loose_ends.json"
 VERSION = 1
 SETTING = "loose_ends"
 # On by default on this (frontier) branch only. A release decides for itself.
-# Off until James has approved it from pictures (7-8 Dec 2026); the switch is
-# Settings > Privacy and data > Find my promises. Flip to True once he says yes.
-DEFAULT_ON = False
+# On by default since James said yes to it (10 Dec 2026). The switch is
+# Settings > Privacy and data > Find my promises.
+DEFAULT_ON = True
 DEFAULT_NUDGE = True
 DEFAULT_MODEL_CHECK = False
 
