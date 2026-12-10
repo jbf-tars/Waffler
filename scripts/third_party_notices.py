@@ -233,6 +233,17 @@ Systran/faster-whisper-small, Systran/faster-whisper-base and
 dropbox-dash/faster-whisper-large-v3-turbo from https://huggingface.co (pinned
 commits). Conversions of OpenAI's Whisper weights (MIT); the repositories
 state the MIT licence."""),
+    ("WeSpeaker ResNet34-LM voice model (src/meetings/voice_download.py)", "macOS, Windows", """\
+voxceleb_resnet34_LM.onnx (26,530,309 bytes) from
+https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM at commit
+f0c48c298fd835726c27956a5d617bad7115627e, pinned by size and SHA-256
+(7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068). It is not
+in the app: Waffler fetches it into the data folder (models/voice/) only after
+the user turns on "Recognise people by voice", and uses it unmodified to tell
+speakers apart and recognise people the user has named. Made by the WeSpeaker
+project (https://github.com/wenet-e2e/wespeaker), trained on the VoxCeleb
+datasets. Licence: Creative Commons Attribution 4.0 International (CC BY 4.0),
+https://creativecommons.org/licenses/by/4.0/ ."""),
     ("Gemma 4 E4B writing model (src/local_llm.py)", "macOS, Windows", """\
 gemma-4-E4B_q4_0-it.gguf from https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf
 (pinned commit), Google's 4-bit build. Licence: Apache-2.0, as Google states on

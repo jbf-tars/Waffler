@@ -393,9 +393,15 @@ class OnnxEmbedder(Embedder):
 
 MODEL_DIR = "voice"                              # in the app's models folder (local_stt.models_dir)
 MODEL_FILE = "voxceleb_resnet34_LM.onnx"
-# Pinned by scripts/fetch_voice_model.py once fetched (see there). Until it is,
-# no model file is used at all (load_model): the fallback measurement is.
-MODEL_SHA256 = ""
+# The one file Waffler uses (the owner's yes, 10 Dec 2026): this commit of the
+# WeSpeaker repository, this size and this SHA-256 (the repository's own LFS
+# digest; scripts/fetch_voice_model.py pins the same). Any other file, under
+# any name, is refused before a byte of it is parsed (load_model).
+MODEL_REVISION = "f0c48c298fd835726c27956a5d617bad7115627e"
+MODEL_URL = ("https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/"
+             f"{MODEL_REVISION}/{MODEL_FILE}")
+MODEL_SHA256 = "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
+MODEL_BYTES = 26_530_309
 MODEL_MIN_BYTES, MODEL_MAX_BYTES = 1_000_000, 120_000_000
 LEGACY_FILE = "voice-model.onnx"                 # where an earlier build looked (meetings/models/)
 
