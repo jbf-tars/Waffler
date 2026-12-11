@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import sys
 import threading
 from pathlib import Path
 
@@ -71,6 +72,13 @@ MIN_VOICED_S = 0.8     # less speech than this gives no voiceprint
 # voice", so one person's lines with more pauses sounded like someone else.
 NOISE_MARGIN_DB = 6.0
 MARGIN_FROM_DB, MARGIN_FULL_DB = 13.0, 20.0
+# The voice model is given every frame above the line's background (no
+# margin): it was trained on whole utterances and takes each band's average
+# off itself. Measured on the real model (10 Dec 2026), the margin above,
+# set for the built-in measurement, cost it words: on the accuracy benchmark
+# 2.4 -> 1.8 in 100 under the wrong person without it (the phone line 7.2 ->
+# 3.8, music 5.2 -> 1.4), on the synthetic sets 7.3 -> 7.1% and 8.4 -> 8.0%.
+MODEL_NOISE_MARGIN_DB = 0.0
 SILENT_DB = -90.0
 # The spectral measurement is taken as if each line's loud part were at this
 # loudness (log_mel's frame loudness; a normal call line is about here), so
@@ -129,17 +137,18 @@ def log_mel(audio: np.ndarray, n_mels: int = 40, level_db: float | None = None) 
     return mel.astype(np.float32), loud.astype(np.float32)
 
 
-def voiced(loud: np.ndarray) -> np.ndarray:
+def voiced(loud: np.ndarray, margin_db: float | None = None) -> np.ndarray:
     """Frames with speech in them, judged against the line itself: within
     30 dB of its loudest part (95th-percentile frame), above its background
-    (10th-percentile frame) by the margin its range allows, and above
-    SILENT_DB."""
+    (10th-percentile frame) by the margin its range allows (`margin_db` at
+    most; NOISE_MARGIN_DB unless given), and above SILENT_DB."""
     if not len(loud):
         return np.zeros(0, dtype=bool)
+    margin = NOISE_MARGIN_DB if margin_db is None else margin_db
     top = float(np.percentile(loud, 95))
     floor = float(np.percentile(loud, 10))
     share = min(1.0, max(0.0, (top - floor - MARGIN_FROM_DB) / (MARGIN_FULL_DB - MARGIN_FROM_DB)))
-    return (loud > top - 30.0) & (loud > floor + NOISE_MARGIN_DB * share) & (loud > SILENT_DB)
+    return (loud > top - 30.0) & (loud > floor + margin * share) & (loud > SILENT_DB)
 
 
 def _dct(n_in: int, n_out: int) -> np.ndarray:
@@ -357,6 +366,14 @@ def kaldi_fbank(audio: np.ndarray, n_mels: int = 80, keep=None) -> np.ndarray:
 
 
 MODEL_MAX_S = 8.0      # a long line is measured on its middle this long (the voiceprint is as good, and quicker)
+# A line holding two people is measured whole by the model (the built-in
+# measurement's change-of-voice search, SpectralEmbedder.change, is its own).
+# Tried on 10 Dec 2026: the model's own search (each second of a line's
+# speech measured once, the split whose sides were least alike below 0.3)
+# found 7 of the benchmark's 14 such lines and flagged 2 of 1,104 others, but
+# the right number of people fell from 53 to 51 of 55 (lines cut into parts
+# too short to measure well made voices of their own) and the one extra
+# speaker such a line made (m6__speed_fast) stayed. So it is not used.
 
 
 class OnnxEmbedder(Embedder):
@@ -379,9 +396,12 @@ class OnnxEmbedder(Embedder):
             mid = (len(audio) - cap) // 2
             audio = audio[mid:mid + cap]
         _, loud = log_mel(audio)
-        keep = voiced(loud)
+        keep = voiced(loud, MODEL_NOISE_MARGIN_DB)
         if keep.sum() * HOP / RATE < MIN_VOICED_S:
             return None
+        return self._run(audio, keep)
+
+    def _run(self, audio, keep):
         feats = kaldi_fbank(audio, 80, keep)
         out = self.session.run(None, {self.input: feats[None, :, :].astype(np.float32)})[0]
         vec = np.asarray(out, dtype=np.float32).reshape(-1)
@@ -438,22 +458,53 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+# The calibration measured for the pinned model (scripts/eval_people.py
+# calibrate --write): how a score becomes odds, and the bars for naming and
+# offering a name (people_memory.CALIBRATION explains each number). It ships
+# with the app, beside this file, and is used only for the model whose
+# SHA-256 it names. A calibration file in the data folder is never read: like
+# the model itself, nothing there decides who a voice is (security review,
+# 8 Dec 2026).
+CALIBRATION_FILE = "voice_calibration.json"
+CALIBRATION_KEYS = ("centre", "slope", "confident", "suggest", "margin", "guard", "min_s", "sample_min_s",
+                    "consistency", "same_meeting", "floor")
+
+
+def pinned_kind() -> str:
+    """The kind of voiceprint the pinned model makes."""
+    return "model-" + MODEL_SHA256[:12] if MODEL_SHA256 else ""
+
+
+def _shipped(name: str) -> list[Path]:
+    """Where a file shipped beside this module is: here in a checkout; in a
+    frozen app the source folder is copied whole (Waffler_mac.spec,
+    Waffler_windows.spec: ('src', 'src')), whichever way the engine was
+    imported."""
+    out = [Path(__file__).resolve().with_name(name)]
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        out.append(Path(base) / "src" / "meetings" / name)
+    return out
+
+
 def model_calibration(kind: str) -> dict | None:
-    """The calibration measured for this model (scripts/eval_people.py
-    calibrate --write), kept beside it as `<model>.calibration.json`:
-    {"centre", "slope", ...}. None when there is none."""
-    try:
-        for path in _candidates():
-            cal = path.with_suffix(".calibration.json")
-            if path.is_file() and cal.is_file():
-                data = json.loads(cal.read_text(encoding="utf-8"))
-                keep = {k: float(v) for k, v in data.items()
-                        if k in ("centre", "slope", "confident", "suggest", "margin", "guard", "min_s",
-                                 "sample_min_s", "consistency", "same_meeting") and isinstance(v, (int, float))}
-                if keep.get("slope", 1.0) > 0:
-                    return keep
-    except Exception:  # noqa: BLE001
-        pass
+    """The calibration measured for the pinned model, when `kind` is that
+    model's: {"centre", "slope", "confident", ...}. None for any other kind,
+    or when the shipped file is missing or broken."""
+    if not kind or kind != pinned_kind():
+        return None
+    for path in _shipped(CALIBRATION_FILE):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("model_sha256") != MODEL_SHA256:
+            continue
+        keep = {k: (None if data[k] is None else float(data[k])) for k in CALIBRATION_KEYS
+                if k in data and (data[k] is None or (isinstance(data[k], (int, float))
+                                                      and not isinstance(data[k], bool)))}
+        if {"centre", "slope"} <= set(keep) and keep["slope"] and keep["slope"] > 0:
+            return keep
     return None
 
 
@@ -520,6 +571,29 @@ def default_embedder() -> Embedder:
             except Exception as e:  # noqa: BLE001
                 _STATUS["problem"] = f"{type(e).__name__}: {str(e)[:120]}"
         return SpectralEmbedder()
+
+
+_MODEL: dict = {"emb": None, "checked": False}
+_MODEL_LOCK = threading.Lock()
+
+
+def model_embedder(refresh: bool = False):
+    """The voice model, loaded once and kept (default_embedder's checks:
+    the pinned file, its self-test), or None when it is not here or cannot
+    be used. speakers.py measures a meeting with it only while "Recognise
+    people by voice" is on. `refresh`: look again (the model has just been
+    downloaded, or the setting turned on)."""
+    with _MODEL_LOCK:
+        if refresh or not _MODEL["checked"]:
+            emb = default_embedder()
+            _MODEL.update(emb=emb if isinstance(emb, OnnxEmbedder) else None, checked=True)
+        return _MODEL["emb"]
+
+
+def forget_model() -> None:
+    """The next model_embedder() looks at the models folder again."""
+    with _MODEL_LOCK:
+        _MODEL.update(emb=None, checked=False)
 
 
 def backend_status() -> dict:

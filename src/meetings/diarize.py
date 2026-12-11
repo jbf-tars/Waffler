@@ -32,7 +32,16 @@ someone new.
 
 A trained model's voiceprints (no usual spread) are first reduced to their
 main directions in this meeting (at most MODEL_DIMS), so the count does not
-drown in hundreds of numbers.
+drown in hundreds of numbers, and a voice costs MODEL_PENALTY there. Measured
+with the real voice model (WeSpeaker ResNet34-LM, 10 Dec 2026): counted in 16
+directions at the built-in measurement's cost, whole calls of five and six
+people became one speaker (synthetic dev set: error 6.7% with the built-in
+measurement, 14.4% with the model); in 12 directions at 1.5: 7.3% on that
+set, 8.4% (built-in 9.2%) on the many-voice one, and on the accuracy
+benchmark 2.4 words in 100 under the wrong person and the right number of
+people in 52 of 55 meetings (built-in: 3.2 and 50). Fewer directions or a
+lower cost split one person in two on the benchmark (8 directions: 8
+meetings with one speaker too many); more merged people again.
 
 Measured with scripts/eval_speakers.py (synthetic voices, 1 to 8 speakers,
 similar voices, phone audio, noise, overlaps): see the docstring of
@@ -49,7 +58,8 @@ CORE_MIN_S = 2.0    # lines shorter than this do not vote in the count (they joi
 REFINE = 0.8        # a line moves to another voice when its distance there is at most this share of its own
 FIRST = 0.0         # with fewer lines: groups joined while their average cosine is at least this
 MAX_K = 12          # step 2 looks at 1 to this many voices
-MODEL_DIMS = 16     # a trained model's voiceprints are counted in at most this many directions
+MODEL_DIMS = 12     # a trained model's voiceprints are counted in at most this many directions ...
+MODEL_PENALTY = 1.5  # ... and one more voice costs this there (PENALTY's units)
 APART = 1.5         # step 3 keeps two groups apart when centre distance / spread inside is at least this
 BORROW = 2.0        # lines' worth of the meeting's typical spread a small group borrows
 SMALL_S = 8.0       # a group with less speech than this joins the group it is nearest to ...
@@ -139,11 +149,12 @@ def _ward(X: np.ndarray, kmax: int) -> dict:
     return out
 
 
-def _pick(X: np.ndarray, parts: dict) -> np.ndarray:
+def _pick(X: np.ndarray, parts: dict, penalty: float | None = None) -> np.ndarray:
     """The cut that explains the lines best for its number of voices: each
     number's pooled spread inside the groups (a diagonal Gaussian per
-    voice, one spread for all), less PENALTY x (centres x numbers x
-    log lines) / 2."""
+    voice, one spread for all), less `penalty` (PENALTY unless given) x
+    (centres x numbers x log lines) / 2."""
+    penalty = PENALTY if penalty is None else penalty
     n, d = X.shape
     best, labels = -np.inf, np.zeros(n, dtype=int)
     for k in sorted(parts):
@@ -155,7 +166,7 @@ def _pick(X: np.ndarray, parts: dict) -> np.ndarray:
         cents /= np.maximum(np.bincount(lab, minlength=k), 1)[:, None]
         # the spread inside the groups, counted fairly for how many centres were fitted
         s2 = np.maximum(((X - cents[lab]) ** 2).sum(0) / max(n - k, 1), 1e-9)
-        score = -0.5 * n * float(np.log(s2).sum()) - PENALTY * 0.5 * k * d * np.log(n)
+        score = -0.5 * n * float(np.log(s2).sum()) - penalty * 0.5 * k * d * np.log(n)
         if score > best:
             best, labels = score, lab
     return labels
@@ -295,7 +306,7 @@ def cluster(feats, seconds, usual_spread=None, prints=None) -> np.ndarray:
         core = longer
     if len(core) >= COUNT_MIN_LINES:
         X = _count_space(Z[core], usual_spread)
-        first = _pick(X, _ward(X, min(len(core), MAX_K)))
+        first = _pick(X, _ward(X, min(len(core), MAX_K)), PENALTY if usual_spread is not None else MODEL_PENALTY)
     else:
         first = _first_step(Z[core])
     groups = [list(core[first == k]) for k in range(int(first.max()) + 1)]

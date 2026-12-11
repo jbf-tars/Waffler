@@ -258,8 +258,11 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "data_dir": "", "templates": _engine("note_templates").listing(store)["templates"],
                 "default_template": _engine("note_templates").default_id(store),
                 "folders": store.folders(), "state": state(),
-                # Which voiceprint tells speakers apart and recognises people (voices.py).
-                "voices": _engine("voices").backend_status(),
+                # Which voiceprint tells speakers apart and recognises people
+                # (voices.py), and the voice model's download (fetched only
+                # once "Recognise people by voice" is on: voice_download.py).
+                "voices": {**_engine("voices").backend_status(),
+                           "download": _engine("voice_download").status()},
                 # Let them know: the note for the others on a call, the person's
                 # words or Waffler's (src/meeting_notice.py).
                 "notice": {"text": _notice().text(settings), "default": _notice().DEFAULT_NOTICE,
@@ -278,7 +281,8 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         allowed = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS and k != "theme"}
         if "recording_notice" in allowed:              # one paragraph, tidied, at most 400 characters
             allowed["recording_notice"] = _notice().clean(allowed["recording_notice"])
-        for switch in ("notice_reminder", "notice_explained", "live_words", "live_words_cloud"):
+        for switch in ("notice_reminder", "notice_explained", "live_words", "live_words_cloud",
+                       "recognise_voices"):
             if switch in allowed and not isinstance(allowed[switch], bool):
                 raise _Reply(400, "That setting can only be on or off.")
         if "mic_device" in allowed:
@@ -292,6 +296,15 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 if int(chosen) in names:
                     allowed["mic_device"] = names[int(chosen)]
         out = dict(store.set_settings(allowed))
+        if "recognise_voices" in allowed:
+            # Turned on: the voice model is fetched now if it is not here (and
+            # the next meeting uses it). Turned off: a fetch in progress stops.
+            fetch = _engine("voice_download")
+            if allowed["recognise_voices"]:
+                fetch.start()
+                _engine("voices").model_embedder(refresh=fetch.present())
+            else:
+                fetch.cancel()
         out["theme"] = _theme(waffler_theme)
         out["mic_device"] = _mic_shown(out.get("mic_device"))
         return out

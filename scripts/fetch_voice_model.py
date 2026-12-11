@@ -56,17 +56,9 @@ EXPECTED_SIZE = 26_530_309
 MAX_BYTES = 60 * 1024 * 1024
 TIMEOUT_S = 60
 
-NOTICE = f"""\
-WeSpeaker ResNet34-LM speaker model (voxceleb_resnet34_LM.onnx)
-Fetched into Waffler's data folder (models/voice/) only after the user turns
-on "Recognise people by voice"; used by src/meetings/voices.py to tell
-speakers apart and recognise people the user has named. Not modified.
-Made by the WeSpeaker project (https://github.com/wenet-e2e/wespeaker),
-trained on the VoxCeleb datasets; source: {REPO}
-(commit {REVISION}, {EXPECTED_SIZE} bytes, SHA-256 {EXPECTED_SHA256}).
-Licence: Creative Commons Attribution 4.0 International (CC BY 4.0),
-https://creativecommons.org/licenses/by/4.0/ . Waffler's own code that runs
-it (src/meetings/onnx_lite.py, voices.py) is Waffler's, not WeSpeaker's."""
+# The licence notice written beside the model: the same text Waffler writes
+# when it fetches the file itself.
+from src.meetings.voice_download import NOTICE  # noqa: E402
 
 
 def destination() -> Path:

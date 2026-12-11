@@ -15,7 +15,9 @@ speakers.settle) over audio with a known answer and reports:
   the average miss.
 * unassigned: the share of speech in lines left without a speaker.
 
-Everything is deterministic and offline. Nothing is sent anywhere.
+Everything is deterministic and offline. Nothing is sent anywhere, and
+the person's own data folder is never looked in: unless WAFFLER_DATA_DIR
+and WAFFLER_MEETINGS_HOME are set, both are temporary folders.
 
 Use
 ---
@@ -27,8 +29,13 @@ Use
       calls with 4 to 8 people on the other side, look-alike pairs (one
       voice in two accents; a voice and a slightly lower or higher copy of
       it), more short replies and overlaps (make_hard_case).
-  python scripts/eval_speakers.py run DIR [--json]
-      Scores every case folder in DIR.
+  python scripts/eval_speakers.py run DIR [--json] [--embedder E] [--cache FILE]
+      Scores every case folder in DIR. E: spectral (the built-in
+      measurement, the default), model:PATH (the pinned voice model at
+      PATH; any other file is refused) or onnx:PATH (any speaker model,
+      measured by hand). A model runs as the app runs it: voices.load_model,
+      numpy only (onnx_lite), with its limits. FILE keeps each line's
+      voiceprint, so the same audio measured again is quick.
   python scripts/eval_speakers.py memory DIR
       Cross-meeting voice memory: every speaker of every case is named with
       their real name after the case; the names offered in later cases are
@@ -55,8 +62,11 @@ answer can be dropped in the same way (an RTTM file `ref.rttm` is read too).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -70,6 +80,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 RATE = 16000
+
+
+def _private_folders() -> None:
+    """A script run by hand never looks in the person's own data folder
+    (where a voice model, its people and meetings may be): unless the caller
+    chose them, the data and meetings folders are temporary ones."""
+    for var, prefix in (("WAFFLER_DATA_DIR", "evaldata_"), ("WAFFLER_MEETINGS_HOME", "evalmeet_")):
+        if not os.environ.get(var):
+            os.environ[var] = tempfile.mkdtemp(prefix=prefix)
+
+
+_private_folders()
 
 # ── scoring ─────────────────────────────────────────────────────────────────
 
@@ -236,12 +258,73 @@ def run_case(audio: np.ndarray, ref: dict, emb, store=None, note_title="case", s
     return out, store, note["id"]
 
 
-def get_embedder(spec: str):
+def get_embedder(spec: str, cache: str = ""):
+    """spectral, model:PATH (the pinned voice model: voices.load_model
+    refuses any other file) or onnx:PATH (any speaker model, by hand); a
+    model runs as in the app (onnx_lite unless onnxruntime is installed).
+    `cache`: a file that keeps what was measured (Cached)."""
     from src.meetings import voices as V
-    if spec.startswith("onnx:"):
-        import onnxruntime
-        return V.OnnxEmbedder(onnxruntime.InferenceSession(spec[5:], providers=["CPUExecutionProvider"]))
-    return V.SpectralEmbedder()
+    if spec.startswith("model:"):
+        emb = V.load_model(Path(spec[len("model:"):]).expanduser())
+    elif spec.startswith("onnx:"):
+        emb = V.load_model(Path(spec[len("onnx:"):]).expanduser(), allow_unpinned=True)
+    elif spec in ("", "spectral"):
+        emb = V.SpectralEmbedder()
+    else:
+        raise SystemExit(f"Unknown embedder {spec!r}: spectral, model:PATH or onnx:PATH.")
+    return Cached(emb, cache) if cache else emb
+
+
+class Cached:
+    """An embedder that keeps what it measured in a file (SQLite), keyed by
+    the audio's bytes, the embedder's kind and the frame-selection settings
+    of voices.py, so measuring the same lines again (another bar, another
+    command) costs nothing and gives exactly what measuring them would."""
+
+    def __init__(self, emb, path: str):
+        self.emb, self.name = emb, emb.name
+        self.usual_spread = getattr(emb, "usual_spread", None)
+        self.engine = getattr(emb, "engine", "")
+        self.db = sqlite3.connect(path, timeout=60)
+        self.db.execute("CREATE TABLE IF NOT EXISTS m (k TEXT PRIMARY KEY, v BLOB)")
+
+    def _settings(self) -> str:
+        from src.meetings import voices as V
+        names = ("NOISE_MARGIN_DB", "MARGIN_FROM_DB", "MARGIN_FULL_DB", "SILENT_DB", "LEVEL_DB", "MIN_VOICED_S",
+                 "MODEL_MAX_S", "CHANGE_SIDE_S", "CHANGE_STEP_S", "MODEL_CHANGE_STEP_S")
+        values = {n: getattr(V, n, "") for n in names}
+        if self.name != V.SpectralEmbedder.name:              # the margin a model is measured with
+            values["NOISE_MARGIN_DB"] = getattr(V, "MODEL_NOISE_MARGIN_DB", values["NOISE_MARGIN_DB"])
+        return ",".join(f"{n}={v}" for n, v in values.items())
+
+    def _get(self, what: str, audio, compute):
+        from src.meetings import voices as V
+        a = np.ascontiguousarray(np.asarray(audio, dtype=np.float32).reshape(-1))
+        extra = f",MODEL_CHANGE_BLOCK_S={getattr(V, 'MODEL_CHANGE_BLOCK_S', '')}" if what == "change" else ""
+        key = hashlib.sha1(f"{what}|{self.name}|{self._settings()}{extra}|".encode() + a.tobytes()).hexdigest()
+        row = self.db.execute("SELECT v FROM m WHERE k=?", (key,)).fetchone()
+        if row is not None:
+            return json.loads(row[0]) if row[0] is not None else None
+        out = compute(a)
+        val = None if out is None else (list(out) if what == "change" else [float(x) for x in np.asarray(out).reshape(-1)])
+        self.db.execute("INSERT OR REPLACE INTO m(k, v) VALUES(?, ?)", (key, None if val is None else json.dumps(val)))
+        self.db.commit()
+        return val
+
+    def features(self, audio):
+        v = self._get("features", audio, self.emb.features)
+        return None if v is None else np.asarray(v, dtype=np.float32)
+
+    def embed(self, audio):
+        v = self._get("embed", audio, self.emb.embed)
+        return None if v is None else np.asarray(v, dtype=np.float32)
+
+    def change(self, audio):
+        v = self._get("change", audio, self.emb.change)
+        return None if v is None else tuple(v)
+
+    def print_of(self, feats):
+        return self.emb.print_of(feats)
 
 
 def cases_in(folder: Path) -> list[Path]:
@@ -249,7 +332,7 @@ def cases_in(folder: Path) -> list[Path]:
 
 
 def cmd_run(args) -> dict:
-    emb = get_embedder(args.embedder)
+    emb = get_embedder(args.embedder, args.cache)
     groups: dict[str, list] = {"all": []}
     for case in cases_in(Path(args.dir)):
         audio, ref = read_case(case)
@@ -282,7 +365,7 @@ def cmd_room(args) -> dict:
     share of everyone else's speech still read as "Me" (100 with the
     setting off). one_voice_split: one-person recordings where anything at
     all was not "Me"."""
-    emb = get_embedder(args.embedder)
+    emb = get_embedder(args.embedder, args.cache)
     owner_s = owner_bad = other_s = other_me = 0.0
     alone = alone_split = 0
     for case in cases_in(Path(args.dir)):
@@ -325,8 +408,9 @@ def cmd_memory(args) -> dict:
     given by voice in later cases, right or wrong."""
     from src.meetings import people_memory as PM, speakers as S
     from src.meetings.store import Store
-    emb = get_embedder(args.embedder)
+    emb = get_embedder(args.embedder, args.cache)
     store = Store(Path(tempfile.mkdtemp(prefix="evalmem_")) / "m.db")
+    store.set_settings({PM.SETTING: True})
     right = wrong = offered_to = could = 0
     for case in cases_in(Path(args.dir)):
         audio, ref = read_case(case)
@@ -419,7 +503,7 @@ def _agreement(a: list[str], b: list[str]) -> float:
 
 def cmd_real(args) -> dict:
     import soundfile as sf
-    emb = get_embedder(args.embedder)
+    emb = get_embedder(args.embedder, args.cache)
     files = sorted(Path(args.dir).glob("*.flac")) + sorted(Path(args.dir).glob("*.wav"))
     parts = []
     for f in files:
@@ -842,7 +926,8 @@ def main(argv=None) -> None:
     for name in ("run", "memory", "real", "room"):
         r = sub.add_parser(name)
         r.add_argument("dir")
-        r.add_argument("--embedder", default="spectral", help="spectral, or onnx:/path/to/model.onnx")
+        r.add_argument("--embedder", default="spectral", help="spectral, model:PATH or onnx:PATH")
+        r.add_argument("--cache", default="", help="a file keeping what was measured (SQLite)")
         r.add_argument("--json", action="store_true")
         r.add_argument("--verbose", action="store_true")
         r.add_argument("--source", default="mic")

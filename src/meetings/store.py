@@ -146,7 +146,10 @@ DEFAULT_SETTINGS = {
     "device_name": "",
     "split_call_voices": True,     # speakers.py: the other side of a call as Speaker 1, 2, ...
     "split_room_voices": False,    # ... and several people at this computer's microphone
-    "recognise_voices": True,      # people_memory.py: learn named voices, recognise them in later meetings
+    # people_memory.py: learn the voices of people the person names, recognise
+    # them in later meetings, with the voice model (fetched when this is turned
+    # on: voice_download.py). Off until the person turns it on.
+    "recognise_voices": False,
     # Let them know (Waffler's src/meeting_notice.py): the person's own words
     # for the note that tells the others ("" for Waffler's), whether "Tell
     # them you're recording?" is offered when a meeting of a call starts, and

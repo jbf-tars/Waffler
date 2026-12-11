@@ -140,8 +140,23 @@ class MeetingsController:
                 # Meetings Waffler could not finish (a part not written down,
                 # notes not written) are tried again by themselves from now on.
                 self._service.start_retry_loop()
+                self._fetch_voice_model_if_wanted(self._service.store)
                 self._log(f"[meetings] engine ready in {time.time() - t:.1f}s")
             return self._service
+
+    def _fetch_voice_model_if_wanted(self, store) -> None:
+        """"Recognise people by voice" is on but the voice model is not here
+        (the last fetch did not finish): fetch it now, in the background.
+        Never while the setting is off (voice_download.py). Never raises."""
+        try:
+            if not _engine("people_memory").enabled(store):
+                return
+            fetch = _engine("voice_download")
+            if not fetch.present():
+                fetch.start()
+                self._log("[meetings] fetching the voice model (Recognise people by voice is on)")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[meetings] voice model not fetched: {type(e).__name__}")
 
     def warm_up(self) -> None:
         """Start the meetings engine in the background, for Waffler's start:
