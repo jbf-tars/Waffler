@@ -476,13 +476,20 @@ def forget(store, person_id: str) -> bool:
         names |= {_norm(r["name"]) for r in store.db.execute(
             "SELECT ns.name FROM speaker_people sp JOIN note_speakers ns ON ns.note_id = sp.note_id "
             "AND ns.id = sp.speaker_id WHERE sp.person_id=? AND sp.status='confirmed'", (p["id"],))}
-        for r in linked:
-            note_id, sid = r["note_id"], r["speaker_id"]
-            # the voice measured in each meeting goes with the person
+        # the voice measured in each meeting goes with the person: the speakers
+        # linked to them, and the speakers their prints were learned from (the
+        # owner's "Me" in a room split into voices is learned from with no link:
+        # security review, 11 Dec 2026)
+        heard = {(r["note_id"], r["speaker_id"]) for r in linked} | {
+            (r["note_id"], r["speaker_id"]) for r in store.db.execute(
+                "SELECT DISTINCT note_id, speaker_id FROM people_samples WHERE person_id=?", (p["id"],))}
+        for note_id, sid in sorted(heard):
             ids = _speaker_family(store, note_id, sid)
             marks = ",".join("?" * len(ids))
             store.db.execute(f"DELETE FROM speaker_voices WHERE note_id=? AND id IN ({marks})", (note_id, *ids))
             store.db.execute(f"DELETE FROM speaker_lines WHERE note_id=? AND speaker IN ({marks})", (note_id, *ids))
+        for r in linked:
+            note_id, sid = r["note_id"], r["speaker_id"]
             if r["status"] == "recognised":
                 # a name Waffler gave by itself, from the voice being forgotten: taken off
                 store.db.execute("UPDATE note_speakers SET name='', updated_at=? WHERE note_id=? AND id=?",

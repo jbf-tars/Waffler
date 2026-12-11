@@ -193,3 +193,24 @@ def test_a_forgotten_voice_is_not_left_in_the_write_ahead_log(store):
     assert PM.forget(store, pid)
     left = {p.name: p.read_bytes().count(needle) for p in (store.path, wal) if p.exists()}
     assert set(left.values()) <= {0}, left
+
+
+def test_forgetting_yourself_takes_your_voice_from_the_meetings_it_was_learned_from(store):
+    """The owner's print is learned from the "Me" speaker when the room is
+    split into voices, with no link from that speaker to the owner, so Forget
+    left those speakers' voice measurements in every such meeting."""
+    meeting(store, "Mine", [(2, 6), (2, 6)], mic=[(1, 8), (1, 9), (1, 8)])
+    room = meeting(store, "Room", [], mic=[(3, 9), (1, 6), (3, 9), (1, 4), (1, 9), (1, 8)],
+                   settings={"split_room_voices": True}, seed=5)
+    me = next(p for p in PM.everyone(store) if p["me"])
+    mine = [r["id"] for r in store.db.execute("SELECT id FROM note_speakers WHERE note_id=? AND me=1", (room,))]
+    learned = {r["speaker_id"] for r in store.db.execute("SELECT speaker_id FROM people_samples WHERE note_id=?",
+                                                         (room,))}
+    assert mine and set(mine) <= learned                           # the print came from these speakers
+    assert PM.forget(store, me["id"])
+    for sid in mine:
+        assert store.db.execute("SELECT COUNT(*) FROM speaker_voices WHERE note_id=? AND id=?",
+                                (room, sid)).fetchone()[0] == 0
+        assert store.db.execute("SELECT COUNT(*) FROM speaker_lines WHERE note_id=? AND speaker=?",
+                                (room, sid)).fetchone()[0] == 0
+    assert store.db.execute("SELECT COUNT(*) FROM owner_samples").fetchone()[0] == 0
