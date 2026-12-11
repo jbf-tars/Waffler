@@ -1,33 +1,38 @@
 """Fetch the voice model Waffler's meetings use to recognise people: one command.
 
-NOT run by Waffler, by the build or by the tests. Run it by hand, once the
-owner has said yes to downloading the model, on the computer that should
-have it:
+NOT run by Waffler, by the build or by the tests. Waffler itself fetches the
+same file, from the same pinned address with the same checks, the first time
+the person turns on "Recognise people by voice" (src/meetings/voice_download.py).
+This script is for a developer's own computer:
 
   python scripts/fetch_voice_model.py                # fetch, check, install
-  python scripts/fetch_voice_model.py --first-fetch  # while no SHA-256 is pinned (below)
   python scripts/fetch_voice_model.py --check        # is it installed, and does it work here?
   python scripts/fetch_voice_model.py --notice       # the text for THIRD-PARTY-NOTICES
+  python scripts/fetch_voice_model.py --first-fetch  # only for a new model with no digest pinned yet
 
 The model: WeSpeaker ResNet34-LM, trained on VoxCeleb, exported to ONNX by
-the WeSpeaker project (about 26.5 MB). Licence: Creative Commons
+the WeSpeaker project (26,530,309 bytes). Licence: Creative Commons
 Attribution 4.0 (commercial use and redistribution allowed, with credit):
 NOTICE below, also written beside the model.
 
+Pinned (10 Dec 2026, when the owner said yes to it): commit REVISION of the
+Hugging Face repository (read from the repository's own listing; `main` was at
+that commit), the file's size (EXPECTED_SIZE) and its SHA-256
+(EXPECTED_SHA256, the repository's own LFS digest, checked on the download).
+src/meetings/voices.py pins the same (MODEL_SHA256, MODEL_BYTES, MODEL_URL);
+tests/test_voice_model.py checks the two agree.
+
 Where it goes: Waffler's models folder, <data folder>/models/voice/
 (src/meetings/voices.py model_path; WAFFLER_DATA_DIR moves the data
-folder). Waffler picks it up at its next start (voices.default_embedder);
-nothing else is needed: it runs with onnxruntime when installed, else with
-numpy alone (src/meetings/onnx_lite.py).
+folder). Waffler uses it only while "Recognise people by voice" is on; it
+runs with onnxruntime when installed, else with numpy alone
+(src/meetings/onnx_lite.py, the app's way).
 
 Checks, in order: the URL is the pinned one; the download is no larger
-than MAX_BYTES; its SHA-256 is EXPECTED_SHA256. While EXPECTED_SHA256 is
-still the placeholder, the script refuses unless --first-fetch is given:
-then it prints the digest it got, to be pinned here and in
-src/meetings/voices.py (MODEL_SHA256) so every later fetch and every start
-checks it. Finally the model must load and pass voices' self-test. Only
-then is it moved into place (one rename, so a half-written file is never
-used). Nothing is sent anywhere but the request for the file.
+than MAX_BYTES; its size is EXPECTED_SIZE and its SHA-256 EXPECTED_SHA256.
+Finally the model must load and pass voices' self-test. Only then is it
+moved into place (one rename, so a half-written file is never used).
+Nothing is sent anywhere but the request for the file.
 """
 from __future__ import annotations
 
@@ -43,23 +48,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 REPO = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM"
-REVISION = "main"          # pin to the commit the digest below was taken from, when it is pinned
+REVISION = "f0c48c298fd835726c27956a5d617bad7115627e"     # the commit that uploaded the file (2024-05-06)
 URL = f"{REPO}/resolve/{REVISION}/voxceleb_resnet34_LM.onnx"
 PLACEHOLDER = "PIN-ME-AFTER-THE-FIRST-FETCH"
-EXPECTED_SHA256 = PLACEHOLDER
+EXPECTED_SHA256 = "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
+EXPECTED_SIZE = 26_530_309
 MAX_BYTES = 60 * 1024 * 1024
 TIMEOUT_S = 60
 
-NOTICE = f"""\
-WeSpeaker ResNet34-LM speaker model (voxceleb_resnet34_LM.onnx)
-Fetched on request into Waffler's data folder (models/voice/) by
-scripts/fetch_voice_model.py; used by src/meetings/voices.py to tell
-speakers apart and recognise people the user has named. Not modified.
-Made by the WeSpeaker project (https://github.com/wenet-e2e/wespeaker),
-trained on the VoxCeleb datasets; source: {REPO}
-Licence: Creative Commons Attribution 4.0 International (CC BY 4.0),
-https://creativecommons.org/licenses/by/4.0/ . Waffler's own code that runs
-it (src/meetings/onnx_lite.py, voices.py) is Waffler's, not WeSpeaker's."""
+# The licence notice written beside the model: the same text Waffler writes
+# when it fetches the file itself.
+from src.meetings.voice_download import NOTICE  # noqa: E402
 
 
 def destination() -> Path:
@@ -102,6 +101,8 @@ def fetch(first_fetch: bool = False, opener=_open, out=print) -> Path:
             f.flush()
             os.fsync(f.fileno())
         digest = h.hexdigest()
+        if pinned and size != EXPECTED_SIZE:
+            raise SystemExit(f"The download is {size} bytes, not the pinned {EXPECTED_SIZE}: not installed.")
         if pinned and digest != EXPECTED_SHA256:
             raise SystemExit(f"The file's SHA-256 ({digest}) is not the pinned one: not installed.")
         from src.meetings import voices
@@ -135,7 +136,7 @@ def check(out=print) -> bool:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--first-fetch", action="store_true", help="allowed while no SHA-256 is pinned")
+    p.add_argument("--first-fetch", action="store_true", help="only for a model with no SHA-256 pinned yet")
     p.add_argument("--check", action="store_true", help="is the model installed and working")
     p.add_argument("--notice", action="store_true", help="print the THIRD-PARTY-NOTICES text")
     a = p.parse_args(argv)

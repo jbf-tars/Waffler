@@ -18,7 +18,9 @@ RATE = 16000
 
 @pytest.fixture
 def store(tmp_path):
-    return Store(tmp_path / "m.db")
+    st = Store(tmp_path / "m.db")
+    st.set_settings({"recognise_voices": True})       # the person turned it on (off by default)
+    return st
 
 
 def _lines(rng, centre, n, noise=0.02):

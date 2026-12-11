@@ -15,19 +15,24 @@ ticked), so the next meetings can recognise them. Counted:
 * per_speaker_false: wrong names / every speaker judged (the chance a
   speaker in a meeting is given a wrong name).
 
-  python scripts/eval_people.py run DIR [--embedder spectral|onnx:PATH|model] [--lazy]
+  python scripts/eval_people.py run DIR [--embedder spectral|model:PATH|onnx:PATH] [--cache FILE] [--lazy]
       --lazy: the person never ticks or corrects Waffler's own names,
       only names speakers that have none.
   python scripts/eval_people.py simulate [--seed 1] [--session 0.65] [--lazy]
       The decision rules alone, on made-up voiceprints scored like a
       trained model's (people coming back, strangers, look-alikes, partly
       wrong calendars). Says how the rules behave; measures no real model.
-  python scripts/eval_people.py calibrate DIR [--embedder ...]
+  python scripts/eval_people.py calibrate DIR [DIR ...] [--embedder ...] [--write PATH]
       Every meeting speaker's score against every known person's print
-      (same person or not), and the straight line from score to log-odds
-      that fits them (people_memory.CALIBRATION), with how many wrong
-      names each bar would have given. Prints JSON; with --write PATH the
-      calibration is saved there (a model's `<model>.calibration.json`).
+      (same person or not; each DIR a store of its own, the pairs pooled),
+      and the straight line from score to log-odds that fits them
+      (people_memory.CALIBRATION), with how many wrong names each bar would
+      have given. Prints JSON. --write PATH saves the calibration the app
+      reads for the pinned model (src/meetings/voice_calibration.json,
+      voices.model_calibration): the fitted centre and slope, the naming
+      floor (the highest score any other person got, plus --floor-gap), the
+      other bars of people_memory.CALIBRATION["model"], and what it was
+      measured on.
 
 Everything is offline and deterministic. Nothing is sent anywhere.
 """
@@ -52,18 +57,13 @@ E = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(E)
 
 
-def get_embedder(spec: str):
-    from src.meetings import voices as V
+def get_embedder(spec: str, cache: str = ""):
+    """As scripts/eval_speakers.py: spectral, model:PATH, onnx:PATH. The
+    data folder is a temporary one (eval_speakers), so a model is named by
+    its path, never looked for in the person's own folder."""
     if spec == "model":
-        emb = V.default_embedder()
-        if emb.name == V.SpectralEmbedder.name and V.model_path().is_file():
-            # Fetched but its digest not pinned yet (voices.MODEL_SHA256): the
-            # app will not use it, but measuring it by hand is the point here.
-            emb = V.load_model(V.model_path(), allow_unpinned=True)
-        if emb.name == V.SpectralEmbedder.name:
-            raise SystemExit("No voice model here (scripts/fetch_voice_model.py fetches it).")
-        return emb
-    return E.get_embedder(spec)
+        raise SystemExit("Name the model file: --embedder model:PATH (scripts/fetch_voice_model.py fetches it).")
+    return E.get_embedder(spec, cache)
 
 
 def truth_of(turns, hyp, names) -> dict:
@@ -73,8 +73,9 @@ def truth_of(turns, hyp, names) -> dict:
 def cmd_run(args) -> dict:
     from src.meetings import people_memory as PM, speakers as S
     from src.meetings.store import Store
-    emb = get_embedder(args.embedder)
+    emb = get_embedder(args.embedder, args.cache)
     store = Store(Path(tempfile.mkdtemp(prefix="evalppl_")) / "m.db")
+    store.set_settings({PM.SETTING: True})       # the person turned recognising on
     named_by_person: set[str] = set()
     c = {"meetings": 0, "speakers": 0, "known": 0, "named": 0, "right": 0, "wrong": 0, "wrong_unknown": 0,
          "offered": 0, "offered_wrong": 0}
@@ -130,13 +131,22 @@ def cmd_run(args) -> dict:
 
 def cmd_calibrate(args) -> dict:
     """Scores of each meeting's speakers against the prints known before it."""
+    emb = get_embedder(args.embedder, args.cache)
+    pairs = []                                          # (score, same, seconds, best-of-meeting)
+    for folder in args.dir:
+        pairs += _calibration_pairs(Path(folder), emb)
+    if not pairs:
+        raise SystemExit("No pairs: nobody was known before a meeting.")
+    return _fit(pairs, args, [Path(d).name for d in args.dir], emb)
+
+
+def _calibration_pairs(folder: Path, emb) -> list:
     from src.meetings import people_memory as PM, speakers as S
     from src.meetings.store import Store
-    emb = get_embedder(args.embedder)
     store = Store(Path(tempfile.mkdtemp(prefix="evalcal_")) / "m.db")
     store.set_settings({PM.SETTING: True})
-    pairs = []                                          # (score, same, seconds, best-of-meeting)
-    for case in E.cases_in(Path(args.dir)):
+    pairs = []
+    for case in E.cases_in(folder):
         audio, ref = E.read_case(case)
         hyp, store, note_id = E.run_case(audio, ref, emb, store=store, note_title=case.name)
         truth = truth_of(ref["turns"], hyp, ref.get("names") or {})
@@ -156,8 +166,11 @@ def cmd_calibrate(args) -> dict:
             real = truth.get(spk["id"])
             if real and not spk["me"]:
                 S.rename(store, note_id, spk["id"], real)
-    if not pairs:
-        raise SystemExit("No pairs: nobody was known before a meeting.")
+    return pairs
+
+
+def _fit(pairs, args, sets, emb) -> dict:
+    from src.meetings import people_memory as PM, voices as V
     sc = np.array([p[0] for p in pairs])
     y = np.array([p[1] for p in pairs], dtype=float)
     secs = np.array([p[2] for p in pairs])
@@ -195,8 +208,23 @@ def cmd_calibrate(args) -> dict:
     out["bars"] = bars
     out["lowest_bar_with_no_other_above"] = round(float(diff.max()) + 1e-3, 3) if len(diff) else None
     if args.write:
-        Path(args.write).write_text(json.dumps({"centre": out["centre"], "slope": out["slope"],
-                                                "measured_on": Path(args.dir).name, "pairs": out["pairs"]}))
+        if emb.name != V.pinned_kind():
+            raise SystemExit(f"--write is for the pinned model ({V.pinned_kind()}), not {emb.name}.")
+        floor = round(float(diff.max()) + args.floor_gap, 3) if len(diff) else None
+        why = f"the highest score another person got, plus {args.floor_gap}"
+        if args.floor is not None:
+            floor, why = args.floor, args.floor_why or "set by hand"
+        cal = {"model_sha256": V.MODEL_SHA256, "model_file": V.MODEL_FILE,
+               **{k: v for k, v in PM.CALIBRATION["model"].items()},
+               "centre": out["centre"], "slope": out["slope"], "floor": floor,
+               **({"suggest": args.suggest} if args.suggest is not None else {}),
+               "measured": {"how": "scripts/eval_people.py calibrate (a meeting's voice against the prints of "
+                                   "people named in earlier meetings; the straight line from score to log-odds)",
+                            "sets": sets, "pairs": out["pairs"], "same": out["same"], "different": out["different"],
+                            "same_pct_5_25_50_75_95": out["same_pct_5_25_50_75_95"],
+                            "different_pct_50_90_95_99_max": out["different_pct_50_90_95_99_max"],
+                            "floor": why}}
+        Path(args.write).write_text(json.dumps(cal, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(out, indent=1))
     return out
 
@@ -313,8 +341,14 @@ def main(argv=None) -> None:
     s.add_argument("--lazy", action="store_true")
     for name in ("run", "calibrate"):
         r = sub.add_parser(name)
-        r.add_argument("dir")
-        r.add_argument("--embedder", default="spectral", help="spectral, model, or onnx:/path/to/model.onnx")
+        r.add_argument("dir", nargs="+" if name == "calibrate" else None)
+        r.add_argument("--floor-gap", type=float, default=0.02)
+        r.add_argument("--floor", type=float, default=None, help="calibrate --write: the naming floor, by hand")
+        r.add_argument("--floor-why", default="", help="calibrate --write: why that floor")
+        r.add_argument("--suggest", type=float, default=None,
+                       help="calibrate --write: the odds to offer a name (people_memory.CALIBRATION's otherwise)")
+        r.add_argument("--embedder", default="spectral", help="spectral, model:PATH or onnx:PATH")
+        r.add_argument("--cache", default="", help="a file keeping what was measured (SQLite)")
         r.add_argument("--lazy", action="store_true")
         r.add_argument("--min-s", type=float, default=8.0)
         r.add_argument("--write", default="")

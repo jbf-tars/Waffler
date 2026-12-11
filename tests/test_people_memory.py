@@ -47,7 +47,11 @@ class FakeModel(V.Embedder):
 
 @pytest.fixture
 def store(tmp_path):
-    return Store(tmp_path / "m.db")
+    """A meetings store where the person has turned "Recognise people by
+    voice" on (it is off by default: tests/test_voice_model.py)."""
+    st = Store(tmp_path / "m.db")
+    st.set_settings({PM.SETTING: True})
+    return st
 
 
 def meeting(store, title, turns, emb=None, invited=None, mic=None, settings=None, seed=0):

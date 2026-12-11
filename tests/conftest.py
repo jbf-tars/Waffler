@@ -255,6 +255,51 @@ def _no_real_audio_hardware():
                     + "; ".join(sorted(set(asked))), pytrace=False)
 
 
+# ── no test fetches the voice model ──────────────────────────────────────────
+# Waffler fetches its voice model when "Recognise people by voice" is turned on
+# (src/meetings/voice_download.py). Its one network call is swapped for one
+# that refuses, for the whole session (a download thread a test leaves behind
+# is caught too); it fails as if offline, and a test during which it was asked
+# fails. A test of the download installs its own fake
+# (tests/test_voice_download.py); `.real` is the real call.
+_VOICE_MODEL_ASKS = []
+
+
+def _install_voice_download_refusal():
+    import importlib
+    import sys
+    import threading
+    from pathlib import Path
+    root = str(Path(__file__).resolve().parent.parent)
+    for path in (root, str(Path(root) / "src")):
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    for name in ("src.meetings.voice_download", "meetings.voice_download"):
+        mod = importlib.import_module(name)
+        real = getattr(mod._http_get, "real", mod._http_get)
+
+        def refuse(url, _name=name):
+            _VOICE_MODEL_ASKS.append(f"{_name}._http_get on thread {threading.current_thread().name}")
+            raise OSError("no network in tests")
+
+        refuse.real = real
+        mod._http_get = refuse
+
+
+_install_voice_download_refusal()
+
+
+@pytest.fixture(autouse=True)
+def _no_voice_model_download():
+    """Fail a test during which the voice model's real download was asked."""
+    _VOICE_MODEL_ASKS.clear()
+    yield
+    asked, _VOICE_MODEL_ASKS[:] = list(_VOICE_MODEL_ASKS), []
+    if asked:
+        pytest.fail("a test asked the network for the voice model; give voice_download._http_get a fake: "
+                    + "; ".join(sorted(set(asked))), pytrace=False)
+
+
 # The meetings engine's own threads. Everything they touch (the data folder,
 # Waffler Plus) follows the test running at that moment, so one that outlives
 # its test acts on the next: on Windows, 2 Dec 2026, 23 retry loops from earlier

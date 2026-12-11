@@ -10,6 +10,10 @@ this does the same, in the same order).
                                             [--learn clean --test phone,room_noise]
     python scripts/bench/replay.py room     --repo REPO --results RUN_RESULTS --out FILE
 
+`--embedder model:PATH` (or onnx:PATH, spectral) measures every line with
+that embedder instead of the one the app would choose, as
+scripts/eval_speakers.py does (`--cache FILE` keeps what was measured).
+
 `room`: every meeting with the microphone split into voices too
 (split_room_voices): how much of the owner's microphone speech goes under a
 name that is not "Me", and in how many meetings it happens at all.
@@ -37,6 +41,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RATE = 16000
 ORDER = ["m2", "m3", "m4", "m6", "m8"]
+
+
+def use_embedder(repo: Path, spec: str, cache: str) -> None:
+    """Every line measured with `spec` (scripts/eval_speakers.py get_embedder)."""
+    if not spec:
+        return
+    import importlib.util
+    from src.meetings import speakers as SP
+    s = importlib.util.spec_from_file_location("_eval_speakers_replay", repo / "scripts" / "eval_speakers.py")
+    ev = importlib.util.module_from_spec(s)
+    s.loader.exec_module(ev)
+    SP._EMBEDDER = ev.get_embedder(spec, cache)
 
 
 def setup(repo: Path) -> Path:
@@ -99,6 +115,7 @@ def lines_of(store, nid: str) -> list[dict]:
 def cmd_speakers(a) -> None:
     repo = Path(a.repo).resolve()
     tmp = setup(repo)
+    use_embedder(repo, a.embedder, a.cache)
     from src.meetings.store import Store
     audio, results, out = Path(a.audio), Path(a.results), Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -153,6 +170,7 @@ def cmd_people(a) -> None:
     import numpy as np
     repo = Path(a.repo).resolve()
     tmp = setup(repo)
+    use_embedder(repo, a.embedder, a.cache)
     from src.meetings import people_memory as PM, speakers as SP
     from src.meetings.store import Store
     audio, results = Path(a.audio), Path(a.results)
@@ -235,7 +253,7 @@ def cmd_people(a) -> None:
            "phases": per_phase, "pairs": int(len(sc)), "same": int(y.sum()), "different": int((~y).sum()),
            "same_pct_10_50_90": pct(sc[y], [10, 50, 90]) if len(sc) else [],
            "different_pct_50_90_99_max": pct(sc[~y], [50, 90, 99, 100]) if len(sc) else [],
-           "auc": auc, "embedder": SP.embedder().name}
+           "auc": auc, "embedder": (SP._EMBEDDER or SP.embedder(store)).name}
     Path(a.out).write_text(json.dumps(out, indent=1))
     print(json.dumps({k: out[k] for k in ("totals", "pairs", "auc", "same_pct_10_50_90",
                                           "different_pct_50_90_99_max", "embedder")}))
@@ -248,6 +266,7 @@ def cmd_room(a) -> None:
     import re
     repo = Path(a.repo).resolve()
     tmp = setup(repo)
+    use_embedder(repo, a.embedder, a.cache)
     from src.meetings.store import Store
     audio, results = Path(a.audio), Path(a.results)
     c = {"meetings": 0, "owner_s": 0.0, "owner_misnamed_s": 0.0, "meetings_split": 0, "per_meeting_pct": {}}
@@ -295,6 +314,8 @@ def main(argv=None) -> None:
         s.add_argument("--only", default="")
         s.add_argument("--learn", default="clean")
         s.add_argument("--test", default="phone,room_noise")
+        s.add_argument("--embedder", default="", help="spectral, model:PATH or onnx:PATH (default: the app's choice)")
+        s.add_argument("--cache", default="", help="a file keeping what was measured (SQLite)")
     a = p.parse_args(argv)
     {"speakers": cmd_speakers, "people": cmd_people, "room": cmd_room}[a.cmd](a)
 

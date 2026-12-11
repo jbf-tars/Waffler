@@ -1,8 +1,9 @@
 """The one-command fetch of the voice model (scripts/fetch_voice_model.py),
-with the network replaced: it refuses while no digest is pinned unless told
-it is the first fetch, checks size, digest and that the model works, and
-installs into the app's models folder with the licence notice beside it,
-or installs nothing."""
+with the network replaced: it checks size, digest and that the model works,
+and installs into the app's models folder with the licence notice beside it,
+or installs nothing. The real file's size and digest are pinned (10 Dec 2026,
+tests/test_voice_model.py); a small model built here stands in for it, with
+the pins set to its own, or taken off as for a new model's first fetch."""
 import hashlib
 import importlib.util
 import io
@@ -35,7 +36,13 @@ def small(monkeypatch):
     return data
 
 
-def test_with_no_digest_pinned_it_refuses_without_asking_the_network(small):
+@pytest.fixture
+def unpinned(monkeypatch):
+    """As for a new model, before its first fetch: no digest pinned."""
+    monkeypatch.setattr(F, "EXPECTED_SHA256", F.PLACEHOLDER)
+
+
+def test_with_no_digest_pinned_it_refuses_without_asking_the_network(small, unpinned):
     opener = Opener(small)
     with pytest.raises(SystemExit) as e:
         F.fetch(opener=opener, out=lambda *_: None)
@@ -43,7 +50,7 @@ def test_with_no_digest_pinned_it_refuses_without_asking_the_network(small):
     assert not V.model_path().exists()
 
 
-def test_the_first_fetch_installs_it_and_prints_the_digest_to_pin(small):
+def test_the_first_fetch_installs_it_and_prints_the_digest_to_pin(small, unpinned):
     said = []
     path = F.fetch(first_fetch=True, opener=Opener(small), out=said.append)
     assert path == V.model_path() and path.read_bytes() == small
@@ -56,6 +63,7 @@ def test_the_first_fetch_installs_it_and_prints_the_digest_to_pin(small):
 
 def test_a_digest_that_does_not_match_installs_nothing(small, monkeypatch):
     monkeypatch.setattr(F, "EXPECTED_SHA256", "0" * 64)
+    monkeypatch.setattr(F, "EXPECTED_SIZE", len(small))
     with pytest.raises(SystemExit) as e:
         F.fetch(opener=Opener(small), out=lambda *_: None)
     assert "not the pinned one" in str(e.value) and not V.model_path().exists()
@@ -64,17 +72,26 @@ def test_a_digest_that_does_not_match_installs_nothing(small, monkeypatch):
 
 def test_the_pinned_digest_lets_it_through(small, monkeypatch):
     monkeypatch.setattr(F, "EXPECTED_SHA256", hashlib.sha256(small).hexdigest())
+    monkeypatch.setattr(F, "EXPECTED_SIZE", len(small))
     assert F.fetch(opener=Opener(small), out=lambda *_: None).is_file()
 
 
-def test_too_large_a_download_is_stopped(small, monkeypatch):
+def test_a_download_of_another_size_than_the_pinned_one_installs_nothing(small):
+    # the real pins (26,530,309 bytes): the small model is not that file
+    with pytest.raises(SystemExit) as e:
+        F.fetch(opener=Opener(small), out=lambda *_: None)
+    assert "not the pinned" in str(e.value) and not V.model_path().exists()
+    assert list(V.model_path().parent.iterdir()) == []
+
+
+def test_too_large_a_download_is_stopped(small, unpinned, monkeypatch):
     monkeypatch.setattr(F, "MAX_BYTES", 1000)
     with pytest.raises(SystemExit):
         F.fetch(first_fetch=True, opener=Opener(small), out=lambda *_: None)
     assert not V.model_path().exists()
 
 
-def test_a_file_that_is_not_a_working_model_installs_nothing(small):
+def test_a_file_that_is_not_a_working_model_installs_nothing(small, unpinned):
     with pytest.raises(SystemExit) as e:
         F.fetch(first_fetch=True, opener=Opener(b"\x08\x01" * 500), out=lambda *_: None)
     assert "does not work" in str(e.value) and not V.model_path().exists()

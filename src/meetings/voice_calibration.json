@@ -1,0 +1,40 @@
+{
+ "model_sha256": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+ "model_file": "voxceleb_resnet34_LM.onnx",
+ "centre": 0.538,
+ "slope": 13.13,
+ "min_s": 8.0,
+ "sample_min_s": 8.0,
+ "guard": 0.04,
+ "consistency": 0.4,
+ "confident": 0.99,
+ "suggest": 0.9,
+ "margin": 0.08,
+ "same_meeting": 0.75,
+ "floor": 0.975,
+ "measured": {
+  "how": "scripts/eval_people.py calibrate (a meeting's voice against the prints of people named in earlier meetings; the straight line from score to log-odds)",
+  "sets": [
+   "dev",
+   "dev-hard"
+  ],
+  "pairs": 6419,
+  "same": 202,
+  "different": 6217,
+  "same_pct_5_25_50_75_95": [
+   0.534,
+   0.715,
+   0.815,
+   0.908,
+   0.975
+  ],
+  "different_pct_50_90_95_99_max": [
+   0.225,
+   0.469,
+   0.563,
+   0.778,
+   0.931
+  ],
+  "floor": "0.02 above the highest score another person got anywhere it was measured: 0.931 on the synthetic dev sets, 0.954 on the accuracy benchmark's voices (where a floor of 0.951, set from the dev sets alone, named one wrong person, at 0.953: two voices of one speech engine)"
+ }
+}

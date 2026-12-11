@@ -475,7 +475,7 @@ def run_meeting(a) -> dict:
             links = PM.links(store, nid)
         except Exception:  # noqa: BLE001
             links = {}
-    emb = SP.embedder()
+    emb = SP._EMBEDDER or SP.embedder(store, nid)
     try:
         from src.meetings import voices as VO
         voice_backend = VO.backend_status()

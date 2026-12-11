@@ -17,6 +17,10 @@ def ctl(tmp_path, monkeypatch):
     from src import meetings_ctl
     monkeypatch.setattr(meetings_ctl, "_share_waffler_keys", lambda: None)
     c = meetings_ctl.MeetingsController()
+    # The person turned "Recognise people by voice" on (off by default). Set
+    # in the store, not through PUT /settings, which would fetch the voice
+    # model (tests/test_voice_download.py covers that).
+    c._svc().store.set_settings({"recognise_voices": True})
     yield c
     c.shutdown()
 

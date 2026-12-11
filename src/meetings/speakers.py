@@ -341,14 +341,41 @@ def _invited(store, note_id: str) -> list[str]:
 
 # ── telling voices apart, chunk by chunk ────────────────────────────────────
 
+# One embedder for every meeting, put in place by a test or a script; None:
+# each meeting's is chosen by `embedder` below.
 _EMBEDDER = None
 
 
-def embedder():
-    global _EMBEDDER
-    if _EMBEDDER is None:
-        _EMBEDDER = voices.default_embedder()
-    return _EMBEDDER
+def embedder(store=None, note_id: str = "", settings: dict | None = None):
+    """The voice measure for a meeting's lines (voices.py). One put in place
+    (_EMBEDDER) wins. Otherwise a meeting keeps the measure its lines already
+    have, from its first chunk to its last, even if the setting changes or the
+    model arrives in between (lines of two measures are never grouped
+    together). A new meeting gets the voice model only while "Recognise
+    people by voice" is on (people_memory.enabled: off by default) and the
+    model is here (voices.model_embedder); else the built-in measurement,
+    exactly as before the model existed."""
+    if _EMBEDDER is not None:
+        return _EMBEDDER
+    spectral = voices.SpectralEmbedder()
+    try:
+        if store is not None and note_id:
+            ensure(store)
+            r = store.db.execute("SELECT kind, COUNT(*) AS c FROM speaker_lines WHERE note_id=? "
+                                 "GROUP BY kind ORDER BY c DESC, kind LIMIT 1", (note_id,)).fetchone()
+            if r is not None:
+                if r["kind"] == spectral.name:
+                    return spectral
+                model = voices.model_embedder()
+                return model if model is not None and model.name == r["kind"] else spectral
+        from . import people_memory
+        if store is not None and people_memory.enabled(store, settings):
+            model = voices.model_embedder()
+            if model is not None:
+                return model
+    except Exception:  # noqa: BLE001 - never stops a chunk being labelled
+        pass
+    return spectral
 
 
 def _clip(pieces, a: float, b: float):
@@ -377,15 +404,16 @@ def label_chunk(store, note_id: str, per_source: dict, pieces: dict, settings: d
     cannot place simply has no speaker."""
     try:
         settings = settings if settings is not None else store.settings()
+        emb = embedder_ or embedder(store, note_id, settings)
         for source, segs in per_source.items():
             if source == "system" and not settings.get(SPLIT_CALL, True):
                 continue
             if source == "mic" and not settings.get(SPLIT_ROOM, False):
-                _measure_owner(store, note_id, segs, pieces.get(source) or [], embedder_ or embedder(), settings)
+                _measure_owner(store, note_id, segs, pieces.get(source) or [], emb, settings)
                 continue
             if source not in ("mic", "system") or not segs:
                 continue
-            _label_side(store, note_id, source, segs, pieces.get(source) or [], embedder_ or embedder())
+            _label_side(store, note_id, source, segs, pieces.get(source) or [], emb)
     except Exception:  # noqa: BLE001
         pass
 

@@ -107,7 +107,11 @@ MAX_PAST = 50
 # centre (a group that mixes two people is never named); `confident` /
 # `suggest`: odds (0..1) to apply / to offer a name, None for never;
 # `same_meeting`: within one meeting (one call line), two voices at least
-# this alike may be one person heard as two (offered, never joined).
+# this alike may be one person heard as two (offered, never joined);
+# `floor`: the lowest score that may name anyone at all, however sure the
+# odds (a calendar can make them very sure), None for none: for the voice
+# model it is set above every other person's score measured on the dev sets,
+# so a stranger who sounds like someone known is offered, never named.
 CALIBRATION = {
     # Measured (scripts/eval_people.py calibrate, synthetic dev voices, 1,005
     # and 3,108 pairs of a meeting's voice against a print from other
@@ -126,7 +130,7 @@ CALIBRATION = {
     # beside the model replaces these numbers (voices.model_calibration).
     "model": {"centre": 0.45, "slope": 22.0, "min_s": 8.0, "sample_min_s": 8.0, "guard": 0.04,
               "consistency": 0.40, "confident": 0.99, "suggest": 0.60, "margin": 0.08,
-              "same_meeting": 0.75},
+              "same_meeting": 0.75, "floor": None},
 }
 PRIOR_INVITED = 3.0         # calendar: a person invited is this much likelier than one with no calendar
 PRIOR_NOT_INVITED = 0.15    # ... and one not invited, when the meeting has invitations, this much
@@ -207,7 +211,11 @@ CREATE TRIGGER IF NOT EXISTS people_memory_on_remove AFTER DELETE ON notes BEGIN
 END;
 """
 
-SETTING = "recognise_voices"     # the person can turn learning and recognising off (on by default)
+# Learning and recognising voices: OFF unless the person turns it on
+# (Settings, "Recognise people by voice"; the owner's choice, 10 Dec 2026).
+# Voiceprints of other people count as biometric data in some places
+# (security review S2-10), so nothing is learned without that yes.
+SETTING = "recognise_voices"
 
 
 def ensure(store) -> None:
@@ -220,11 +228,14 @@ def ensure(store) -> None:
 
 
 def enabled(store, settings: dict | None = None) -> bool:
+    """True only when the person turned recognising on (off by default; when
+    in doubt, off). `settings` without the switch: the store's is read."""
     try:
-        settings = settings if settings is not None else store.settings()
-        return settings.get(SETTING, True) is not False
+        if settings is None or SETTING not in settings:
+            settings = store.settings()
+        return settings.get(SETTING, False) is True
     except Exception:  # noqa: BLE001
-        return True
+        return False
 
 
 def _now() -> str:
@@ -281,15 +292,21 @@ def _cos(a, b) -> float:
 
 
 def calibration(kind: str) -> dict:
-    """The numbers for one kind of voiceprint (see CALIBRATION)."""
+    """The numbers for one kind of voiceprint (see CALIBRATION). The pinned
+    voice model's are the ones measured for it (voices.model_calibration,
+    shipped with the app); should they be missing, that model names and
+    offers no one (a broken copy of the app must never guess)."""
     if kind in CALIBRATION:
         return CALIBRATION[kind]
     if str(kind).startswith("model"):
         try:
             from . import voices
             own = voices.model_calibration(kind)
+            pinned = kind == voices.pinned_kind()
         except Exception:  # noqa: BLE001
-            own = None
+            own, pinned = None, True
+        if own is None and pinned:
+            return {**CALIBRATION["model"], "confident": None, "suggest": None}
         return {**CALIBRATION["model"], **(own or {})}
     return {**CALIBRATION["spectral"], "confident": None, "suggest": 2.0}   # unknown: never
 
@@ -298,6 +315,12 @@ def _bar(cal: dict, key: str) -> float:
     """A bar of the calibration; None (never) is higher than any chance."""
     v = cal.get(key)
     return float("inf") if v is None else float(v)
+
+
+def _floor(cal: dict) -> float:
+    """The lowest score that may name anyone (`floor`); none: any."""
+    v = cal.get("floor")
+    return -1.0 if v is None else float(v)
 
 
 def odds(score: float, kind: str) -> float:
@@ -1047,7 +1070,7 @@ def _recognise(store, note_id: str) -> list[dict]:
             others = [x for x in ranked if x["person_id"] != pid]
             runner = others[0]["score"] if others else -1.0
             pr = r["print"]
-            sure = (chance >= _bar(cal, "confident")
+            sure = (chance >= _bar(cal, "confident") and s >= _floor(cal)
                     and v["seconds"] >= cal["min_s"] and pr["longest"] >= cal["sample_min_s"]
                     and s >= pr["look_alike"] + cal["guard"] and s - runner >= cal["margin"]
                     and (cal["consistency"] is None or v["consistency"] >= cal["consistency"]))
@@ -1121,7 +1144,7 @@ def past_matches(store, person_id: str, limit: int = MAX_PAST) -> list[dict]:
             out.append({"note_id": n["id"], "title": n["title"], "created_at": n["created_at"], "speaker_id": sid,
                         "label": speakers.label_of(table, sid, row["side"]), "seconds": round(v["seconds"], 1),
                         "chance": round(r["chance"], 3),
-                        "likely": r["chance"] >= _bar(cal, "confident")})
+                        "likely": r["chance"] >= _bar(cal, "confident") and r["score"] >= _floor(cal)})
     out.sort(key=lambda x: (-x["chance"], x["created_at"]))
     return out[:limit]
 
