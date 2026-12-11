@@ -171,8 +171,10 @@ def _process_started(pid: int) -> float | None:
             seconds, micro = struct.unpack_from("=qi", buf.raw, 0)   # kp_proc.p_starttime, a timeval
             return seconds + micro / 1e6 if seconds > 0 else None
         if sys.platform.startswith("linux"):
-            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-            boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+            stat_line = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            fields = stat_line.rsplit(")", 1)[1].split()                # after the command's name
+            boot = next(int(line.split()[1]) for line in
+                        Path("/proc/stat").read_text(encoding="utf-8", errors="replace").splitlines()
                         if line.startswith("btime "))
             return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")   # field 22: start, in ticks since boot
     except Exception:  # noqa: BLE001 - can't be told
