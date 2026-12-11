@@ -502,7 +502,8 @@ def forget(store, person_id: str) -> bool:
                                  (r["note_id"], r["id"], r["name"]))
         store.db.execute("DELETE FROM people_known WHERE id=?", (p["id"],))
     try:
-        store._settle()                          # written through, not left in the write-ahead log
+        store._settle()                          # written through to the database file ...
+        store._empty_log()                       # ... and the earlier copies not left in the write-ahead log
     except Exception:  # noqa: BLE001
         pass
     return True

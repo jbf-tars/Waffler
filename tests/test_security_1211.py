@@ -175,3 +175,21 @@ def test_turned_off_moving_a_line_teaches_the_named_voice_nothing(store):
     assert before
     S.move_line(store, note, store.segments(note)[1]["id"], a)
     assert kept() == before
+
+
+# ── the voice-print data: Forget ────────────────────────────────────────────
+
+def test_a_forgotten_voice_is_not_left_in_the_write_ahead_log(store):
+    """Forget deleted the prints from the database, and its checkpoint wrote
+    that through to the database file, but the earlier copies of the prints
+    stayed in the meetings.db-wal file beside it for as long as Waffler ran."""
+    named = meeting(store, "Monday", [(1, 6), (2, 6), (1, 5), (2, 5)])
+    S.rename(store, named, speaker_of(store, named, 0), "Sarah")
+    pid = PM.find(store, "Sarah")
+    sample = store.db.execute("SELECT vec FROM people_samples WHERE person_id=?", (pid,)).fetchone()["vec"]
+    needle = sample[1:60].encode()
+    wal = store.path.with_name(store.path.name + "-wal")
+    assert needle in wal.read_bytes()
+    assert PM.forget(store, pid)
+    left = {p.name: p.read_bytes().count(needle) for p in (store.path, wal) if p.exists()}
+    assert set(left.values()) <= {0}, left

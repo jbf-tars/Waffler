@@ -494,6 +494,27 @@ class Store:
         except sqlite3.Error:
             pass
 
+    def _empty_log(self, wait_ms: int = 250) -> bool:
+        """Empty the write-ahead log file itself. _settle writes the newest
+        pages into the database file, but the log keeps the earlier copies of
+        what was deleted (the frames written when it was stored) until they
+        happen to be written over, for as long as Waffler runs (security
+        review, 11 Dec 2026: a forgotten voice's prints). Waits at most
+        `wait_ms` for a reader or a writer to finish, so a recording is never
+        held up for longer; True when the log is empty now. Never raises."""
+        con = self.db
+        try:
+            con.execute(f"PRAGMA busy_timeout={int(wait_ms)}")
+            busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+            return not busy
+        except sqlite3.Error:
+            return False
+        finally:
+            try:
+                con.execute("PRAGMA busy_timeout=30000")    # as opened (Store.db: timeout=30)
+            except sqlite3.Error:
+                pass
+
     def purge_deleted(self) -> int:
         """Notes deleted before deleting removed anything (they were only
         marked and hidden) lose their content now, and are dated now so the
