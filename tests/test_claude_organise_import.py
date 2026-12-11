@@ -186,7 +186,8 @@ def test_a_transcript_past_the_size_a_meeting_holds_is_refused_whole(store, monk
 
 def test_no_tool_deletes_or_rewrites(store):
     names = [fn.__name__ for fn, _d, _s in cc.TOOLS]
-    assert set(names) == {"search_meetings", "get_latest_meeting", "get_meetings", "get_meeting_transcript",
+    assert set(names) == {"search_meetings", "get_latest_meeting", "get_current_meeting", "get_meetings",
+                          "get_meeting_transcript",
                           "search_transcripts", "list_meeting_folders", "create_meeting_folder",
                           "rename_meeting_folder", "move_meetings_to_folder", "import_meeting",
                           "get_recent_dictations", "search_dictations", "get_loose_ends"}

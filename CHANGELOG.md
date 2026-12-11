@@ -44,6 +44,11 @@ Waffler now takes meeting notes as well as dictation. One app for both.
 - **Claude can file meetings.** Through the Claude link it can make and
   rename folders, move meetings into them and bring a meeting in from
   another app. It cannot delete or rewrite one.
+- **Ask Claude about the meeting you are in.** Through the AI apps link on
+  this computer, Claude can read a meeting while it is still being recorded:
+  the words written down so far (about every half minute), marked as
+  unfinished. Its notes come when it ends. Reading never changes your
+  meetings and never holds up a recording.
 - **Deleting means deleting.** A deleted meeting's transcript, notes and
   recording are removed at once, here and on the account.
 - **Licences.** Settings, About, Licences lists the open-source parts
