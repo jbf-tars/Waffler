@@ -229,9 +229,10 @@ def ensure(store) -> None:
 
 def enabled(store, settings: dict | None = None) -> bool:
     """True only when the person turned recognising on (off by default; when
-    in doubt, off)."""
+    in doubt, off). `settings` without the switch: the store's is read."""
     try:
-        settings = settings if settings is not None else store.settings()
+        if settings is None or SETTING not in settings:
+            settings = store.settings()
         return settings.get(SETTING, False) is True
     except Exception:  # noqa: BLE001
         return False

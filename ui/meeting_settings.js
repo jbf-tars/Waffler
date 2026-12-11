@@ -11,8 +11,10 @@
 //  * Let them know (src/meeting_notice.py): whether "Tell them you're
 //    recording?" is offered when a call is recorded, and the words of the note.
 //  * People Waffler knows (src/meetings/people_memory.py, the people API in
-//    docs/dev-notes/people.md): recognising voices on or off, and each person
-//    with Rename, Merge and Forget. Kept on this computer.
+//    docs/dev-notes/people.md): recognising voices on or off (off until the
+//    person turns it on; turning it on fetches the voice model once:
+//    src/meetings/voice_download.py), and each person with Rename, Merge and
+//    Forget. Kept on this computer.
 (function () {
   'use strict';
   const TOGGLES = { capture_system_audio: 'mtSysAudioToggle', keep_audio: 'mtKeepAudioToggle', auto_enhance: 'mtAutoNotesToggle',
@@ -134,6 +136,19 @@
   let people = [];
   let open = { id: '', what: '' };          // the person whose Rename, Merge or Forget is open
   let voiceModel = false;
+  let recognising = false;
+  let voicePoll = 0;
+  const VOICE_ABOUT = 'Waffler remembers the voices of people you name, on this computer only. You can forget any of them below.';
+
+  // The line under the switch about the voice model: its size before it is
+  // fetched, how far a fetch has got, or why it failed (voice_download.py).
+  function voiceStatus(on, dl) {
+    const mb = dl.size_mb || 27;
+    if (dl.state === 'downloading') return 'Downloading the voice model (' + mb + ' MB)… ' + (dl.percent || 0) + '%';
+    if (dl.state === 'failed' && on) return dl.error || 'The voice model couldn’t be downloaded.';
+    if (!on && dl.state !== 'ready') return 'Turning this on downloads the voice model (' + mb + ' MB), once.';
+    return '';
+  }
 
   function about(p) {
     if (p.me) return p.voice ? 'Your own voice, from your microphone' : 'You';
@@ -150,7 +165,9 @@
     list.textContent = '';
     if (!people.length) {
       const row = el('div', 'row ppl-empty');
-      row.appendChild(el('div', 'row-d', "No one yet. When you name a speaker in a meeting, they're listed here."));
+      row.appendChild(el('div', 'row-d', recognising
+        ? "No one yet. When you name a speaker in a meeting, they're listed here."
+        : 'No one. Waffler isn’t remembering anyone’s voice.'));
       list.appendChild(row);
       return;
     }
@@ -232,8 +249,11 @@
   function buildPeople(after) {
     const h = el('h2', 'sh2', 'People Waffler knows'); h.id = 'mtPeopleTitle';
     const sheet = el('div', 'sheet'); sheet.id = 'mtPeopleSheet';
-    const rec = switchRow('mtRecogniseRow', 'mtRecogniseToggle', 'Recognise people by voice',
-      'Waffler learns only from names you give, and keeps it on this computer.');
+    const rec = switchRow('mtRecogniseRow', 'mtRecogniseToggle', 'Recognise people by voice', VOICE_ABOUT);
+    const status = el('div', 'row-d mt-voice-status'); status.id = 'mtRecogniseStatus'; status.hidden = true;
+    status.setAttribute('aria-live', 'polite');
+    rec.querySelector('.row-main').appendChild(status);
+    rec.querySelector('input').setAttribute('aria-describedby', 'mtRecogniseToggleDesc mtRecogniseStatus');
     rec.querySelector('input').addEventListener('change', (e) => window.setMeetingSetting('recognise_voices', e.target.checked));
     const list = el('div', 'ppl-list'); list.id = 'mtPeopleList';
     sheet.append(rec, list);
@@ -252,7 +272,11 @@
 
   function show(app, mics) {
     const s = (app && app.settings) || {};
-    Object.keys(TOGGLES).forEach((k) => { const el2 = document.getElementById(TOGGLES[k]); if (el2) el2.checked = s[k] !== false; });
+    // Recognising voices is on only when the person turned it on; the others are on unless turned off.
+    Object.keys(TOGGLES).forEach((k) => {
+      const el2 = document.getElementById(TOGGLES[k]);
+      if (el2) el2.checked = k === 'recognise_voices' ? s[k] === true : s[k] !== false;
+    });
     const sysRow = document.getElementById('mtSysAudioRow');
     if (sysRow) sysRow.hidden = app && app.system_audio_supported === false;
     const notice = (app && app.notice) || {};
@@ -265,13 +289,20 @@
       if (ta._count) ta._count();
     }
     showLive(app);
-    voiceModel = !!(app && app.voices && app.voices.backend === 'model');
+    const vm = (app && app.voices) || {};
+    const dl = vm.download || {};
+    recognising = s.recognise_voices === true;
+    voiceModel = vm.backend === 'model' || dl.state === 'ready';
     const recDesc = document.getElementById('mtRecogniseToggleDesc');
-    if (recDesc) {
-      recDesc.textContent = voiceModel
-        ? 'Waffler learns only from names you give, and keeps it on this computer.'
-        : 'Waffler remembers the names you give. Knowing voices in new meetings needs the voice model, which isn’t installed yet.';
+    if (recDesc) recDesc.textContent = VOICE_ABOUT;
+    const st = document.getElementById('mtRecogniseStatus');
+    if (st) {
+      st.textContent = voiceStatus(recognising, dl);
+      st.hidden = !st.textContent;
     }
+    window.clearTimeout(voicePoll);                            // a fetch in progress: look again shortly
+    if (dl.state === 'downloading') voicePoll = window.setTimeout(load, 1500);
+    if (!open.id) drawPeople();                                // its empty line follows the switch
     const sel = document.getElementById('mtMicSelect');
     if (!sel) return;
     const want = s.mic_device === undefined || s.mic_device === null ? '' : String(s.mic_device);

@@ -234,3 +234,9 @@ def test_a_start_with_it_on_and_no_model_here_fetches_it(tmp_path, small, monkey
         assert net.urls == [V.MODEL_URL] and V.model_path().is_file()
     finally:
         c.shutdown()
+
+
+def test_no_test_can_reach_the_network_for_the_model():
+    # tests/conftest.py swaps the one network call for a refusal (as if
+    # offline) and fails any test during which it is asked.
+    assert hasattr(VD._http_get, "real") and VD._http_get.__name__ == "refuse"

@@ -313,11 +313,14 @@ def test_a_model_that_does_not_match_the_pinned_digest_is_not_used(no_onnxruntim
     assert "SHA-256" in V.backend_status()["problem"]
 
 
-def test_a_calibration_measured_for_the_model_is_used(no_onnxruntime):
+def test_the_calibration_measured_for_the_pinned_model_is_used_never_one_in_the_data_folder(no_onnxruntime):
     import json
     from src.meetings import people_memory as PM
     data, _ = speaker_model(seed=6)
     path = _install(data)
     path.with_suffix(".calibration.json").write_text(json.dumps({"centre": 0.31, "slope": 35.0, "nonsense": "x"}))
-    cal = PM.calibration("model-abc")
-    assert cal["centre"] == 0.31 and cal["slope"] == 35.0 and cal["confident"] == PM.CALIBRATION["model"]["confident"]
+    shipped = json.loads((V._shipped(V.CALIBRATION_FILE)[0]).read_text(encoding="utf-8"))
+    cal = PM.calibration(V.pinned_kind())
+    assert cal["centre"] == shipped["centre"] and cal["slope"] == shipped["slope"] and cal["floor"] == shipped["floor"]
+    other = PM.calibration("model-abc")                     # another model's kind: the rules, not the file beside it
+    assert other["centre"] == PM.CALIBRATION["model"]["centre"] and other["slope"] == PM.CALIBRATION["model"]["slope"]
