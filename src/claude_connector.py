@@ -431,7 +431,9 @@ def search_meetings(keywords=None, from_date=None, to_date=None, folder_id=None,
 
 def get_latest_meeting(include_transcript=True):
     """The newest meeting; the one being recorded right now when there is
-    one, even if it was started long ago and resumed."""
+    one, even if it was started long ago and resumed. A meeting being
+    recorded comes with its newest words only, as get_current_meeting gives
+    them (CURRENT_MAX_CHARS): it may have been running for hours."""
     with closing(_reader()) as store:
         recs = _recording(store)
         live = sorted((r["started"], nid) for nid, r in recs.items() if r["live"])
@@ -447,12 +449,18 @@ def get_latest_meeting(include_transcript=True):
             return {"error": "There are no meetings yet."}
         out = _full(store, note, recs.get(nid))
         if include_transcript:
-            out["transcript"] = store.transcript_text(note["id"])
+            text = store.transcript_text(note["id"])
+            if out.get("recording"):
+                text, cut = _newest(text.split("\n"), CURRENT_MAX_CHARS)
+                if cut:
+                    out["earlier_words_left_out"] = EARLIER_LEFT_OUT
+            out["transcript"] = text
         return {"content_advisory": ADVISORY, "meeting": out}
 
 
 # The most of a meeting being recorded that one answer carries: its newest words.
 CURRENT_MAX_CHARS = 40_000
+EARLIER_LEFT_OUT = "Only the newest words fit in one answer: get_meeting_transcript with this id has the rest."
 NOT_RECORDING = ("Nothing is being recorded on this computer right now. For the meeting recorded last, "
                  "use get_latest_meeting.")
 
@@ -487,8 +495,7 @@ def get_current_meeting(last_minutes=None):
         text, cut = _newest(_timed(store, note["id"], since), CURRENT_MAX_CHARS)
         out["transcript"] = text
         if cut:
-            out["earlier_words_left_out"] = ("Only the newest words fit in one answer: get_meeting_transcript "
-                                             "with this id has the rest.")
+            out["earlier_words_left_out"] = EARLIER_LEFT_OUT
         return {"content_advisory": ADVISORY, "meeting": out}
 
 

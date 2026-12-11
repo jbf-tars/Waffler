@@ -137,3 +137,19 @@ def test_a_lock_that_is_not_a_plain_file_never_holds_the_connector_up(home):
         os.close(os.open(lock, os.O_WRONLY | os.O_NONBLOCK))
         worker.join(5)
     assert in_time and got == [None]
+
+
+# ── Claude reading a meeting being recorded: how much one answer carries ────
+
+def test_the_latest_meeting_while_it_is_recorded_carries_only_its_newest_words(home, monkeypatch):
+    """get_latest_meeting answers with the meeting being recorded now, and
+    gave all of its transcript however long it had run; get_current_meeting
+    gives at most CURRENT_MAX_CHARS of the newest words. Both do now."""
+    monkeypatch.setattr(cc, "CURRENT_MAX_CHARS", 200)
+    m = call("get_latest_meeting")[0]["meeting"]
+    assert m["id"] == home["live"] and m["recording"] is True
+    assert len(m["transcript"]) <= 200 and m["transcript"].endswith(LAST)
+    assert "get_meeting_transcript" in m["earlier_words_left_out"]
+    home["store"].update_note(home["live"], status="ready")      # finished: the whole transcript, as before
+    m = call("get_latest_meeting")[0]["meeting"]
+    assert m["transcript"].startswith("Me: Point number 0") and "earlier_words_left_out" not in m
