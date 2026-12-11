@@ -95,7 +95,8 @@ the same meeting: after naming one, the other gets the same hint with
 | `DELETE /known-people/<id>` | | forget them: their voice everywhere (below) |
 | `GET /known-people/<id>/past-meetings` | | `{matches: [{note_id, title, created_at, speaker_id, label, seconds, chance, likely}]}` |
 | `POST /known-people/<id>/past-meetings` | `{items: [{note_id, speaker_id}]}` | names the picked ones: `{named, matches}` |
-| `PUT /settings` | `{recognise_voices: false}` | learning and recognising off (on by default) |
+| `PUT /settings` | `{recognise_voices: true}` | learning and recognising on (**off by default**); turning it on fetches the voice model if it is not here, turning it off stops a fetch (`voice_download.py`) |
+| `GET /app` | | `voices`: which voiceprint is in use, and `download`: `{state: not_downloaded\|downloading\|ready\|failed, percent, bytes_done, bytes_total, size_mb, error}` |
 
 Errors: 404 for a speaker, line or person that is gone; 400 with a sentence
 for a speaker on the other side of the call, an empty name, or no meetings
@@ -131,7 +132,12 @@ chosen.
   (`known_voices`) and the suggestions of their name; names Waffler gave by
   itself are taken off; names the person typed stay (they are the
   meeting's words).
-* The setting `recognise_voices` turns all learning and recognising off.
+* The setting `recognise_voices` is **off by default** (the owner's choice,
+  10 Dec 2026: voiceprints of other people count as biometric data in some
+  places, security review S2-10). Off, nothing is learned or recognised and
+  meetings are measured with the built-in measurement, exactly as before the
+  model existed. Settings says: "Waffler remembers the voices of people you
+  name, on this computer only. You can forget any of them below."
 
 ### Sync shape (designed, not wired)
 
@@ -146,21 +152,34 @@ another device should be kept as a sample of their own (never replacing
 this computer's samples) and only of the same `kind`. Samples (which name
 meetings and speakers) never travel.
 
-## Switching it on
+## The voice model (done, 10-11 Dec 2026)
 
-1. Owner says yes to the model download.
-2. `python scripts/fetch_voice_model.py --first-fetch` (prints the SHA-256),
-   pin the digest in `scripts/fetch_voice_model.py` (`EXPECTED_SHA256`) and
-   `src/meetings/voices.py` (`MODEL_SHA256`), and `REVISION` to the commit.
-3. `python scripts/fetch_voice_model.py --check` -> `backend model`.
-4. Calibrate on the synthetic dev sets and keep it beside the model:
-   `python scripts/eval_speakers.py make DIR --split dev` then
-   `python scripts/eval_people.py calibrate DIR --embedder model --write <models>/voice/voxceleb_resnet34_LM.calibration.json`;
-   check `python scripts/eval_people.py run TESTDIR --embedder model`
-   (false_name_rate must stay 0) and `scripts/eval_speakers.py run/room`.
-5. Add the model's licence to `scripts/third_party_notices.py` `DOWNLOADS`
-   (text: `python scripts/fetch_voice_model.py --notice`) and regenerate
-   THIRD-PARTY-NOTICES.txt.
-6. For the app: decide whether the model ships in the bundle or is fetched
-   on first use from Settings (as the speech models are); nothing else in
-   the code changes (it runs with numpy alone, `onnx_lite.py`).
+* The file: WeSpeaker ResNet34-LM, `voxceleb_resnet34_LM.onnx`, commit
+  `f0c48c298fd835726c27956a5d617bad7115627e` of
+  huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM, 26,530,309 bytes,
+  SHA-256 `7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068`
+  (pinned in `voices.py` and `scripts/fetch_voice_model.py`; a test checks
+  they agree). CC BY 4.0, credited in THIRD-PARTY-NOTICES.txt and in a notice
+  written beside the file.
+* Not in the app: `src/meetings/voice_download.py` fetches it the first time
+  the person turns on "Recognise people by voice" (and at start, if it is on
+  and the file is missing), checks size and SHA-256, and puts it in
+  `<data>/models/voice/`. Settings shows its size first ("27 MB, once") and
+  the fetch's progress.
+* A meeting keeps one measure from start to end; a new meeting uses the
+  model only while the setting is on (`speakers.embedder`).
+* The model's own settings, measured: counted in 12 directions at
+  `diarize.MODEL_PENALTY` 1.5; every frame above the line's background
+  (`voices.MODEL_NOISE_MARGIN_DB` 0); no change-of-voice search (tried: it
+  made the count worse).
+* Calibration: `src/meetings/voice_calibration.json`, written by
+  `scripts/eval_people.py calibrate DEV DEV_HARD --embedder model:PATH
+  --suggest 0.9 --floor 0.975 --floor-why ... --write
+  src/meetings/voice_calibration.json`; read only for the pinned model, never
+  from the data folder. `floor` is the lowest score that may name anyone.
+  Figures: /Users/james/waffler-work/reports/voice-model.md.
+
+To measure again: `python scripts/eval_speakers.py make DIR --split dev|test
+[--hard]`, then `eval_speakers.py run|room DIR --embedder model:PATH --cache
+FILE`, `eval_people.py run DIR --embedder model:PATH`, and
+`scripts/bench/replay.py speakers|people|room ... --embedder model:PATH`.
