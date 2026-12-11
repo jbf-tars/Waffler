@@ -450,12 +450,12 @@ def _candidates() -> list[Path]:
     return out
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
+def _read_model(path: Path) -> bytes:
+    """The model file's bytes, read once, and never more than
+    MODEL_MAX_BYTES + 1 of them (a file that grows while it is read is
+    still too large)."""
     with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
+        return f.read(MODEL_MAX_BYTES + 1)
 
 
 # The calibration measured for the pinned model (scripts/eval_people.py
@@ -530,11 +530,19 @@ def load_model(path: Path, expected_sha256: str = "", allow_unpinned: bool = Fal
     download), whatever the file is called, before a byte of it is parsed:
     a model is code-like input (onnx_lite runs its graph), and the data folder
     is not a place to trust a file from. With no digest pinned the model is
-    refused, unless `allow_unpinned` (a script run by hand on purpose)."""
+    refused, unless `allow_unpinned` (a script run by hand on purpose).
+
+    The file is read once, and the bytes whose digest is checked are the
+    bytes parsed: reading it again by its path to parse it would parse
+    whatever file was put there after the check (security review, 11 Dec
+    2026)."""
     size = path.stat().st_size
     if not MODEL_MIN_BYTES <= size <= MODEL_MAX_BYTES:
         raise ValueError(f"model file size {size} out of range")
-    digest = _sha256(path)
+    data = _read_model(path)
+    if not MODEL_MIN_BYTES <= len(data) <= MODEL_MAX_BYTES:
+        raise ValueError(f"model file size {len(data)} out of range")
+    digest = hashlib.sha256(data).hexdigest()
     want = str(expected_sha256 or MODEL_SHA256 or "").strip().lower()
     if want and digest != want:
         raise ValueError("model file does not match the pinned SHA-256")
@@ -543,10 +551,10 @@ def load_model(path: Path, expected_sha256: str = "", allow_unpinned: bool = Fal
     kind = "model-" + digest[:12]
     try:
         import onnxruntime  # noqa: PLC0415 - optional: the app leaves it out
-        session, engine = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"]), "onnxruntime"
+        session, engine = onnxruntime.InferenceSession(data, providers=["CPUExecutionProvider"]), "onnxruntime"
     except ImportError:
         from . import onnx_lite
-        session, engine = onnx_lite.Session(path), "numpy"
+        session, engine = onnx_lite.Session(data), "numpy"
     emb = OnnxEmbedder(session, kind)
     emb.engine = engine
     if not _self_test(emb):
