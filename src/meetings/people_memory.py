@@ -840,8 +840,12 @@ def said_no(store, note_id: str, speaker_id: str, name: str) -> None:
 
 def relearn(store, note_id: str) -> None:
     """A meeting's lines moved between speakers: each confirmed speaker's
-    sample is taken again from the lines it has now. Never raises."""
+    sample is taken again from the lines it has now. Only while recognising
+    is on, as all learning (security review, 11 Dec 2026: it ran with it off
+    too, and stored new samples). Never raises."""
     try:
+        if not enabled(store):
+            return
         ensure(store)
         vs = voices_of(store, note_id)
         with store._write:

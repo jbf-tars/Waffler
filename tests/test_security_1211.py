@@ -153,3 +153,25 @@ def test_the_latest_meeting_while_it_is_recorded_carries_only_its_newest_words(h
     home["store"].update_note(home["live"], status="ready")      # finished: the whole transcript, as before
     m = call("get_latest_meeting")[0]["meeting"]
     assert m["transcript"].startswith("Me: Point number 0") and "earlier_words_left_out" not in m
+
+
+# ── the voice-print data: nothing learned while recognising is off ──────────
+
+def test_turned_off_moving_a_line_teaches_the_named_voice_nothing(store):
+    """Moving a line re-measured the voice of every person named in the
+    meeting and stored it as their sample (people_memory.relearn), with
+    "Recognise people by voice" off as well as on."""
+    note = meeting(store, "Call", [(1, 6), (2, 6), (1, 5), (2, 5)])
+    a = speaker_of(store, note, 0)
+    S.rename(store, note, a, "Sarah")
+    pid = PM.find(store, "Sarah")
+    store.set_settings({PM.SETTING: False})
+
+    def kept():
+        return [tuple(r) for r in store.db.execute(
+            "SELECT note_id, speaker_id, vec, seconds FROM people_samples WHERE person_id=? ORDER BY note_id",
+            (pid,))]
+    before = kept()
+    assert before
+    S.move_line(store, note, store.segments(note)[1]["id"], a)
+    assert kept() == before
