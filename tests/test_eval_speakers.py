@@ -1,12 +1,23 @@
 """The "who said what" scorer (scripts/eval_speakers.py): error rate, two
 people merged, one person split, speaker count, unsure lines."""
 import importlib.util
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("_eval_speakers", ROOT / "scripts" / "eval_speakers.py")
 E = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(E)
+# The script points WAFFLER_DATA_DIR / WAFFLER_MEETINGS_HOME at temporary folders
+# as it is loaded (so a run by hand never reads the person's own data). Loading
+# it here must not leave that behind: every later test, and any process it
+# starts (the import-from-Granola command line), would inherit a meetings folder
+# of its own.
+_env = dict(os.environ)
+try:
+    _spec.loader.exec_module(E)
+finally:
+    os.environ.clear()
+    os.environ.update(_env)
 
 TURNS = [{"speaker": "A", "start": 0, "end": 10}, {"speaker": "B", "start": 10, "end": 20},
          {"speaker": "A", "start": 20, "end": 30}]

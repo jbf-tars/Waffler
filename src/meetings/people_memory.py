@@ -487,7 +487,7 @@ def forget(store, person_id: str) -> bool:
                 # a name Waffler gave by itself, from the voice being forgotten: taken off
                 store.db.execute("UPDATE note_speakers SET name='', updated_at=? WHERE note_id=? AND id=?",
                                  (_now(), note_id, sid))
-                store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (_now(), note_id))
+                store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (store._touched(note_id), note_id))
         for table in ("people_samples", "people_lookalikes", "people_prints"):
             store.db.execute(f"DELETE FROM {table} WHERE person_id=?", (p["id"],))
         store.db.execute("DELETE FROM speaker_people WHERE person_id=?", (p["id"],))
@@ -1090,7 +1090,7 @@ def _recognise(store, note_id: str) -> list[dict]:
                 out.append({"speaker_id": sid, "person_id": pid, "name": p["name"], "action": "offered",
                             "chance": chance, "score": s})
         if any(d["action"] == "named" for d in out):
-            store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (_now(), note_id))
+            store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (store._touched(note_id), note_id))
     for d in out:
         if d["action"] == "offered":
             meetings = (print_of(store, d["person_id"], vs[d["speaker_id"]]["kind"]) or {}).get("meetings", 0)

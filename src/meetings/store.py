@@ -1114,7 +1114,7 @@ class Store:
                         self._drop_lines(n["id"])
                     self.db.execute("UPDATE notes SET transcript_rev=? WHERE id=?", (rev, n["id"]))
                 if line_edits.take_dropped(self, n["id"], n.get("dropped_lines")):
-                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (now_iso(), n["id"]))
+                    self.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (self._touched(n["id"]), n["id"]))
                 # Lines made before the transcript was last made again are the
                 # old transcript's (the account keeps every line it was sent):
                 # a computer that never held them must not take them now.

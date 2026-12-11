@@ -55,7 +55,7 @@ def edit_line(store, note_id: str, segment_id: str, text: str) -> bool:
         store.db.execute("DELETE FROM segments_fts WHERE segment_id=?", (segment_id,))
         store.db.execute("INSERT INTO segments_fts(segment_id,note_id,text) VALUES(?,?,?)",
                          (segment_id, note_id, text))
-        store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (ts, note_id))
+        store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (store._touched(note_id), note_id))
     return True
 
 
@@ -71,7 +71,7 @@ def delete_lines(store, note_id: str, segment_ids, silence: bool = True) -> int:
             return 0
         spans = _drop(store, note_id, ids)
         if spans:
-            store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (_now(), note_id))
+            store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (store._touched(note_id), note_id))
     store._settle()
     if silence and spans:
         silence_audio(note_id, spans)

@@ -221,7 +221,7 @@ def _now() -> str:
 
 def _touch(store, note_id: str) -> None:
     """The note changed (sync sends it again). Call with _write held."""
-    store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (_now(), note_id))
+    store.db.execute("UPDATE notes SET updated_at=? WHERE id=?", (store._touched(note_id), note_id))
 
 
 def _clean_name(name) -> str:

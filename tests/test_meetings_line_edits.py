@@ -261,3 +261,22 @@ def test_lines_are_not_deleted_while_that_meeting_records(ctl, monkeypatch):
     r = _call(ctl, "POST", f"/notes/{note['id']}/segments/delete", {"ids": [seg["id"]]})
     assert r["status"] == 409 and "recording" in r["body"]["detail"].lower()
     assert len(svc.store.segments(note["id"])) == 4
+
+
+def test_a_deletion_is_never_stamped_older_than_the_note_it_follows(monkeypatch, tmp_path):
+    """Sync keeps the newer copy of a note. Lines added to a note stamp it a
+    millisecond ahead when the clock has not moved; a deletion made in that
+    same millisecond must still be stamped after them, or the copy synced
+    before it wins and the deleted line comes back. (The clock is held still
+    here; on a real computer it sometimes is, for a millisecond.)"""
+    isolate(monkeypatch)
+    from meetings import store as store_module
+    monkeypatch.setattr(store_module, "now_iso", lambda: "2026-10-02T08:30:00.000+00:00")
+    s = Store(tmp_path / "a.db")
+    note = _meeting(s)
+    before = s.export_changes()["notes"][0]["updated_at"]
+    line_edits.delete_lines(s, note["id"], [s.segments(note["id"])[1]["id"]])
+    assert s.export_changes()["notes"][0]["updated_at"] > before
+    before = s.export_changes()["notes"][0]["updated_at"]
+    assert line_edits.edit_line(s, note["id"], s.segments(note["id"])[0]["id"], "Changed.")
+    assert s.export_changes()["notes"][0]["updated_at"] > before
