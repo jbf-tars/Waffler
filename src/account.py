@@ -6,7 +6,11 @@ code (as many digits as the service says: 8, or 6 from an older service that
 does not say), and this computer becomes one of the account's devices. From
 then on the meetings sync with the account (src/meetings/sync.py, driven by
 src/meetings_ctl.py), and the account can hand Claude a private link to read
-them.
+them. An account may also have Waffler Plus, which the service sells (and
+the owner may give): the app sells nothing itself. It shows what the service
+says is on sale, and opens the payment provider's own page in the person's
+browser to buy or to manage it (checkout, manage), so no card number ever
+passes through Waffler.
 
 Where the service is: the environment variable WAFFLER_ACCOUNT_SERVER, else
 "account_server" in settings.json, else, in a packaged Waffler (the app a
@@ -90,8 +94,17 @@ BUSY = "The account service is busy. Try again in a moment."
 SYNC_TOO_OFTEN = "The account service asked Waffler to wait. It will try again shortly."
 SYNC_TOO_LARGE = "The account service sent more than Waffler accepts in one answer, so nothing was changed."
 FAILED = "That didn't work. Try again."
-# Waffler Plus: a dictation the service did not take (dictate). Nothing here
-# offers Plus: it is only ever used by an account that already has it.
+# Waffler Plus bought or managed (checkout, manage): what a refusal says when
+# the service sent no sentence of its own to show.
+BAD_PAY_LINK = ("The account service answered with a payment page that Waffler does not trust, so it was "
+                "not opened. Try again later.")
+NO_BROWSER = "Waffler couldn't open your browser. Try again."
+SELLING_OFF = "Waffler Plus isn't on sale just now."
+ALREADY_PLUS = "This account already has Waffler Plus."
+NO_SUBSCRIPTION = "This account has no subscription to manage."
+BILLING_BUSY = "Payments aren't available just now. Try again in a moment."
+# Waffler Plus: a dictation the service did not take (dictate). These are only
+# ever used by an account that already has it.
 PLUS_REQUIRED = "This account no longer has Waffler Plus."
 PLUS_MINUTES_USED = "This month's Waffler Plus minutes are used up."
 PLUS_MONTH_USED = "This month's Waffler Plus is used up."      # 402 `month_used`: text in and out, by the month
@@ -121,6 +134,12 @@ _PLUS_SENTENCES = (PLUS_REQUIRED, PLUS_MINUTES_USED, PLUS_MONTH_USED, PLUS_OFFLI
 
 PLUS_SETTING = "dictation_plus"                       # settings.json: True when Waffler Plus is the chosen way
 PLAN_MAX_AGE_S = 300.0                                # the plan is asked for again when older than this
+# After the browser is opened on a payment page (checkout, manage) the person is
+# on their way back with something changed: for this long the plan is asked for
+# again once it is only this old, so the window sees it within seconds.
+PAYING_WINDOW_S, PAYING_MAX_AGE_S = 600.0, 10.0
+PAY_HOSTS = ("stripe.com", "link.com")                # a payment page is on one of these, or a subdomain of one
+BILLING_PLANS_MAX, BILLING_LABEL_MAX = 4, 40          # as many plans as the window draws; a label is a few words
 DICTATE_WORDS, DICTATE_WORD_CHARS = 200, 40           # how much of the Vocabulary the service uses
 # The service holds a transcription open while it works and stops it at ten
 # minutes; a prompt is one request to its model.
@@ -134,6 +153,7 @@ _digits: dict[str, int] = {}  # the address a code was asked for -> how many dig
 _transport = None            # the tests put a stand-in service here (an httpx transport)
 _notice = ""                 # why this computer is no longer signed in, until the next sign-in
 _plan: dict = {}             # the plan as the service last said it, for one token (memory only: see plan)
+_paying: dict = {}           # {"token", "until"}: a payment page was opened for that token (see plan_due)
 
 
 class AccountError(Exception):
@@ -367,6 +387,8 @@ def _refusal(status: int, body, headers, *, signed: bool, what: str,
             _signed_out_by_service(token)
             return AccountError(SIGNED_OUT, "signed_out")
         return AccountError(FAILED)
+    if what in ("checkout", "portal"):                # buying or managing Waffler Plus (_billing_refusal)
+        return _billing_refusal(status, body, headers, token)
     if status == 402:
         if code == "month_used":
             return AccountError(PLUS_MONTH_USED, "month_used")
@@ -486,7 +508,7 @@ def status() -> dict:
             "device_id": str((s or {}).get("device_id") or ""),
             "notice": _notice if available and not s else "",
             **plan(), "plus_state": plus_state(), "plus_chosen": plus_chosen(),
-            "plus_usage": plus_usage()}
+            "plus_usage": plus_usage(), "billing": billing()}
 
 
 @_answers
@@ -712,9 +734,10 @@ def connector_off() -> dict:
 
 
 # ── Waffler Plus (the service's docs/HOSTED.md, "Waffler Plus (server side)") ─
-# An account is "free" or "plus". Plus is given by the owner by hand: nothing
-# here, and nothing in the page, offers it. With Plus, a dictation can be done
-# by the service (dictate): no model on this computer and no key.
+# An account is "free" or "plus". Plus is given by the owner by hand, or bought
+# on the payment provider's page when the service says it is on sale (billing_of;
+# checkout and manage, further down). With Plus, a dictation can be done by the
+# service (dictate): no model on this computer and no key.
 
 def _plan_of(answer: dict) -> tuple:
     """("plus", when it ends or None) or ("free", None), from GET /account.
@@ -751,6 +774,60 @@ def _usage_of(answer: dict) -> dict | None:
     out = {"seconds": seconds if minutes else None, "minutes_limit": minutes or None,
            "chars": chars if chars_cap else None, "chars_limit": chars_cap or None}
     return out if any(v is not None for v in out.values()) else None
+
+
+def _no_billing() -> dict:
+    """Not selling, and nothing to manage: what an older service (one that
+    sends no `billing`), a service that sends nonsense, and an account not
+    asked about yet all get."""
+    return {"selling": False, "plans": [], "manage": False, "renews": None, "sources": []}
+
+
+def _short(value, longest: int) -> str:
+    """`value` when it is a short plain string, one line with no control
+    characters; else ""."""
+    text = value.strip() if isinstance(value, str) else ""
+    return text if 0 < len(text) <= longest and text.isprintable() else ""
+
+
+def billing_of(answer) -> dict:
+    """The `billing` of GET /account, as the window may use it, from an
+    answer that may say anything:
+      {"selling": bool,                          # Plus is on sale (the owner's switch)
+       "plans": [{"id", "label"}],               # what can be bought: the service's own words
+       "manage": bool,                           # a subscription this account can manage
+       "renews": True | False | None,            # paid Plus renews by itself | is cancelled | none
+       "sources": [word]}                        # where the running Plus comes from ("owner", "stripe")
+    Anything missing or not as expected is the safe answer: not selling,
+    nothing to manage. A plan with an odd id or a label that is not a short
+    plain string is left out, and with no plan left nothing is on sale. The
+    price is only ever the service's label: nothing here writes one."""
+    raw = answer.get("billing") if isinstance(answer, dict) else None
+    if not isinstance(raw, dict):
+        return _no_billing()
+    plans, seen = [], set()
+    for row in raw.get("plans") if isinstance(raw.get("plans"), list) else []:
+        pid = row.get("id") if isinstance(row, dict) else None
+        label = _short(row.get("label") if isinstance(row, dict) else None, BILLING_LABEL_MAX)
+        if isinstance(pid, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", pid) and label and pid not in seen:
+            seen.add(pid)
+            plans.append({"id": pid, "label": label})
+    selling = raw.get("selling") is True and bool(plans)
+    sources = [w for w in raw.get("sources") if isinstance(w, str) and re.fullmatch(r"[a-z0-9_-]{1,20}", w)] \
+        if isinstance(raw.get("sources"), list) else []
+    return {"selling": selling, "plans": plans[:BILLING_PLANS_MAX] if selling else [],
+            "manage": raw.get("manage") is True,
+            "renews": raw["renews"] if isinstance(raw.get("renews"), bool) else None,
+            "sources": sources[:8]}
+
+
+def billing() -> dict:
+    """What the service last said of billing (billing_of) for the session in
+    use, kept with the plan; "not selling, nothing to manage" until it has
+    said. From memory: nothing is contacted."""
+    known = _plan_now()
+    kept = known.get("billing") if known else None
+    return billing_of({"billing": kept}) if isinstance(kept, dict) else _no_billing()
 
 
 def plus_usage() -> dict | None:
@@ -799,19 +876,23 @@ def refresh_plan() -> dict:
     name, until = _plan_of(answer)
     _plan.clear()
     _plan.update(token=token, plan=name, plus_until=until, reached=True, asked=time.monotonic(),
-                 usage=_usage_of(answer) if name == "plus" else None)
+                 usage=_usage_of(answer) if name == "plus" else None, billing=billing_of(answer))
     return {"ok": True, **plan()}
 
 
 def plan_due() -> bool:
     """Signed in, and the plan has not been asked for in the last
     PLAN_MAX_AGE_S? True at most once in that time: the caller then asks
-    (refresh_plan), on a thread of its own."""
+    (refresh_plan), on a thread of its own. While a payment page the person
+    was sent to is still likely to be open (PAYING_WINDOW_S after checkout or
+    manage opened one), PAYING_MAX_AGE_S is enough."""
     s = _session()
     if not s:
         return False
     now = time.monotonic()
-    if _plan.get("token") == s["token"] and now - _plan.get("asked", -PLAN_MAX_AGE_S) < PLAN_MAX_AGE_S:
+    paying = _paying.get("token") == s["token"] and now < _paying.get("until", 0.0)
+    limit = PAYING_MAX_AGE_S if paying else PLAN_MAX_AGE_S
+    if _plan.get("token") == s["token"] and now - _plan.get("asked", -PLAN_MAX_AGE_S) < limit:
         return False
     if _plan.get("token") != s["token"]:
         _plan.clear()
@@ -871,6 +952,16 @@ def _plan_is_free(token: str) -> None:
         _plan.clear()
         _plan["token"] = token
     _plan.update(plan="free", plus_until=None, reached=True)
+
+
+def _plan_stale(token: str | None) -> None:
+    """The service has just said something that shows what this computer
+    knows of the plan and of billing is out of date (Plus is not on sale any
+    more, the account has it already, there is no subscription): it is asked
+    again at the next chance (plan_due)."""
+    s = _session()
+    if token and s and s["token"] == token and _plan.get("token") == token:
+        _plan.pop("asked", None)
 
 
 def _dictate_refusal(status: int, body, token: str) -> AccountError:
@@ -1102,6 +1193,119 @@ def write(system, messages, *, max_tokens=None, effort=None, timeout: float = PL
     if not isinstance(answer.get("text"), str):
         raise AccountError(FAILED)
     return {"ok": True, "text": answer["text"]}
+
+
+# ── buying and managing Waffler Plus ────────────────────────────────────────
+# Both are pages of the payment provider, opened in the person's own browser:
+# the service makes one (a checkout for a plan it put on sale, or the billing
+# portal of an account that has a subscription) and answers with its address.
+# Waffler opens that address and nothing else, and only when it is the payment
+# provider's (_pay_link): it is never logged, and never handed to the window.
+# Back in Waffler, the plan is read again every few seconds for a while (see
+# plan_due), so Waffler Plus shows up as soon as the service has it.
+
+def _billing_refusal(status: int, body, headers, token: str | None) -> AccountError:
+    """An answer that is not 200 from POST /account/billing/checkout or
+    /account/billing/portal (a 401 is handled by _refusal), as one sentence.
+    The service's refusals carry a sentence to show ("detail") and a word
+    for the reason ("code"): the sentence is used when both are there, so
+    that a bare "Not Found" from a service without the route is not shown.
+    A word that means this computer is out of date makes the plan be read
+    again at the next chance."""
+    code = _word(body)
+    said = _detail(body) if code else ""
+    if status == 403 and code == "account_disabled":
+        return AccountError(DISABLED, "disabled")
+    if status == 403 and code == "selling_off":
+        _plan_stale(token)
+        return AccountError(said or SELLING_OFF, "selling_off")
+    if status == 409 and code == "already_plus":
+        _plan_stale(token)
+        return AccountError(said or ALREADY_PLUS, "already_plus")
+    if status == 404 and code == "no_subscription":
+        _plan_stale(token)
+        return AccountError(said or NO_SUBSCRIPTION, "no_subscription")
+    if status == 429:
+        return AccountError(said or _wait_sentence(headers), "too_many")
+    if status >= 500:
+        return AccountError(said or BILLING_BUSY, "billing_unavailable" if code == "billing_unavailable" else "busy")
+    return AccountError(said or FAILED, "refused")
+
+
+def _pay_link(url) -> bool:
+    """Whether a payment page the service answered with is one Waffler may
+    open: https, on stripe.com or link.com or a subdomain of either (never a
+    host that only ends in the same letters), on the usual port, with no
+    name or password in it, and nothing in it a browser and this check could
+    read differently (a space, a backslash, a control character, anything
+    but plain ASCII). A service that has been taken over could otherwise
+    send the person's browser anywhere, as if it were a checkout."""
+    if not isinstance(url, str) or not url.isascii() or len(url) > 4096 or re.search(r"[\s\\\x00-\x1f\x7f]", url):
+        return False
+    try:
+        got = urlsplit(url)
+        port = got.port                               # a port that is not a number raises
+    except ValueError:
+        return False
+    host = got.hostname or ""
+    if got.scheme != "https" or got.username is not None or got.password is not None or port not in (None, 443):
+        return False
+    # The host is the domain, or ordinary names (letters, digits and hyphens, none empty) before it.
+    return any(re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*" + re.escape(domain), host)
+               for domain in PAY_HOSTS)
+
+
+def _open_pay_page(url, token: str | None) -> None:
+    """Open the page in the person's browser, if it is a payment page
+    (_pay_link), and start the short while in which the plan is read often
+    (plan_due). Raises AccountError when it was not opened, and then
+    nothing was."""
+    if not isinstance(url, str) or not url:
+        raise AccountError(FAILED)
+    if not _pay_link(url):
+        raise AccountError(BAD_PAY_LINK, "bad_link")
+    import webbrowser
+    try:
+        opened = webbrowser.open(url, new=2)
+    except Exception:  # noqa: BLE001
+        opened = False
+    if not opened:
+        raise AccountError(NO_BROWSER, "no_browser")
+    if token:
+        _paying.clear()
+        _paying.update(token=token, until=time.monotonic() + PAYING_WINDOW_S)
+
+
+def _billing_post(path: str, what: str, body=None) -> dict:
+    """One signed POST that answers a payment page's address, which is then
+    opened. {"ok": True, "opened": True}; the address is not in the answer."""
+    s = _session()
+    answer = _request("POST", path, body=body, what=what, token=s["token"] if s else None)
+    _open_pay_page(answer.get("url"), s["token"] if s else None)
+    return {"ok": True, "opened": True}
+
+
+@_answers
+def checkout(plan) -> dict:
+    """Buy Waffler Plus: the service makes a checkout page for `plan` (one of
+    the ids the service put on sale, see billing_of) and the person's browser
+    is opened on it. {"ok": True, "opened": True}, or a refusal in one
+    sentence: not on sale, already Plus, asked too often, payments down. The
+    page the browser shows is the payment provider's: the card is typed
+    there, and Plus shows here once the service has been paid."""
+    if not server_url():
+        raise AccountError(NOT_AVAILABLE, "unavailable")
+    if not isinstance(plan, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", plan):
+        raise AccountError(FAILED, "refused")
+    return _billing_post("/account/billing/checkout", "checkout", {"plan": plan})
+
+
+@_answers
+def manage() -> dict:
+    """Manage the Waffler Plus subscription (change it, update the card,
+    cancel): the service makes a billing portal page and the person's browser
+    is opened on it. As checkout."""
+    return _billing_post("/account/billing/portal", "portal")
 
 
 # ── sync (src/meetings/sync.py does the work) ───────────────────────────────

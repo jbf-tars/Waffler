@@ -1337,8 +1337,10 @@ def _account_begin_sync(delay_s: float = 0.0) -> None:
 def _account_plan_soon() -> None:
     """Signed in, and the plan has not been read lately: ask the account
     service what it is (GET /account), in the background, and have the page
-    redraw if it changed. A Plus that ended, or one the owner has just
-    given, is seen within a few minutes. Never raises."""
+    redraw if it or the billing (what is on sale, a subscription to manage)
+    changed. A Plus that ended, or one the owner has just given, is seen
+    within a few minutes; one that was just bought or changed in the browser,
+    within seconds (src/account.py plan_due). Never raises."""
     try:
         acct = _account_mod()
         if not acct.plan_due():
@@ -1346,11 +1348,11 @@ def _account_plan_soon() -> None:
 
         def run():
             try:
-                before = acct.plan()
+                before = acct.plan(), acct.billing()
                 out = acct.refresh_plan()
                 if not out.get("ok"):
                     _log_to_file(f"[account] plan not read ({out.get('reason') or 'failed'})")
-                if acct.plan() != before:
+                if (acct.plan(), acct.billing()) != before:
                     _account_changed()
             except Exception as e:  # noqa: BLE001
                 _log_to_file(f"[account] plan: {type(e).__name__}")
@@ -1512,16 +1514,20 @@ class Api:
     def account_status(self) -> dict:
         """{"ok", "available", "signed_in", "email", "device_name",
         "device_id", "notice", "sync", "offer_dismissed", "plan",
-        "plus_until", "plus_state", "plus_chosen"}. Read from this
-        computer; nothing is contacted. `available` is False until an account
-        service is named. `offer_dismissed`: Home's card offering an account
-        was put away for good (account_offer_dismiss).
+        "plus_until", "plus_state", "plus_chosen", "plus_usage", "billing"}.
+        Read from this computer; nothing is contacted. `available` is False
+        until an account service is named. `offer_dismissed`: Home's card
+        offering an account was put away for good (account_offer_dismiss).
 
         `plan` is "free" or "plus" (Waffler Plus) and `plus_until` when a
         Plus ends, as the service last said; `plus_state` is where Plus
         stands ("ready", "offline", "signed_out", "ended", "unknown") and
-        `plus_chosen` whether it is the way dictation runs. The plan is
-        asked for again in the background when it is a few minutes old."""
+        `plus_chosen` whether it is the way dictation runs. `billing` is
+        what the service last said about buying and managing Plus (src/
+        account.py billing_of): {"selling", "plans": [{"id", "label"}],
+        "manage", "renews", "sources"}; from a service that says nothing it
+        is "not selling, nothing to manage". The plan is asked for again in
+        the background when it is a few minutes old."""
         out = _account_call("status", sync=True)
         try:
             out["offer_dismissed"] = self._load_settings_file().get("account_offer_dismissed") is True
@@ -1621,6 +1627,20 @@ class Api:
     def account_connector_off(self) -> dict:
         """Take the Claude link away: the connector shape, exists False."""
         return _account_call("connector_off")
+
+    def account_checkout(self, plan: str = "") -> dict:
+        """Buy Waffler Plus: `plan` is the id of one of the plans the status
+        says are on sale (billing.plans). The browser opens on the payment
+        provider's page, made by the account service; the answer is {"ok":
+        True, "opened": True} (never the address) or a refusal with one
+        sentence to show. Plus shows in the status once it is paid."""
+        return _account_call("checkout", plan)
+
+    def account_manage(self) -> dict:
+        """Manage the Waffler Plus subscription (change it, update the card,
+        cancel): the browser opens on the payment provider's page for it. As
+        account_checkout."""
+        return _account_call("manage")
 
     def account_sync_now(self) -> dict:
         """Sync the meetings with the account now, and wait for it:

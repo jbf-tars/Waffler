@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Callable, Iterable, List
 
 ALLOWED = frozenset({
+    "account_checkout",
     "account_connector",
     "account_connector_create",
     "account_connector_off",
@@ -29,6 +30,7 @@ ALLOWED = frozenset({
     "account_delete",
     "account_delete_start",
     "account_devices",
+    "account_manage",
     "account_offer_dismiss",
     "account_remove_device",
     "account_sign_out",

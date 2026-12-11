@@ -27,6 +27,13 @@ the model's text out; `write_reply` decides what is written). Each has a list
 of refusals, one per coming request (`None`: that one goes through), so a
 test can fail the second part of a meeting, or end the day's allowance
 part-way.
+
+Billing is opt-in, so that every other test meets a service from before it:
+`has_billing = True` adds the `billing` object to `GET /account` (`selling`,
+`sell_plans`, and `subscribe` / `cancel_subscription` decide what it says),
+and `POST /account/billing/checkout` and `/account/billing/portal` answer the
+payment provider's page for it (`checkout_url`, `portal_url`), or one of
+`billing_refusals`.
 """
 from __future__ import annotations
 
@@ -114,6 +121,16 @@ class FakeAccountServer:
         self.writes: list[dict] = []             # each request's JSON body
         self.write_refusals: list = []           # per coming request, as above
         self.write_reply = lambda body: "TITLE: Kitchen plans\n\n### Decisions\n- The cabinets arrive on the 14th."
+        # Billing: what is on sale, and a subscription that can be managed
+        self.has_billing = False                 # False: GET /account has no "billing" (an older service)
+        self.selling = False                     # the owner's switch
+        self.sell_plans = [{"id": "monthly", "label": "£2.99 a month"}, {"id": "yearly", "label": "£29.99 a year"}]
+        self.subscriptions: dict[str, bool] = {}   # email -> True: renews by itself; False: cancelled, runs to its end
+        self.checkout_url = "https://checkout.stripe.com/c/pay/cs_test_a1b2c3#fidkdWxOYHwnPyd1blpxYHZxWjA0"
+        self.portal_url = "https://billing.stripe.com/p/session/test_YWNjdF8xT"
+        self.billing_refusals: list = []         # per coming checkout or portal request: (status, detail, code, headers) or None
+        self.checkouts: list[dict] = []          # each checkout's JSON body
+        self.portals = 0                         # billing portals opened
         # The Vocabulary (GET and PUT /api/vocab): per account, a revision and
         # entries by word in any capitals, newest updated_at wins, a deleted
         # entry is a tombstone that wins by time too. `vocab_status`: answer
@@ -129,6 +146,24 @@ class FakeAccountServer:
 
     def end_plus(self, email: str) -> None:
         self.plans.pop(email, None)
+
+    def subscribe(self, email: str, until: str, renews: bool = True) -> None:
+        """What the payment provider's word to the service does: this account
+        has paid, so it has Plus until `until` (which a renewing one is read
+        again for) and a subscription to manage."""
+        self.plans[email] = until
+        self.subscriptions[email] = renews
+
+    def cancel_subscription(self, email: str) -> None:
+        """Cancelled in the billing portal: it runs to its end and no further."""
+        self.subscriptions[email] = False
+
+    def _billing(self, email: str) -> dict:
+        renews = self.subscriptions.get(email)
+        owner = email in self.plans and renews is None
+        return {"selling": self.selling, "plans": list(self.sell_plans) if self.selling else [],
+                "manage": renews is not None, "renews": renews,
+                "sources": ["stripe"] if renews is not None else ["owner"] if owner else []}
 
     def _plan(self, email: str) -> dict:
         if email not in self.plans:
@@ -269,7 +304,26 @@ class FakeAccountServer:
                 "usage": dict(self.month_usage), "devices": [self._device_view(s["device"], s is session)
                                          for s in self.sessions.values() if s["user"] == user],
                 "connector": {"exists": user in self.connectors},
-                "limits": {"max_upload_mb": 200, "max_dictate_seconds": 300.0, **self.month_limits}})
+                "limits": {"max_upload_mb": 200, "max_dictate_seconds": 300.0, **self.month_limits},
+                **({"billing": self._billing(session["email"])} if self.has_billing else {})})
+
+        if path in ("/account/billing/checkout", "/account/billing/portal") and method == "POST":
+            refusal = self.billing_refusals.pop(0) if self.billing_refusals else None
+            if refusal:
+                return self._refuse(*refusal)
+            if path.endswith("checkout"):
+                if not self.selling:
+                    return self._refuse(403, "Waffler Plus isn't on sale at the moment.", "selling_off")
+                if self._plan(session["email"])["plan"] == "plus":
+                    return self._refuse(409, "This account already has Waffler Plus.", "already_plus")
+                if body.get("plan") not in [p["id"] for p in self.sell_plans]:
+                    return self._refuse(400, "Choose one of the plans on offer.", "bad_plan")
+                self.checkouts.append(body)
+                return self._json(200, {"url": self.checkout_url}, {"Cache-Control": "no-store"})
+            if session["email"] not in self.subscriptions:
+                return self._refuse(404, "This account has no subscription to manage.", "no_subscription")
+            self.portals += 1
+            return self._json(200, {"url": self.portal_url}, {"Cache-Control": "no-store"})
 
         if path == "/api/dictate" and method == "POST":
             if self._plan(session["email"])["plan"] != "plus":   # before any of the body is read
