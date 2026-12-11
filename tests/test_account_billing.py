@@ -374,6 +374,8 @@ BAD = ["http://checkout.stripe.com/c/pay/x",                         # not encry
        "https://@stripe.com/",
        "https://evil.example\\@checkout.stripe.com/",                # a backslash: browsers and parsers disagree
        "https://evil.example/\\@stripe.com/", "https://evil.example#@stripe.com/",
+       'https://checkout.stripe.com/x"y', 'https://checkout.stripe.com/"; do shell script "x', "https://checkout.stripe.com/<x>",
+       "https://checkout.stripe.com/x`y",                           # nothing a script that opens addresses could misread
        "https://checkout.stripe.com:8443/", "https://checkout.stripe.com:80/", "https://checkout.stripe.com:abc/",
        "https://checkout.stripe.com./", "https://.stripe.com/",
        "https://example.com/", "https://account.wafflerai.com/connect/x/mcp", "https://127.0.0.1/", "https://[::1]/",

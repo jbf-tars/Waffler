@@ -1237,10 +1237,12 @@ def _pay_link(url) -> bool:
     open: https, on stripe.com or link.com or a subdomain of either (never a
     host that only ends in the same letters), on the usual port, with no
     name or password in it, and nothing in it a browser and this check could
-    read differently (a space, a backslash, a control character, anything
-    but plain ASCII). A service that has been taken over could otherwise
-    send the person's browser anywhere, as if it were a checkout."""
-    if not isinstance(url, str) or not url.isascii() or len(url) > 4096 or re.search(r"[\s\\\x00-\x1f\x7f]", url):
+    read differently, or that a script that opens addresses could take for
+    something else (a space, a backslash, a quote, an angle bracket, a
+    backtick, a control character, anything but plain ASCII). A service that
+    has been taken over could otherwise send the person's browser anywhere,
+    as if it were a checkout."""
+    if not isinstance(url, str) or not url.isascii() or len(url) > 4096 or re.search(r'[\s\\"<>`\x00-\x1f\x7f]', url):
         return False
     try:
         got = urlsplit(url)
