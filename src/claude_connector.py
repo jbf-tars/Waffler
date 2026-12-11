@@ -21,13 +21,25 @@ The meeting tool names match the Granola connector's, so "read my latest
 meeting" style prompts carry over. No third-party package is used: the
 protocol is small, and this has to start in a frozen build before any of
 the app's heavy imports.
+
+A meeting being recorded right now can be read too (get_current_meeting,
+and marked as such by the other meeting tools): this is a separate process
+from the Waffler that records, so it reads what that Waffler has stored so
+far, the transcript's lines, written down about every half minute while it
+records. The tools that only read open the database for reading alone
+(_OnlyReads), so Claude asking never changes it and never holds up a
+recording. The live words on the Meetings page are never stored
+(meetings/live.py), so they are not here.
 """
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
-from datetime import datetime
+import threading
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 try:
@@ -43,7 +55,8 @@ INSTRUCTIONS = (
     "Waffler holds the user's own recorded meetings and voice notes (AI-written notes, the notes "
     "they typed, and full transcripts: 'Me' is the user's microphone, 'Them' is audio from their "
     "computer) and their dictations (things they said and had typed into other apps). For 'my "
-    "latest meeting/note/recording' call get_latest_meeting. Use search_meetings to find meetings, "
+    "latest meeting/note/recording' call get_latest_meeting; for a meeting being recorded right "
+    "now, get_current_meeting gives what has been said so far. Use search_meetings to find meetings, "
     "get_meetings to read them, get_meeting_transcript when exact wording matters, and "
     "search_dictations or get_recent_dictations for things they dictated, and get_loose_ends for what "
     "they said they would do (their own promises, found by Waffler on their computer). To organise, "
@@ -66,11 +79,189 @@ NO_FOLDER = "There is no folder with that id. See list_meeting_folders."
 # ── the data ────────────────────────────────────────────────────────────────
 
 def _store():
+    """The meetings database as Waffler itself opens it: for the tools that
+    file and import, which change it."""
     try:
         from src.meetings.store import Store
     except ImportError:
         from meetings.store import Store
     return Store()
+
+
+class _OnlyReads:
+    """Put before Store (_reader): the meetings database opened to read it
+    and nothing else, with SQLite's mode=ro and query_only, so no tool that
+    reads can change it. Waffler recording a meeting at that moment is never
+    kept waiting: in a WAL database a reader never holds up the writer, and
+    this takes no write lock. Nothing is made, added or tidied when it opens
+    (Store's own opening adds columns, writes the built-in templates and
+    empties deleted meetings: that is Waffler's work)."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.audio_root = self.path.parent / "audio"
+        self._local = threading.local()
+        self._write = threading.RLock()
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        con = getattr(self._local, "con", None)
+        if con is None:
+            con = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5,
+                                  isolation_level=None)
+            try:
+                con.row_factory = sqlite3.Row
+                con.execute("PRAGMA query_only=ON")
+            except BaseException:
+                con.close()
+                raise
+            self._local.con = con
+        return con
+
+
+_READERS: dict = {}
+
+
+def _reader():
+    """The meetings database for a tool that only reads (_OnlyReads). Before
+    Waffler has made it, or while it lacks a column this Waffler reads (an
+    update not yet opened by Waffler), it is opened as Waffler opens it
+    (_store), as every tool did before: that makes it, or brings it up to date."""
+    try:
+        from src.meetings import paths, store as engine
+    except ImportError:
+        from meetings import paths, store as engine
+    path = paths.data_dir() / "meetings.db"
+    if path.is_file():
+        base = engine.Store
+        cls = _READERS.get(base) or _READERS.setdefault(base, type("Reader", (_OnlyReads, base), {}))
+        reader = cls(path)
+        try:
+            if all(column in reader._columns(table) for table, column, _d in base.COLUMNS):
+                return reader
+        except sqlite3.Error:
+            pass
+        reader.close()
+    return _store()
+
+
+def _waffler_open() -> bool | None:
+    """Is Waffler itself open on this computer? When it starts, Waffler
+    writes its process id into its one-copy lock file (src/single_instance.py).
+    This only reads that file and asks whether that process is there: the lock
+    itself is never touched, so a Waffler starting at that moment is never
+    refused. None when it can't be told (Windows keeps no such file)."""
+    if os.name == "nt":
+        return None
+    try:
+        pid = int(data_file("single-instance.lock").read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    if pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)                                 # signal 0: nothing is sent
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return False                                    # another account's process has that number now
+    except OSError:
+        return None
+    return True
+
+
+def _moment(iso):
+    try:
+        t = datetime.fromisoformat(str(iso).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
+def _recording(store) -> dict:
+    """{meeting id: how its recording stands} for every meeting Waffler marks
+    as being recorded (the recorder sets it when a recording starts and
+    changes it when it stops): {"live", "started", "so_far_s",
+    "written_to_s", "resumed", "problem"}. `so_far_s`: how long the meeting
+    has been recorded, earlier recordings of it included; `written_to_s`:
+    where its last stored line ends. `live` is False when Waffler is known
+    not to be open: it closed during the recording, and finishes the meeting
+    the next time it opens (meetings/service.py, _take_interrupted)."""
+    rows = store.db.execute(
+        "SELECT n.id, n.duration_s, n.error, s.n, s.offset_s, s.started_at FROM notes n "
+        "LEFT JOIN sessions s ON s.note_id=n.id AND s.ended_at IS NULL "
+        "WHERE n.status='recording' AND n.deleted=0 ORDER BY s.started_at").fetchall()
+    if not rows:
+        return {}
+    open_now = _waffler_open()
+    now = datetime.now(timezone.utc)
+    out = {}
+    for r in rows:
+        written = float(store.db.execute("SELECT coalesce(max(end_s), 0) FROM segments WHERE note_id=?",
+                                         (r["id"],)).fetchone()[0])
+        began = _moment(r["started_at"]) if r["started_at"] else None
+        so_far = float(r["duration_s"] or 0)
+        if began is not None:
+            so_far = float(r["offset_s"] or 0) + max(0.0, (now - began).total_seconds())
+        out[r["id"]] = {"live": open_now is not False, "started": str(r["started_at"] or ""),
+                        "so_far_s": max(so_far, written), "written_to_s": written,
+                        "resumed": (r["n"] or 1) > 1, "problem": str(r["error"] or "")}
+    return out
+
+
+def _clock(seconds: float) -> str:
+    m, s = divmod(int(max(0.0, seconds)), 60)
+    return f"{m:02d}:{s:02d}"
+
+
+def _minutes(seconds: float) -> str:
+    n = int(round(seconds / 60))
+    return "under a minute" if seconds < 60 else ("about 1 minute" if n == 1 else f"about {n} minutes")
+
+
+# What a meeting that is not finished says (_mark), in words Claude can pass on.
+STILL_RECORDING = ("Still being recorded: {so_far} so far. The transcript is what Waffler has written down so "
+                   "far, up to {reach} into the meeting. It writes the words down about every half minute "
+                   "while it records, so the last half minute or so may not be in yet: ask again for newer "
+                   "words. The notes are written, and the transcript tidied, only when the recording ends.")
+NOTHING_YET = ("Still being recorded: {so_far} so far. Nothing is written down yet. Words usually come about "
+               "half a minute in, while it records; with Waffler Plus, or when the transcription service "
+               "isn't answering, they are written down when the recording ends. The notes are written only then.")
+OLD_NOTES = " Its notes are from before this recording: they are written again when it ends."
+CLOSED_DURING = ("Waffler closed while this meeting was being recorded, and isn't open now. The transcript is "
+                 "what was written down before that. Waffler finishes the meeting (the rest of its words, "
+                 "then its notes) the next time it opens.")
+FINISHING = ("Waffler is still writing this meeting down: the rest of its words, then its notes. "
+             "Ask again in a minute or two.")
+
+
+def _mark(out: dict, note: dict, rec: dict | None) -> dict:
+    """A meeting that is not finished says so: being recorded now (with how
+    long so far and how far its transcript reaches), Waffler closed during its
+    recording, or its last words and notes still being written."""
+    if note.get("status") == "recording" and rec is not None:
+        if rec["live"]:
+            out.pop("duration_minutes", None)
+            out["recording"] = True
+            out["recorded_so_far_minutes"] = round(rec["so_far_s"] / 60, 1)
+            out["transcript_reaches_minutes"] = round(rec["written_to_s"] / 60, 1)
+            words = rec["written_to_s"] > 0
+            text = (STILL_RECORDING if words else NOTHING_YET).format(
+                so_far=_minutes(rec["so_far_s"]), reach=_clock(rec["written_to_s"]))
+            if rec["resumed"] and note.get("summary"):
+                text += OLD_NOTES
+            out["unfinished"] = text
+            if rec["problem"]:
+                out["problem"] = rec["problem"]
+        else:
+            out["recording"] = False
+            if "duration_minutes" in out:
+                out["duration_minutes"] = round(max(float(note.get("duration_s") or 0),
+                                                    rec["written_to_s"]) / 60, 1)
+            out["unfinished"] = CLOSED_DURING
+    elif note.get("status") == "processing":
+        out["unfinished"] = FINISHING
+    return out
 
 
 def _settings() -> dict:
@@ -107,7 +298,7 @@ def _local(iso: str) -> str:
         return str(iso or "")
 
 
-def _brief(n: dict) -> dict:
+def _brief(n: dict, rec: dict | None = None) -> dict:
     headers = [ln.lstrip("# ").strip() for ln in (n.get("summary") or n.get("preview") or "")
                .splitlines() if ln.startswith("#")]
     out = {"id": n["id"], "title": n["title"] or "Untitled", "meeting_at": _local(n["created_at"]),
@@ -116,11 +307,11 @@ def _brief(n: dict) -> dict:
         out["note_headers"] = headers
     if n.get("folder_id"):
         out["folder_id"] = n["folder_id"]
-    return out
+    return _mark(out, n, rec)
 
 
-def _full(store, note: dict) -> dict:
-    out = _brief(note)
+def _full(store, note: dict, rec: dict | None = None) -> dict:
+    out = _brief(note, rec)
     out["status"] = note["status"]
     out["ai_notes"] = note["summary"]
     out["my_notes"] = note["my_notes"]
@@ -133,94 +324,177 @@ def _who(source: str) -> str:
     return {"mic": "Me", "system": "Them"}.get(source, source)
 
 
+def _timed(store, note_id: str, since_s: float | None = None) -> list[str]:
+    """A transcript's lines with their times, "[MM:SS] Who: words"; with
+    `since_s`, only the lines that end at or after it."""
+    lines = []
+    for s in store.segments(note_id):
+        if since_s is not None and s["end_s"] < since_s:
+            continue
+        lines.append(f"[{_clock(s['start_s'])}] {s.get('who') or _who(s['source'])}: {s['text']}")
+    return lines
+
+
+def _newest(lines: list[str], limit: int) -> tuple[str, bool]:
+    """The lines as text, at most `limit` characters: the newest whole lines
+    when they are more. (text, whether earlier lines were left out)."""
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text, False
+    kept, size = [], 0
+    for line in reversed(lines):
+        if size + len(line) + 1 > limit:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    if not kept:                                        # one line longer than the whole page: its end
+        return lines[-1][-limit:], True
+    return "\n".join(reversed(kept)), True
+
+
 # ── the tools ───────────────────────────────────────────────────────────────
 
 def search_meetings(keywords=None, from_date=None, to_date=None, folder_id=None, limit=30):
-    store = _store()
-    limit = max(1, min(int(limit or 30), 100))
-    seen, rows = set(), []
-    for kw in (keywords or [""]):
-        for n in store.list_notes(query=kw or "", folder_id=folder_id, limit=limit,
-                                  from_date=from_date, to_date=to_date):
-            if n["id"] not in seen:
-                seen.add(n["id"])
-                rows.append(n)
-    rows.sort(key=lambda n: n["created_at"], reverse=True)
-    full = [store.get_note(n["id"]) for n in rows[:limit]]
-    return {"content_advisory": ADVISORY, "count": len(full), "meetings": [_brief(n) for n in full]}
+    with closing(_reader()) as store:
+        limit = max(1, min(int(limit or 30), 100))
+        seen, rows = set(), []
+        for kw in (keywords or [""]):
+            for n in store.list_notes(query=kw or "", folder_id=folder_id, limit=limit,
+                                      from_date=from_date, to_date=to_date):
+                if n["id"] not in seen:
+                    seen.add(n["id"])
+                    rows.append(n)
+        rows.sort(key=lambda n: n["created_at"], reverse=True)
+        recs = _recording(store)
+        full = [n for n in (store.get_note(n["id"]) for n in rows[:limit]) if n and not n["deleted"]]
+        return {"content_advisory": ADVISORY, "count": len(full),
+                "meetings": [_brief(n, recs.get(n["id"])) for n in full]}
 
 
 def get_latest_meeting(include_transcript=True):
-    store = _store()
-    rows = store.list_notes(limit=1)
-    if not rows:
-        return {"error": "There are no meetings yet."}
-    note = store.get_note(rows[0]["id"])
-    out = _full(store, note)
-    if include_transcript:
-        out["transcript"] = store.transcript_text(note["id"])
-    return {"content_advisory": ADVISORY, "meeting": out}
+    """The newest meeting; the one being recorded right now when there is
+    one, even if it was started long ago and resumed."""
+    with closing(_reader()) as store:
+        recs = _recording(store)
+        live = sorted((r["started"], nid) for nid, r in recs.items() if r["live"])
+        if live:
+            nid = live[-1][1]
+        else:
+            rows = store.list_notes(limit=1)
+            if not rows:
+                return {"error": "There are no meetings yet."}
+            nid = rows[0]["id"]
+        note = store.get_note(nid)
+        if not note or note["deleted"]:
+            return {"error": "There are no meetings yet."}
+        out = _full(store, note, recs.get(nid))
+        if include_transcript:
+            out["transcript"] = store.transcript_text(note["id"])
+        return {"content_advisory": ADVISORY, "meeting": out}
+
+
+# The most of a meeting being recorded that one answer carries: its newest words.
+CURRENT_MAX_CHARS = 40_000
+NOT_RECORDING = ("Nothing is being recorded on this computer right now. For the meeting recorded last, "
+                 "use get_latest_meeting.")
+
+
+def get_current_meeting(last_minutes=None):
+    """The meeting being recorded on this computer right now: what the user
+    typed and the transcript so far with times, newest last. None: says so.
+    `last_minutes` counts back from the newest words written down, not from
+    this moment: the last half minute or so is not written down yet, and
+    "what did they just say?" wants the newest words there are (each line
+    has its time, so how recent they are is plain)."""
+    since_min = None
+    if last_minutes is not None:
+        try:
+            since_min = float(last_minutes)
+        except (TypeError, ValueError):
+            return {"error": "last_minutes must be a number of minutes."}
+        if isinstance(last_minutes, bool) or since_min != since_min or since_min <= 0:
+            since_min = None                            # (NaN, nought or less: all of it)
+    with closing(_reader()) as store:
+        recs = _recording(store)
+        live = sorted((r["started"], nid) for nid, r in recs.items() if r["live"])
+        note = store.get_note(live[-1][1]) if live else None
+        if not note or note["deleted"]:
+            return {"recording": False, "message": NOT_RECORDING}
+        rec = recs[note["id"]]
+        out = _full(store, note, rec)
+        since = None
+        if since_min is not None:
+            since = max(0.0, rec["written_to_s"] - since_min * 60)
+            out["transcript_from"] = _clock(since)
+        text, cut = _newest(_timed(store, note["id"], since), CURRENT_MAX_CHARS)
+        out["transcript"] = text
+        if cut:
+            out["earlier_words_left_out"] = ("Only the newest words fit in one answer: get_meeting_transcript "
+                                             "with this id has the rest.")
+        return {"content_advisory": ADVISORY, "meeting": out}
 
 
 def get_meetings(meeting_ids):
-    store = _store()
-    found, missing = [], []
-    for mid in list(meeting_ids or [])[:10]:
-        note = store.get_note(str(mid))
-        if note and not note["deleted"]:
-            found.append(_full(store, note))
-        else:
-            missing.append(mid)
-    return {"content_advisory": ADVISORY, "meetings": found, "not_found": missing}
+    with closing(_reader()) as store:
+        recs = _recording(store)
+        found, missing = [], []
+        for mid in list(meeting_ids or [])[:10]:
+            note = store.get_note(str(mid))
+            if note and not note["deleted"]:
+                found.append(_full(store, note, recs.get(note["id"])))
+            else:
+                missing.append(mid)
+        return {"content_advisory": ADVISORY, "meetings": found, "not_found": missing}
 
 
 def get_meeting_transcript(meeting_id, offset=0, max_chars=40000, include_timestamps=False):
-    store = _store()
-    note = store.get_note(str(meeting_id))
-    if not note or note["deleted"]:
-        return {"error": "Meeting not found."}
-    if include_timestamps:
-        lines = []
-        for s in store.segments(note["id"]):
-            m, sec = divmod(int(s["start_s"]), 60)
-            lines.append(f"[{m:02d}:{sec:02d}] {s.get('who') or _who(s['source'])}: {s['text']}")
-        text = "\n".join(lines)
-    else:
-        text = store.transcript_text(note["id"])
-    max_chars = max(1000, min(int(max_chars or 40000), 200000))
-    offset = max(0, int(offset or 0))
-    page = text[offset:offset + max_chars]
-    if offset + max_chars < len(text) and "\n" in page[len(page) // 2:]:
-        page = page[:page.rindex("\n") + 1]            # end the page on a whole line
-    end = offset + len(page)
-    out = {"content_advisory": ADVISORY, "id": note["id"], "title": note["title"] or "Untitled",
-           "meeting_at": _local(note["created_at"]), "total_chars": len(text), "offset": offset,
-           "truncated": end < len(text), "transcript": page}
-    if end < len(text):
-        out["next_offset"] = end
-    if not text:
-        out["transcript_unavailable"] = ("recording_in_progress" if note["status"] == "recording"
-                                         else "no_transcript")
-    return out
+    with closing(_reader()) as store:
+        note = store.get_note(str(meeting_id))
+        if not note or note["deleted"]:
+            return {"error": "Meeting not found."}
+        if include_timestamps:
+            text = "\n".join(_timed(store, note["id"]))
+        else:
+            text = store.transcript_text(note["id"])
+        max_chars = max(1000, min(int(max_chars or 40000), 200000))
+        offset = max(0, int(offset or 0))
+        page = text[offset:offset + max_chars]
+        if offset + max_chars < len(text) and "\n" in page[len(page) // 2:]:
+            page = page[:page.rindex("\n") + 1]            # end the page on a whole line
+        end = offset + len(page)
+        out = {"content_advisory": ADVISORY, "id": note["id"], "title": note["title"] or "Untitled",
+               "meeting_at": _local(note["created_at"]), "total_chars": len(text), "offset": offset,
+               "truncated": end < len(text), "transcript": page}
+        if end < len(text):
+            out["next_offset"] = end
+        rec = _recording(store).get(note["id"]) if note["status"] == "recording" else None
+        if not text:
+            live = note["status"] == "recording" and (rec is None or rec["live"])
+            out["transcript_unavailable"] = "recording_in_progress" if live else "no_transcript"
+        return _mark(out, note, rec)
 
 
 def search_transcripts(keywords, meeting_ids=None, limit=20):
-    store = _store()
-    limit = max(1, min(int(limit or 20), 50))
-    seen, hits = set(), []
-    for kw in keywords or []:
-        for h in store.search_segments(str(kw), meeting_ids, limit):
-            if h["id"] not in seen:
-                seen.add(h["id"])
-                m, sec = divmod(int(h["start_s"]), 60)
-                hits.append({"meeting_id": h["note_id"], "title": h["title"] or "Untitled",
-                             "meeting_at": _local(h["created_at"]), "at": f"{m:02d}:{sec:02d}",
-                             "speaker": _who(h["source"]), "text": h["text"]})
-    return {"content_advisory": ADVISORY, "count": len(hits[:limit]), "passages": hits[:limit]}
+    with closing(_reader()) as store:
+        limit = max(1, min(int(limit or 20), 50))
+        live = {nid for nid, r in _recording(store).items() if r["live"]}
+        seen, hits = set(), []
+        for kw in keywords or []:
+            for h in store.search_segments(str(kw), meeting_ids, limit):
+                if h["id"] not in seen:
+                    seen.add(h["id"])
+                    hit = {"meeting_id": h["note_id"], "title": h["title"] or "Untitled",
+                           "meeting_at": _local(h["created_at"]), "at": _clock(h["start_s"]),
+                           "speaker": _who(h["source"]), "text": h["text"]}
+                    if h["note_id"] in live:
+                        hit["recording"] = True             # said in the meeting being recorded now
+                    hits.append(hit)
+        return {"content_advisory": ADVISORY, "count": len(hits[:limit]), "passages": hits[:limit]}
 
 
 def list_meeting_folders():
-    return {"folders": _store().folders()}
+    with closing(_reader()) as store:
+        return {"folders": store.folders()}
 
 
 # ── the tools that organise (the account service's, word for word) ──────────
@@ -423,7 +697,8 @@ def _still_there():
     on its own look-round (every ten minutes at most, and not while it is
     closed), so a dictation or meeting the user has deleted can still be named
     there: what was deleted is never given out here. Returns a function
-    (kind, id) -> bool; anything that cannot be read counts as deleted."""
+    (kind, id) -> bool, with .close() for the database it opened; anything
+    that cannot be read counts as deleted."""
     ids = {h.get("id") for h in _history()}
     box, notes = [], {}
 
@@ -433,12 +708,17 @@ def _still_there():
         if sid not in notes:
             try:
                 if not box:
-                    box.append(_store())
+                    box.append(_reader())
                 note = box[0].get_note(str(sid))
                 notes[sid] = bool(note) and not note.get("deleted")
             except Exception:  # noqa: BLE001 - not readable: not given out
                 notes[sid] = False
         return notes[sid]
+
+    def close() -> None:
+        while box:
+            box.pop().close()
+    check.close = close
     return check
 
 
@@ -506,6 +786,7 @@ def get_loose_ends(state="open", from_date=None, to_date=None, limit=50):
         out.append(row)
         if len(out) >= limit:
             break
+    there.close()
     reply = {"content_advisory": ADVISORY, "count": len(out), "loose_ends": out}
     if left_out:
         reply["note"] = (f"{left_out} promise(s) from dictations were left out: the user keeps Claude out of "
@@ -526,19 +807,28 @@ TOOLS = [
      "Find the user's recorded meetings and voice notes, newest first. keywords: words to look for "
      "in titles, notes and transcripts; entries are alternatives (OR), words within one entry must "
      "all appear. from_date / to_date: ISO dates (YYYY-MM-DD). Returns titles, dates, ids and note "
-     "headings, not the content: read a meeting with get_meetings.",
+     "headings, not the content: read a meeting with get_meetings. A meeting being recorded right "
+     "now is marked \"recording\": true.",
      _obj({"keywords": _STRS, "from_date": _STR, "to_date": _STR, "folder_id": _STR, "limit": _INT})),
     (get_latest_meeting,
      "The user's most recent meeting or voice note: AI notes, typed notes and (by default) the "
-     "full transcript. Use this for 'my latest meeting', 'what I just recorded'.",
+     "full transcript. Use this for 'my latest meeting', 'what I just recorded'. If a meeting is "
+     "being recorded right now, it is that one, marked \"recording\": true, with its words so far.",
      _obj({"include_transcript": _BOOL})),
+    (get_current_meeting,
+     "The meeting being recorded on this computer right now, if any: how long it has run, the notes "
+     "the user has typed, and the transcript so far with times, newest last (written down about "
+     "every half minute; the AI notes come only when it ends). Use for 'what did they just say', "
+     "'sum up the meeting so far'. last_minutes: only the newest N minutes of the transcript so far.",
+     _obj({"last_minutes": _NUM})),
     (get_meetings,
      "Read one or more meetings by id (max 10): the AI-written notes, the notes the user typed, "
      "date and length. No transcript: use get_meeting_transcript for that.",
      _obj({"meeting_ids": _STRS}, ["meeting_ids"])),
     (get_meeting_transcript,
      "The verbatim transcript of one meeting. 'Me' is the user's microphone, 'Them' is audio from "
-     "their computer ('Speaker 1', 'Speaker 2' or a name when Waffler told voices apart). Long transcripts come in pages: pass next_offset as offset to continue.",
+     "their computer ('Speaker 1', 'Speaker 2' or a name when Waffler told voices apart). Long transcripts come in pages: pass next_offset as offset to continue. "
+     "For a meeting still being recorded it is the words so far.",
      _obj({"meeting_id": _STR, "offset": _INT, "max_chars": _INT, "include_timestamps": _BOOL},
           ["meeting_id"])),
     (search_transcripts,

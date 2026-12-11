@@ -72,7 +72,8 @@ def test_handshake_lists_the_tools_and_ignores_notifications(home):
     assert init["capabilities"] == {"tools": {}}
     assert init["serverInfo"]["name"] == "waffler"
     names = [t["name"] for t in replies[2]["result"]["tools"]]
-    assert names == ["search_meetings", "get_latest_meeting", "get_meetings", "get_meeting_transcript",
+    assert names == ["search_meetings", "get_latest_meeting", "get_current_meeting", "get_meetings",
+                     "get_meeting_transcript",
                      "search_transcripts", "list_meeting_folders", "create_meeting_folder",
                      "rename_meeting_folder", "move_meetings_to_folder", "import_meeting",
                      "get_recent_dictations", "search_dictations", "get_loose_ends"]
