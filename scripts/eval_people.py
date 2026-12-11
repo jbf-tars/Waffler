@@ -131,8 +131,6 @@ def cmd_run(args) -> dict:
 
 def cmd_calibrate(args) -> dict:
     """Scores of each meeting's speakers against the prints known before it."""
-    from src.meetings import people_memory as PM, speakers as S
-    from src.meetings.store import Store
     emb = get_embedder(args.embedder, args.cache)
     pairs = []                                          # (score, same, seconds, best-of-meeting)
     for folder in args.dir:
