@@ -4,8 +4,9 @@ Settings, Account says "Waffler Plus" in one quiet line; Keys and providers
 gains a third card above the other two, selectable like them. For a free or
 signed-out account neither exists in the page at all: the page as written
 (ui/index.html) says nothing of Plus, and what the scripts add is added only
-for a signed-in account whose plan is "plus". Nothing anywhere offers to sell
-it: Plus is given by the owner by hand.
+for a signed-in account whose plan is "plus". Settings, Account offers to sell
+it only when the account service says it is on sale (the one row that
+tests/test_account_billing_ui.py covers); nothing else does.
 
 The page's decisions are functions in ui/logic.js (run in Node); the card is
 drawn by ui/howitruns.js, run here in Node against a small stand-in for the
@@ -165,11 +166,19 @@ def test_a_plus_dictation_needs_no_key_and_no_model_to_start(server, monkeypatch
 
 def test_the_page_as_written_has_nothing_about_plus():
     html = read("index.html")
-    assert "Plus" not in html and "hirPlus" not in html and "acctPlan" not in html
+    assert "Plus" not in html and "hirPlus" not in html and "acctPlan" not in html and "acctBilling" not in html
     assert not re.search(r"\bplus\b", html.replace("#i-plus", ""), flags=re.I), "but for the + icon"
-    # Nothing in the window sells it, to anyone.
+    # Nothing in the window sells it, to anyone, but the one row of Settings,
+    # Account that the account service switches on (tests/test_account_billing_ui.py):
+    # that code is cut out here, and what is left never speaks of selling.
+    billing = {"logic.js": r"const BILLING_TEXT = \{.*?function accountPayWaiting\(.*?\n  \}\n",
+               "account.js": r"function drawBilling\(.*?async function manageSubscription\(\) \{.*?\n  \}\n"}
     for name in ("logic.js", "howitruns.js", "account.js"):
         src = code_only(read(name))
+        if name in billing:
+            left = re.sub(billing[name], "", src, flags=re.S)
+            assert len(left) < len(src), f"{name}: the billing code is not where this test looks for it"
+            src = left
         for at in [m.start() for m in re.finditer(r"Waffler Plus", src)]:
             near = src[max(0, at - 200):at + 200].lower()
             assert not any(word in near for word in SELLING if word != "$"), name   # "$" is JavaScript's own

@@ -5,7 +5,10 @@
 // the private link that lets Claude read the meetings, Sign out and Delete my
 // account. The same sign-in fields are the optional last screen of first-run
 // setup (index.html #obStepAccount; app.js wizShowStep), and Home offers an
-// account once, on a card that can be put away for good.
+// account once, on a card that can be put away for good. When the service is
+// selling Waffler Plus, one more row in the account card buys it (or, for an
+// account with a subscription, manages it) on the payment provider's own page,
+// in the person's browser.
 // Python: Api.account_* (app.py, src/account.py). The small decisions (what a
 // line says, which buttons show) are in logic.js.
 (function () {
@@ -23,6 +26,11 @@
   let deleteStep = 'ask'; // Delete my account: 'ask', then 'code' (emailed) or 'word' (an older service)
   let deleteDigits = null;   // how long that code is
   let settingsFlow = null;
+  let paying = null;      // {kind: 'checkout' | 'portal', since: ms}: the browser is open on a payment page
+  let payTimer = null;    // looks at the account every ACCOUNT_PAY_POLL_MS while `paying`
+  let billingButtons = []; // the buttons of the Waffler Plus row, while there is one
+  let billingKey = '';    // which buttons those are (kind, ids and words)
+  let billingBusy = false; // a call for one of them is on its way
 
   const open = () => $('secAccount') && !$('secAccount').hidden;
   function say(id, text) { const el = $(id); el.textContent = text || ''; el.hidden = !text; }
@@ -143,6 +151,7 @@
       drawSync();
     }
     drawPlan(s);
+    drawBilling(s);
     if (window.wafflerPlusChanged) window.wafflerPlusChanged(s);   // Keys and providers: its third card
     if (window.wizAccountChanged) window.wizAccountChanged(s);     // setup, still on its first screen
     drawOffer();
@@ -164,6 +173,114 @@
     L.accountUsageLines(s).forEach((t) => {      // this month's use, quieter lines under it
       const d = document.createElement('div'); d.className = 'acct-use'; d.textContent = t; plan.append(d);
     });
+  }
+
+  // Waffler Plus, bought or managed: one row at the end of the account card
+  // (logic.js accountBillingView), made here and taken away like the plan line
+  // above. When the service is not selling Plus and the account has no
+  // subscription to manage, the page has no such row at all. Its buttons carry
+  // the service's own words for each plan (a price is never written in this
+  // page) and ask Python (account_checkout, account_manage), which opens the
+  // payment provider's page in the person's browser. The row then says so, and
+  // the window looks at the account again whenever it gets the focus back and
+  // every 15 seconds for ten minutes while Settings, Account is open: the plan
+  // is read afresh in that time (src/account.py plan_due), so Plus shows up
+  // here once it is paid.
+  function drawBilling(s) {
+    if (paying && (!L.accountPayWaiting(paying.since) || L.accountView(s) !== 'in')) stopPaying();
+    if (paying && paying.kind === 'checkout' && L.accountHasPlus(s)) {      // it is paid
+      stopPaying();
+      showToast('You have Waffler Plus now.', 'success', 5000);
+    }
+    const v = L.accountBillingView(s, paying && paying.kind);
+    let row = $('acctBilling');
+    if (!v) { if (row) row.remove(); billingButtons = []; billingKey = ''; return; }
+    if (!row) {
+      row = document.createElement('div'); row.id = 'acctBilling'; row.className = 'row';
+      row.setAttribute('role', 'group'); row.setAttribute('aria-labelledby', 'acctBillingTitle');
+      const main = document.createElement('div'); main.className = 'row-main';
+      const title = document.createElement('div'); title.id = 'acctBillingTitle'; title.className = 'row-t';
+      const text = document.createElement('div'); text.id = 'acctBillingText'; text.className = 'row-d';
+      text.setAttribute('role', 'status');
+      main.append(title, text); row.append(main);
+      $('acctWho').closest('.sheet').append(row);
+      billingKey = '';
+    }
+    $('acctBillingTitle').textContent = v.title;
+    $('acctBillingText').textContent = v.text;
+    const key = JSON.stringify([v.kind, v.buttons.map((b) => [b.id, b.label])]);
+    if (key === billingKey) return;                  // the same buttons: left alone, so a focused one stays focused
+    billingKey = key;
+    billingButtons.forEach((b) => b.remove());
+    const old = $('acctBillingChoices');
+    if (old) old.remove();
+    // The choices of a purchase sit under what it says, as the sign-in fields do (a sentence and two
+    // prices need the whole width); one button to manage it sits at the end of the row, like every other.
+    let into = row;
+    if (v.kind === 'buy') {
+      into = document.createElement('div'); into.id = 'acctBillingChoices'; into.className = 'tx-add';
+      $('acctBillingText').after(into);
+    }
+    billingButtons = v.buttons.map((b) => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'btn btn-sm ' + (v.kind === 'buy' ? 'btn-pri' : 'btn-sec');
+      button.textContent = b.label; button.setAttribute('aria-label', b.aria);
+      button.disabled = billingBusy;
+      button.addEventListener('click', () => (v.kind === 'buy' ? buy(b.id) : manageSubscription()));
+      into.append(button);
+      return button;
+    });
+  }
+
+  function startPaying(kind) {
+    paying = { kind, since: Date.now() };
+    if (!payTimer) payTimer = window.setInterval(payTick, L.ACCOUNT_PAY_POLL_MS);
+    if (status) drawBilling(status);
+  }
+
+  function stopPaying() {
+    paying = null;
+    if (payTimer) { window.clearInterval(payTimer); payTimer = null; }
+  }
+
+  function payTick() {
+    if (!paying || !L.accountPayWaiting(paying.since)) { stopPaying(); if (status) drawBilling(status); return; }
+    if (open()) refresh();
+  }
+
+  function setBillingBusy(on) {
+    billingBusy = on;
+    billingButtons.forEach((b) => { b.disabled = on; });
+  }
+
+  // While a call for one of the row's buttons runs, none of them can be pressed.
+  async function billingCall(name, ...args) {
+    say('acctInError', '');
+    setBillingBusy(true);
+    try { return await call(name, ...args); } finally { setBillingBusy(false); }
+  }
+
+  // A refusal says why in the account's error line, and in a message too (the
+  // line is at the foot of the page, which may be out of sight). One that shows
+  // this window is out of date (Plus is paid for already, or is not on sale any
+  // more, or there is no subscription) has the account looked at again.
+  function billingRefused(r) {
+    refused(r);
+    if (r && r.reason === 'signed_out') return;
+    showToast((r && r.error) || FAILED, 'error');
+    if (r && ['already_plus', 'selling_off', 'no_subscription'].includes(r.reason)) refresh();
+  }
+
+  async function buy(plan) {
+    if (billingBusy) return;
+    const r = await billingCall('account_checkout', plan);
+    if (r.ok) startPaying('checkout'); else billingRefused(r);
+  }
+
+  async function manageSubscription() {
+    if (billingBusy) return;
+    const r = await billingCall('account_manage');
+    if (r.ok) startPaying('portal'); else billingRefused(r);
   }
 
   function drawSync() {
@@ -494,6 +611,8 @@
     });
     // Settings' footer line and Home's card need to know before Account is opened.
     window.addEventListener('pywebviewready', refresh);
+    // Back from the browser, where Waffler Plus was bought or changed: look again at once.
+    window.addEventListener('focus', () => { if (paying && open()) refresh(); });
   });
 
   // app.js's showSettingsSection calls this when Account opens.

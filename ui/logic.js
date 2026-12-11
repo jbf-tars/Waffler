@@ -3374,27 +3374,40 @@
   }
 
   // ══ Waffler Plus ═════════════════════════════════════════════════════════
-  // `acct` is Api.account_status(). Plus is given to an account by hand and
-  // is never offered here: an account that does not have it (free, signed
-  // out, or on a service from before Plus) sees nothing of it anywhere.
+  // `acct` is Api.account_status(). Plus is given to an account by hand, or
+  // bought when the service says it is on sale (`acct.billing`, below: the
+  // service's own switch). An account that does not have it (free, signed
+  // out, or on a service from before Plus) sees nothing of it anywhere,
+  // unless the service is selling it: then, and only then, Settings, Account
+  // has one row that offers it (accountBillingView).
   function accountHasPlus(acct) {
     return accountView(acct) === 'in' && acct.plan === 'plus';
   }
 
-  // Settings, Account: one quiet line, or '' (no line at all).
+  // Settings, Account: one quiet line, or '' (no line at all). A Plus the
+  // service says renews by itself says when; any other says when it ends
+  // (a subscription that was cancelled, or Plus given with an end).
   const PLAN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function _planEnd(acct) {
+    const end = acct && acct.plus_until ? new Date(acct.plus_until) : null;
+    return end && !isNaN(end.getTime()) ? end : null;
+  }
+  function _planDate(end, now) {      // "31 Jan"; the year too when it is nearly a year or more away
+    const far = end.getTime() - (now == null ? Date.now() : now) > 330 * 86400000;
+    return `${end.getDate()} ${PLAN_MONTHS[end.getMonth()]}${far ? ' ' + end.getFullYear() : ''}`;
+  }
   function accountPlanLine(acct, now) {
     if (!accountHasPlus(acct)) return '';
-    const end = acct.plus_until ? new Date(acct.plus_until) : null;
-    if (!end || isNaN(end.getTime())) return 'Waffler Plus';
-    const far = end.getTime() - (now == null ? Date.now() : now) > 330 * 86400000;
-    return `Waffler Plus until ${end.getDate()} ${PLAN_MONTHS[end.getMonth()]}${far ? ' ' + end.getFullYear() : ''}`;
+    const end = _planEnd(acct);
+    if (!end) return 'Waffler Plus';
+    const renews = !!acct.billing && acct.billing.renews === true;
+    return `Waffler Plus${renews ? ', renews' : ' until'} ${_planDate(end, now)}`;
   }
 
   // Settings, Account, under that line: this month's use, as lines (maybe
   // none). `acct.plus_usage` is {seconds, minutes_limit, chars, chars_limit},
   // each a number or null (src/account.py). Nothing is shown that was not
-  // sent: no limit, no line. Plus is never offered here.
+  // sent: no limit, no line.
   function accountUsageLines(acct) {
     const u = accountHasPlus(acct) && acct.plus_usage;
     if (!u || typeof u !== 'object') return [];
@@ -3419,6 +3432,72 @@
     if (!accountHasPlus(acct)) return null;
     return { label: 'Waffler Plus', helper: 'No key. No download.',
       state: PLUS_STATES[acct.plus_state] || 'Ready', chosen: acct.plus_chosen === true };
+  }
+
+  // Settings, Account: the one row that buys Waffler Plus, or manages the
+  // subscription (account.js drawBilling). `acct.billing` is what the service
+  // last said (src/account.py billing_of): {selling, plans: [{id, label}],
+  // manage, renews, sources}. From an older service it is missing, and a
+  // missing or odd one means "not selling, nothing to manage": no row, the
+  // page as it was. What a plan costs is only ever the service's own label
+  // ("£2.99 a month"): no price is written in this page.
+  //   null: no row. Else {kind: 'buy' | 'manage', title, text, buttons:
+  //   [{id, label, aria}]}. `waiting` is 'checkout' or 'portal' while the
+  //   browser is open on the payment provider's page, and changes what the
+  //   row says; the button for that stays, to open the page again.
+  const BILLING_TEXT = {
+    buy: 'No setup. Speech and AI on Waffler’s service, up to 10 hours a month.',
+    buyWaiting: 'Finish in your browser. Waffler Plus shows here once it’s paid.',
+    manage: 'Update your card or cancel, in your browser.',
+    manageWaiting: 'Opened in your browser. Changes show here when you come back.',
+    cancelled: 'Cancelled. Waffler Plus will not renew.',
+  };
+  const BILLING_MANAGE = 'Manage subscription';
+  const BILLING_PLANS_MAX = 4;                      // src/account.py BILLING_PLANS_MAX
+  const BILLING_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  const BILLING_LABEL_MAX = 40;                     // src/account.py BILLING_LABEL_MAX
+  function _billingPlans(b) {
+    const seen = new Set(), out = [];
+    (Array.isArray(b.plans) ? b.plans : []).forEach((p) => {
+      const label = p && typeof p.label === 'string' ? p.label.trim() : '';
+      if (!p || typeof p.id !== 'string' || !BILLING_ID.test(p.id) || seen.has(p.id)
+          || !label || label.length > BILLING_LABEL_MAX) return;
+      seen.add(p.id);
+      out.push({ id: p.id, label });
+    });
+    return out.slice(0, BILLING_PLANS_MAX);
+  }
+  function accountBillingView(acct, waiting, now) {
+    if (accountView(acct) !== 'in') return null;
+    const b = acct.billing && typeof acct.billing === 'object' ? acct.billing : {};
+    // A subscription can always be managed (and so cancelled), whether or not
+    // Plus is on sale: that is the service's `manage`, never `selling`.
+    if (b.manage === true) {
+      let text = BILLING_TEXT.manage;
+      if (accountHasPlus(acct) && b.renews === false) {
+        const end = _planEnd(acct);
+        text = end ? `Cancelled. Waffler Plus ends on ${_planDate(end, now)}.` : BILLING_TEXT.cancelled;
+      }
+      if (waiting === 'portal') text = BILLING_TEXT.manageWaiting;
+      return { kind: 'manage', title: PLUS_NAME, text,
+               buttons: [{ id: 'manage', label: BILLING_MANAGE, aria: BILLING_MANAGE }] };
+    }
+    const plans = _billingPlans(b);
+    if (accountHasPlus(acct) || b.selling !== true || !plans.length) return null;
+    return { kind: 'buy', title: PLUS_NAME,
+             text: waiting === 'checkout' ? BILLING_TEXT.buyWaiting : BILLING_TEXT.buy,
+             buttons: plans.map((p) => ({ id: p.id, label: p.label, aria: `Get ${PLUS_NAME}, ${p.label}` })) };
+  }
+
+  // While the browser is open on a payment page the window looks again at the
+  // account when it gets the focus back, and every ACCOUNT_PAY_POLL_MS for
+  // ACCOUNT_PAY_WAIT_MS, if Settings, Account is open.
+  const ACCOUNT_PAY_POLL_MS = 15000;
+  const ACCOUNT_PAY_WAIT_MS = 10 * 60 * 1000;
+  function accountPayWaiting(since, now) {
+    const at = Number(since);
+    if (!isFinite(at) || at <= 0) return false;
+    return (now == null ? Date.now() : now) - at < ACCOUNT_PAY_WAIT_MS;
   }
 
   // ══ Where what you say goes: the words that say so ═══════════════════════
@@ -3753,6 +3832,7 @@
     COLLAPSE_OVER, COLLAPSE_SHOW, COLLAPSE_MIN, COLLAPSE_MAX, collapseView,
     searchMarks, searchCount, isFindKey, enterRunsDefault, copyWorked, platformText,
     accountHasPlus, accountPlanLine, accountUsageLines, plusCardView, privacyWay, privacyText,
+    accountBillingView, accountPayWaiting, ACCOUNT_PAY_POLL_MS, ACCOUNT_PAY_WAIT_MS,
     accountView, accountDigits, accountCode, accountCodeReady, accountCodeLabel, accountCodeExample, accountBadCode, accountAgo, accountSyncLine, accountDeviceLine, accountClaudeView,
     ACCOUNT_RESEND_S, accountCodeLine, accountResendView, accountSignedInLine,
     accountSetupOffered, accountOfferView, accountDeleteStep, accountDeleteReady, accountConfirm,
