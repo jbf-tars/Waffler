@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import sys
 import threading
 from contextlib import closing
@@ -145,19 +146,73 @@ def _reader():
     return _store()
 
 
+LOCK_SLACK_S = 2.0      # _waffler_open: a process started this long after its lock was written is not its writer
+
+
+def _process_started(pid: int) -> float | None:
+    """When process `pid` started (seconds since 1970), or None when that
+    can't be told here. Reads the system's process table only: macOS through
+    sysctl (KERN_PROC_PID, the start time kinfo_proc begins with), Linux
+    through /proc. Never raises."""
+    try:
+        if sys.platform == "darwin":
+            import ctypes
+            import ctypes.util
+            import struct
+            libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.dylib", use_errno=True)
+            libc.sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                                    ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+            libc.sysctl.restype = ctypes.c_int
+            mib = (ctypes.c_int * 4)(1, 14, 1, pid)              # CTL_KERN, KERN_PROC, KERN_PROC_PID
+            buf = ctypes.create_string_buffer(1024)              # a kinfo_proc is 648 bytes
+            size = ctypes.c_size_t(ctypes.sizeof(buf))
+            if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value < 16:
+                return None                                      # (no such process: nothing comes back)
+            seconds, micro = struct.unpack_from("=qi", buf.raw, 0)   # kp_proc.p_starttime, a timeval
+            return seconds + micro / 1e6 if seconds > 0 else None
+        if sys.platform.startswith("linux"):
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            boot = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                        if line.startswith("btime "))
+            return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")   # field 22: start, in ticks since boot
+    except Exception:  # noqa: BLE001 - can't be told
+        return None
+    return None
+
+
 def _waffler_open() -> bool | None:
     """Is Waffler itself open on this computer? When it starts, Waffler
     writes its process id into its one-copy lock file (src/single_instance.py).
     This only reads that file and asks whether that process is there: the lock
     itself is never touched, so a Waffler starting at that moment is never
-    refused. None when it can't be told (Windows keeps no such file)."""
+    refused. None when it can't be told (Windows keeps no such file).
+
+    The file keeps the number after that Waffler has gone, and the number is
+    given to another process sooner or later: a process that started after
+    the file was written is not the Waffler that wrote it. Only a plain file
+    is read, without waiting, and only its start (security review, 11 Dec
+    2026: a number past a C int made os.kill raise OverflowError, and a named
+    pipe in the lock's place held every reading tool up for ever)."""
     if os.name == "nt":
         return None
     try:
-        pid = int(data_file("single-instance.lock").read_text(encoding="utf-8").split()[0])
-    except (OSError, ValueError, IndexError):
+        fd = os.open(data_file("single-instance.lock"), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
         return None
-    if pid <= 0:
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        head = os.read(fd, 64)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        pid = int(head.decode("ascii", "replace").split()[0])
+    except (ValueError, IndexError):
+        return None
+    if not 0 < pid < 2 ** 31:
         return None
     try:
         os.kill(pid, 0)                                 # signal 0: nothing is sent
@@ -165,8 +220,11 @@ def _waffler_open() -> bool | None:
         return False
     except PermissionError:
         return False                                    # another account's process has that number now
-    except OSError:
+    except (OSError, OverflowError):
         return None
+    began = _process_started(pid)
+    if began is not None and began > info.st_mtime + LOCK_SLACK_S:
+        return False                                    # that number is another process's now: Waffler has gone
     return True
 
 

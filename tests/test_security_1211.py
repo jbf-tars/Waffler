@@ -76,3 +76,64 @@ def test_a_model_swapped_after_its_digest_was_taken_is_never_the_one_parsed(no_o
     swapped = V.OnnxEmbedder(OL.Session(other)).embed(_tone())
     assert not np.allclose(want, swapped, atol=1e-3)                 # the two models tell apart
     assert np.allclose(emb.embed(_tone()), want, atol=1e-5)
+
+
+# ── Claude reading a meeting being recorded: is Waffler still open? ─────────
+
+def _sleeper():
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+
+@posix_only
+def test_a_process_number_reused_after_waffler_closed_does_not_make_a_meeting_live(home):
+    """The lock file keeps the number of the Waffler that wrote it after that
+    Waffler has gone; once another process has that number, Waffler was taken
+    to be open, and a recording it was cut off from was "still being
+    recorded" (for ever longer), and the latest meeting. A process that
+    started after the lock was written is not the Waffler that wrote it."""
+    lock = home["data"] / "single-instance.lock"
+    other = _sleeper()
+    try:
+        lock.write_text(f"{other.pid}\n", encoding="utf-8")
+        hour_ago = time.time() - 3600                             # Waffler wrote it an hour ago, then quit
+        os.utime(lock, (hour_ago, hour_ago))
+        assert cc._waffler_open() is False
+        assert call("get_current_meeting")[0] == {"recording": False, "message": cc.NOT_RECORDING}
+        m = call("get_latest_meeting")[0]["meeting"]
+        assert m["id"] == home["live"] and m["recording"] is False and m["unfinished"] == cc.CLOSED_DURING
+    finally:
+        other.kill()
+        other.wait()
+    # The Waffler that wrote the lock (this process stands in for it) is still open.
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    assert cc._waffler_open() is True
+
+
+@posix_only
+def test_a_lock_file_number_too_large_for_a_process_breaks_nothing(home):
+    """os.kill raises OverflowError (not OSError) for a number past a C int:
+    every tool that reads meetings failed while a meeting was marked as
+    being recorded."""
+    (home["data"] / "single-instance.lock").write_text("99999999999999999999\n", encoding="utf-8")
+    assert cc._waffler_open() is None                              # can't tell: the meeting's mark is believed
+    body, err = call("get_current_meeting")
+    assert not err and body["meeting"]["recording"] is True
+    assert call("search_meetings")[1] is False
+
+
+@posix_only
+def test_a_lock_that_is_not_a_plain_file_never_holds_the_connector_up(home):
+    """Reading a named pipe put where the lock file was waited for a writer
+    for ever, and with it every tool that reads meetings."""
+    lock = home["data"] / "single-instance.lock"
+    lock.unlink()
+    os.mkfifo(lock)
+    got = []
+    worker = threading.Thread(target=lambda: got.append(cc._waffler_open()), daemon=True)
+    worker.start()
+    worker.join(3)
+    in_time = not worker.is_alive()
+    if not in_time:                                                # let the old way's read go
+        os.close(os.open(lock, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+    assert in_time and got == [None]
