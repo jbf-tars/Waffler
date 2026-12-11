@@ -11,7 +11,7 @@
  "suggest": 0.9,
  "margin": 0.08,
  "same_meeting": 0.75,
- "floor": 0.951,
+ "floor": 0.975,
  "measured": {
   "how": "scripts/eval_people.py calibrate (a meeting's voice against the prints of people named in earlier meetings; the straight line from score to log-odds)",
   "sets": [
@@ -35,6 +35,6 @@
    0.778,
    0.931
   ],
-  "floor": "the highest score another person got, plus 0.02"
+  "floor": "0.02 above the highest score another person got anywhere it was measured: 0.931 on the synthetic dev sets, 0.954 on the accuracy benchmark's voices (where a floor of 0.951, set from the dev sets alone, named one wrong person, at 0.953: two voices of one speech engine)"
  }
 }

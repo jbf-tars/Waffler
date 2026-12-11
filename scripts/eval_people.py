@@ -213,6 +213,9 @@ def _fit(pairs, args, sets, emb) -> dict:
         if emb.name != V.pinned_kind():
             raise SystemExit(f"--write is for the pinned model ({V.pinned_kind()}), not {emb.name}.")
         floor = round(float(diff.max()) + args.floor_gap, 3) if len(diff) else None
+        why = f"the highest score another person got, plus {args.floor_gap}"
+        if args.floor is not None:
+            floor, why = args.floor, args.floor_why or "set by hand"
         cal = {"model_sha256": V.MODEL_SHA256, "model_file": V.MODEL_FILE,
                **{k: v for k, v in PM.CALIBRATION["model"].items()},
                "centre": out["centre"], "slope": out["slope"], "floor": floor,
@@ -222,7 +225,7 @@ def _fit(pairs, args, sets, emb) -> dict:
                             "sets": sets, "pairs": out["pairs"], "same": out["same"], "different": out["different"],
                             "same_pct_5_25_50_75_95": out["same_pct_5_25_50_75_95"],
                             "different_pct_50_90_95_99_max": out["different_pct_50_90_95_99_max"],
-                            "floor": f"the highest score another person got, plus {args.floor_gap}"}}
+                            "floor": why}}
         Path(args.write).write_text(json.dumps(cal, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(out, indent=1))
     return out
@@ -342,6 +345,8 @@ def main(argv=None) -> None:
         r = sub.add_parser(name)
         r.add_argument("dir", nargs="+" if name == "calibrate" else None)
         r.add_argument("--floor-gap", type=float, default=0.02)
+        r.add_argument("--floor", type=float, default=None, help="calibrate --write: the naming floor, by hand")
+        r.add_argument("--floor-why", default="", help="calibrate --write: why that floor")
         r.add_argument("--suggest", type=float, default=None,
                        help="calibrate --write: the odds to offer a name (people_memory.CALIBRATION's otherwise)")
         r.add_argument("--embedder", default="spectral", help="spectral, model:PATH or onnx:PATH")
