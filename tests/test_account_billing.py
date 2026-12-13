@@ -462,7 +462,7 @@ def test_after_a_page_is_opened_the_plan_is_asked_for_every_ten_seconds_for_ten_
     assert account.plan_due() is False
     at(650)                                               # the ten minutes are over: every five minutes again
     assert account.plan_due() is False
-    at(889)
+    at(890)                                               # just past the five minutes: float clocks (Windows) can make 889 - 589 a hair under 300
     assert account.plan_due() is True
     assert account.PAYING_WINDOW_S == 600 and account.PAYING_MAX_AGE_S == 10 and account.PLAN_MAX_AGE_S == 300
 

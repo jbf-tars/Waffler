@@ -42,7 +42,7 @@ def test_the_line_under_the_switch_follows_the_voice_model():
     }
     script = fn + "\nconst cases = " + json.dumps(cases) + ";\n" + \
         "const out = {}; for (const k in cases) out[k] = voiceStatus(...cases[k]);\nconsole.log(JSON.stringify(out));"
-    got = json.loads(subprocess.run([NODE, "-e", script], capture_output=True, text=True, check=True).stdout)
+    got = json.loads(subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
     assert got == {
         "off, not here": "Turning this on downloads the voice model (27 MB), once.",
         "on, fetching": "Downloading the voice model (27 MB)… 40%",
