@@ -4,7 +4,7 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [4.0.0] - 2026-11-24
+## [4.0.0] - 2026-12-13
 
 Waffler now takes meeting notes as well as dictation. One app for both.
 
