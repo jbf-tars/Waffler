@@ -128,7 +128,7 @@ PIPELINE_METHODS = (
     "_on_copy_last_shortcut", "apply_last_result_shortcuts",
     # The longest take (src/take_limit.py): the recording loop's length check,
     # its warning and its stop; and the speech deadline's "on this computer".
-    "_take_watch", "_level_loop", "_warn_take_limit", "_stop_at_take_limit", "_stt_is_local",
+    "_take_watch", "_level_loop", "_warn_take_limit", "_stop_at_take_limit", "_stt_is_local", "_styler_is_local",
     # On this computer with no key at all: the words go in as heard (src/local_stt.py).
     "_no_cleanup_key",
     # Waffler Plus (src/account.py): the clean-up step of a dictation that went

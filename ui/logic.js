@@ -1150,11 +1150,17 @@
     }
     if (s.state === 'ready') {
       const chosen = s.mode === 'local';
+      // Say who is tidying text right now, so nobody has to guess which way
+      // they are running: this computer, or their key.
+      const who = hasKey && !chosen ? '. Your key still does the writing.'
+        : '. Tidying text here.';
       return { ...view, remove: true, choice: !!hasKey, chosen,
-        state: `Ready, ${modelSize(s.size_on_disk || s.bytes_total)}${hasKey && !chosen ? '. Your key still does the writing.' : ''}` };
+        state: `Ready, ${modelSize(s.size_on_disk || s.bytes_total)}${who}` };
     }
+    // Not here yet, though this computer was chosen: the key does the writing.
+    const idle = hasKey && s.mode === 'local' ? 'Not downloaded, so your key does the writing for now.' : '';
     return { ...view, download: `Download${size ? ` (${size})` : ''}`,
-      state: s.error ? s.error : (s.bytes_done ? DOWNLOAD_STOPPED : '') };
+      state: s.error ? s.error : (s.bytes_done ? DOWNLOAD_STOPPED : idle) };
   }
 
   // The first row under "On this computer": the speech model's state in a

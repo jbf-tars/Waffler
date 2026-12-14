@@ -255,6 +255,10 @@ def cleanup_skipped_message(reason: str):
                                      "went in as you said them.")
         return (CLEANUP_SKIPPED, "The clean-up on this computer didn't work this time, so your "
                                  "words went in as you said them. Nothing was sent anywhere.")
+    if "TIMEOUT|the model on this computer" in text:
+        # Too slow on this computer: say where the time went, and the way out.
+        return (CLEANUP_SKIPPED, "Tidying on this computer took too long, so your words went in "
+                                 "as you said them. A shorter take is quicker, and so is a key.")
     if "TIMEOUT|" in text:
         # The clean-up ran out of time (its own budget, or the watchdog's).
         # Nothing is wrong with the connection, so it does not say so.
