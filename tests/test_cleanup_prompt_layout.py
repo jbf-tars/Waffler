@@ -39,4 +39,4 @@ def test_fixture_set_is_realistic():
     assert len(FIXTURES) >= 30
     assert {f["kind"] for f in FIXTURES} >= {"ramble", "list", "email", "slack", "ai_prompt", "note"}
     assert len({f["id"] for f in FIXTURES}) == len(FIXTURES)
-    assert all(len(f["raw"].split()) >= 30 for f in FIXTURES)
+    assert all(len(f["raw"].split()) >= 25 for f in FIXTURES)

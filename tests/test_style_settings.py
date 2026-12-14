@@ -240,7 +240,10 @@ PROMPTS = {
     # normal.txt moved once on purpose: one worked example in the numbered-list
     # rule had its nouns swapped for neutral ones (same shape, same triggers),
     # and two example names (a surname, a first name) became neutral ones.
-    "normal.txt": "f23e5589f8729103b956271d9cde621db6481c3d82ef9f03ec44b2f4abf473ed",
+    # And again (December 2026, format-cloud): the paragraph rules stopped
+    # defaulting to one block; checked live against tests/fixtures/
+    # format_cloud_transcripts.json (scripts/format_cloud_check.py).
+    "normal.txt": "7c04a4a9c8df4a5300e3a027bbe0c4029ad082814c81647eec6ccae931c1b06d",
 }
 
 
