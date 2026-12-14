@@ -112,8 +112,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
 
 BUILTIN_TEMPLATES = [
     ("general", "General", "Write clear notes with a short heading for each topic that was actually "
-     "discussed, bullet points under each, and a final 'Next steps' section listing actions with "
-     "an owner where one was named."),
+     "discussed, bullet points under each, a 'Decisions' section only if something was actually "
+     "decided, and a final 'Next steps' section listing actions with an owner where one was "
+     "named."),
     ("voice-note", "Voice note", "This is one person thinking out loud. Organise what they said into "
      "topics with bullet points, keep every concrete request, idea and decision, and end with "
      "'Next steps': the things they said they want done, as an actionable list."),

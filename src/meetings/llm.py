@@ -465,6 +465,16 @@ guessed name nobody has confirmed: keep the whole label wherever that person com
 - Write numbers, money, dates and times as figures (£412,000, 14 January, 3 pm), never spelled out.
 - Be specific and compact: concrete facts, figures, names, decisions and reasons. No filler, no \
 commentary on the conversation itself, no closing remarks.
+- Match the length to the meeting: a short or thin recording gets a few bullets and no empty or \
+padded sections; a long one gets a heading for each topic that took real time. Group by topic, not \
+by the order things were said.
+- Call out decisions: when something was agreed or settled, say so plainly and give the reason if \
+one was said, instead of leaving it among the discussion.
+- Next steps are only actions someone clearly took on or was asked to do in the recording, written \
+as the action first and then who (and by when, only if said). A wish, a maybe or an open question \
+is not an action: put it under the topic instead. If there are none, write no next steps section.
+- When the owner typed notes, keep their points and their order of topics, and add the detail the \
+transcript gives beneath each; put anything important they left out in its own heading after theirs.
 - Markdown: `###` headings, `-` bullets, nested bullets for detail. No top-level title, no bold \
 labels at the start of bullets, no tables.
 - Write in the language of the transcript.
