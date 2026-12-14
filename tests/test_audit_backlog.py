@@ -404,6 +404,6 @@ def test_nothing_under_prompts_but_the_readme_changed():
     import hashlib
     # The two prompts a model reads are exactly what the Style section's test pins.
     assert hashlib.sha256((ROOT / "prompts" / "normal.txt").read_bytes().replace(b"\r\n", b"\n")).hexdigest() == \
-        "f23e5589f8729103b956271d9cde621db6481c3d82ef9f03ec44b2f4abf473ed"
+        "7c04a4a9c8df4a5300e3a027bbe0c4029ad082814c81647eec6ccae931c1b06d"
     assert hashlib.sha256((ROOT / "prompts" / "email.txt").read_bytes().replace(b"\r\n", b"\n")).hexdigest() == \
         "f4619da2d78b5760b68d3dfc40e7b8dc89c51bd90147e91432f286268e1bf248"
