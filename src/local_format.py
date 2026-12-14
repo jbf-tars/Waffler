@@ -1,9 +1,10 @@
 """Paragraphs for a long dictation tidied by the model on this computer.
 
-The clean-up prompt (prompts/normal.txt) tells every model to "default to one
-paragraph", and a small model on this computer (src/local_llm.py) obeys it to
-the letter: a two-minute thought comes back as one block of 300 words. This
-puts the breaks in, in code, after the model has answered and its answer has
+The clean-up prompt (prompts/normal.txt) asks for paragraphs at topic shifts,
+but a small model on this computer (src/local_llm.py) can still return a
+two-minute thought as one block of 300 words (the prompt used to say "default
+to one paragraph" and the small model obeyed it to the letter). This is the
+backstop: it puts the breaks in, in code, after the model has answered and its answer has
 passed the guards (src/style_openai.py _style_local). Nothing but whitespace
 between two sentences changes: no word is added, moved or removed.
 
