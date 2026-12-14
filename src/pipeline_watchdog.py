@@ -81,6 +81,16 @@ LOCAL_DEADLINE_FACTOR = 2.0
 # The styler stops itself at 30 s (style_openai._STYLE_DEADLINE_CAP_S). This
 # is the backstop in case it does not.
 STYLE_DEADLINE_S = 40.0
+# The same backstop when the writing model on this computer does the clean-up:
+# it stops itself at up to 120 s (style_openai._LOCAL_DEADLINE_CAP_S) on a slow
+# processor, so the backstop sits above that. The pill still offers "paste as
+# is" long before.
+STYLE_DEADLINE_LOCAL_S = 130.0
+
+
+def style_deadline_s(local: bool = False) -> float:
+    """The clean-up stage's backstop: longer when the model on this computer does it."""
+    return STYLE_DEADLINE_LOCAL_S if local else STYLE_DEADLINE_S
 # Stopping the recording, the clipboard write and the paste keystroke each
 # take milliseconds when healthy.
 PREPARE_DEADLINE_S = 15.0
@@ -278,6 +288,8 @@ class DictationRun:
         # Set by the pipeline before the stage it sizes: whether speech to
         # text runs on this computer (it gets more time).
         self.local_stt = False
+        # Likewise for the clean-up: done by the writing model on this computer.
+        self.local_llm = False
         self.stage = PREPARING
         self.stage_started = self.started
         self.stage_deadline = PREPARE_DEADLINE_S
@@ -336,7 +348,7 @@ class DictationRun:
         return {
             PREPARING: PREPARE_DEADLINE_S,
             TRANSCRIBING: transcribe_deadline_s(self.audio_seconds, self.local_stt),
-            STYLING: STYLE_DEADLINE_S,
+            STYLING: style_deadline_s(self.local_llm),
             PASTING: 2 * PASTE_DEADLINE_S,   # the copy, then the keystroke
             SAVING: SAVE_LIMIT_S,
         }.get(stage, SAVE_LIMIT_S)

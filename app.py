@@ -9498,8 +9498,10 @@ class WafflerPipeline:
                 _sty = _pw.CallResult("ok", value=(_spelling.apply(transcript.strip(), _settings),
                                                    _style_layer.off_usage()))
             else:
+                run.local_llm = self._styler_is_local()
                 _sty = run.call(self.styler.style, transcript, stage=_pw.STYLING,
-                                deadline=_pw.STYLE_DEADLINE_S, app_context=_target_ctx)
+                                deadline=_pw.style_deadline_s(run.local_llm),
+                                app_context=_target_ctx)
             if _sty.status == _pw.CANCEL and not run.cancel_keeps:
                 _log_to_file(f"Processing {processing_id} cancelled during styling")
                 _outcome = _pw.CANCELLED
@@ -9514,7 +9516,8 @@ class WafflerPipeline:
                              "api_used": False, "provider": "basic_clean"}
                 if _sty.status == _pw.DEADLINE:
                     gpt_usage["fallback_reason"] = (
-                        f"TIMEOUT|clean-up took longer than {_pw.STYLE_DEADLINE_S:.0f}s - pasted raw")
+                        f"TIMEOUT|clean-up took longer than "
+                        f"{_pw.style_deadline_s(run.local_llm):.0f}s - pasted raw")
                 elif _sty.status == "error":
                     gpt_usage["fallback_reason"] = f"{type(_sty.error).__name__}: {_sty.error}"
                 _log_to_file(f"[pipeline] styling not used ({_sty.status}); "
@@ -10216,6 +10219,14 @@ class WafflerPipeline:
         except Exception:
             return False
 
+    def _styler_is_local(self) -> bool:
+        """Is the writing model on this computer the one that tidies this
+        dictation (so the clean-up gets the longer budget)? Never raises."""
+        try:
+            return bool(self.styler._local_cleanup())
+        except Exception:
+            return False
+
     def _warm_writing_model(self) -> None:
         """Load the writing model on this computer if it is the one that
         tidies and it is not in memory (it is released when idle), on a
@@ -10641,8 +10652,9 @@ class WafflerPipeline:
             cleanup = _style_layer.PROVIDER_OFF
         elif style:
             run = _pw.DictationRun(label)
+            run.local_llm = self._styler_is_local()
             sty = run.call(self.styler.style, transcript, stage=_pw.STYLING,
-                           deadline=_pw.STYLE_DEADLINE_S, app_context=app_context)
+                           deadline=_pw.style_deadline_s(run.local_llm), app_context=app_context)
             if sty.ok and sty.value and sty.value[0]:
                 styled, usage = sty.value
                 cleanup = usage.get("provider", "")

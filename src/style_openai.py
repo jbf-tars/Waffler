@@ -254,6 +254,23 @@ def _looks_unpunctuated(transcript: str) -> bool:
             or text[-1] not in ".!?…")
 
 
+# The model on this computer runs at this computer's own speed. On a card or
+# an Apple chip a dictation takes a second or two, but on a Windows processor
+# it measured 3.9 to 5.7 s for a short one and the answer is as long as the
+# take, so a 300-word dictation outran the provider-sized budget above (17 s)
+# and was pasted as said, in one block, which looked like "no formatting".
+# Base, per word and cap here are for that model alone.
+_LOCAL_DEADLINE_BASE_S = 20.0
+_LOCAL_DEADLINE_PER_WORD_S = 0.12
+_LOCAL_DEADLINE_CAP_S = 120.0
+
+
+def _local_style_deadline_for(word_count: int) -> float:
+    """Overall budget (seconds) for a clean-up by the model on this computer."""
+    scaled = _LOCAL_DEADLINE_BASE_S + max(0, word_count) * _LOCAL_DEADLINE_PER_WORD_S
+    return max(_STYLE_DEADLINE_FLOOR_S, min(_LOCAL_DEADLINE_CAP_S, scaled))
+
+
 def _style_deadline_for(word_count: int) -> float:
     """Overall styling budget (seconds), scaled to transcript length."""
     scaled = _STYLE_DEADLINE_BASE_S + max(0, word_count) * _STYLE_DEADLINE_PER_WORD_S
@@ -365,6 +382,15 @@ def _account():
     except ImportError:
         import account
     return account
+
+
+def _local_format():
+    """src/local_format.py: paragraphs for a long answer from the model here."""
+    try:
+        import local_format
+    except ImportError:  # imported as src.style_openai
+        from src import local_format
+    return local_format
 
 
 def _local_llm():
@@ -973,7 +999,9 @@ Transcript: {transcript}"""
             owner=self,
             raw=transcript,
             max_tokens=max(2048, min(8192, word_count * 3)),
-            deadline_at=time.monotonic() + _style_deadline_for(word_count),
+            deadline_at=time.monotonic() + (
+                _local_style_deadline_for(word_count) if self._local_cleanup()
+                else _style_deadline_for(word_count)),
         )
 
         # Three-tier fallback chain. Each provider has its own skip-until
@@ -1091,7 +1119,7 @@ Transcript: {transcript}"""
                     failures.append((
                         "deadline",
                         f"TIMEOUT|styling budget exhausted after "
-                        f"{_style_deadline_for(word_count):.0f}s - pasted raw",
+                        f"{(_local_style_deadline_for(word_count) if self._local_cleanup() else _style_deadline_for(word_count)):.0f}s - pasted raw",
                     ))
                     break
                 _result = _fn()
@@ -2112,7 +2140,11 @@ Transcript: {transcript}"""
                  "api_used": False, "provider": _local_llm().PROVIDER,
                  "finish_reason": reply.get("finish_reason")}
         styled = self._tidy_numbered_list(self._finish_cleanup(text, call.raw))
-        return self._restore_list_lead_in(styled, call.raw), usage
+        styled = self._restore_list_lead_in(styled, call.raw)
+        # The prompt says "default to one paragraph" and the small model here
+        # obeys it: a long thought comes back as one block. Breaks go in by
+        # code, between sentences only (src/local_format.py).
+        return _local_format().paragraphise(styled), usage
 
     # A list item at the start of a line, and one written inline after the
     # end of a sentence ("... for today. 1. Chase the invoice. 2. Sort ...").

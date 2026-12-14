@@ -103,13 +103,13 @@ def test_the_row_while_it_downloads_stopped_part_way_and_after_a_failure():
 def test_once_ready_with_no_key_it_is_in_use_and_with_a_key_the_person_chooses():
     ready = llm(state="ready", percent=100, bytes_done=GB5, size_on_disk=GB5 + 90)
     v = js(f"L.writingRowView({json.dumps(ready)}, false)")
-    assert v["state"] == "Ready, 5.2 GB"
+    assert v["state"] == "Ready, 5.2 GB. Tidying text here."
     assert v["remove"] and not v["choice"] and not v["download"]
     v = js(f"L.writingRowView({json.dumps(ready)}, true)")
     assert v["choice"] is True and v["chosen"] is False
     assert v["state"] == "Ready, 5.2 GB. Your key still does the writing."
     v = js(f"L.writingRowView({json.dumps({**ready, 'mode': 'local'})}, true)")
-    assert v["chosen"] is True and v["state"] == "Ready, 5.2 GB"
+    assert v["chosen"] is True and v["state"] == "Ready, 5.2 GB. Tidying text here."
 
 
 @needs_node

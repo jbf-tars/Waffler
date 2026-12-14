@@ -92,7 +92,7 @@ def test_it_is_given_the_clean_ups_own_deadline(here):
     OpenAIStyler().style(RAW)
     deadline = here.calls[0]["deadline"]
     words = len(RAW.split())
-    assert before < deadline <= time.monotonic() + style_openai._style_deadline_for(words)
+    assert before < deadline <= time.monotonic() + style_openai._local_style_deadline_for(words)
 
 
 def test_the_guards_run_on_what_it_writes(here):
@@ -128,7 +128,8 @@ def test_too_slow_pastes_the_words_as_said_and_says_so(here):
     assert usage["provider"] == "basic_clean" and "TIMEOUT|" in usage["fallback_reason"]
     assert "onboarding flow" in styled
     heading, body = user_messages.cleanup_skipped_message(usage["fallback_reason"])
-    assert body == "The clean-up took too long, so your words went in as you said them."
+    assert body == ("Tidying on this computer took too long, so your words went in as you said them. "
+                    "A shorter take is quicker, and so is a key.")
 
 
 @pytest.mark.parametrize("kind, sentence", [
