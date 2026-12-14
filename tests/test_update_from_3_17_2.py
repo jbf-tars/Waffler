@@ -23,7 +23,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "tests" / "fixtures" / "v3_17_2"
-VERSION = "4.0.0"
+# The release 3.17.2 users update to now (4.0.1 since 14 Dec 2026; the
+# names and sizes below were measured on 4.0.0, and 4.0.1 only changes prompts).
+VERSION = "4.0.1"
 WIN_SIZE = 105 * 1024 * 1024 + 12345
 MAC_SIZE = 75 * 1024 * 1024 + 678
 CHUNK = 1024 * 1024
@@ -50,8 +52,8 @@ def _published_names(version=VERSION):
 
 def test_the_workflows_publish_the_names_3_17_2_looks_for():
     dmg, exe = _published_names()
-    assert dmg == "Waffler-4.0.0-mac.dmg"
-    assert exe == "Waffler-Setup-4.0.0.exe"
+    assert dmg == f"Waffler-{VERSION}-mac.dmg"
+    assert exe == f"Waffler-Setup-{VERSION}.exe"
 
 
 def test_both_releases_are_published_as_latest_and_not_as_drafts_or_prereleases():
@@ -61,7 +63,7 @@ def test_both_releases_are_published_as_latest_and_not_as_drafts_or_prereleases(
         assert "draft: true" not in text and "prerelease: true" not in text
 
 
-def test_the_app_says_it_is_4_0_0():
+def test_the_app_says_it_is_the_version_tested_here():
     init = (ROOT / "src" / "__init__.py").read_text(encoding="utf-8")
     assert f'__version__ = "{VERSION}"' in init
 

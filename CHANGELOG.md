@@ -4,6 +4,24 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.1] - 2026-12-14
+
+Dictations come back laid out the way you would have typed them.
+
+### Fixed
+- **Paragraphs.** The clean-up used to keep a long dictation as one block.
+  It now starts a new paragraph when you move on to something else, turns
+  items you count out or list into a numbered or bulleted list, and keeps a
+  dictated request in its parts. Your words are never changed to do it.
+- **"On this computer" on a slower PC.** The tidy-up had too little time and
+  the raw words were pasted as one block. It now has up to two minutes, and a
+  long answer that still comes back as one block is split into paragraphs
+  (between sentences only; no word is added or removed). Settings says what
+  to expect.
+- **Meeting notes.** Their length follows the meeting, decisions are called
+  out when something was decided, next steps list only what was actually
+  agreed, and the order of your own typed notes is kept.
+
 ## [4.0.0] - 2026-12-13
 
 Waffler now takes meeting notes as well as dictation. One app for both.
