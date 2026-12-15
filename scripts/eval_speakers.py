@@ -21,14 +21,17 @@ and WAFFLER_MEETINGS_HOME are set, both are temporary folders.
 
 Use
 ---
-  python scripts/eval_speakers.py make DIR [--seed 7] [--cases 40] [--split dev|test] [--hard]
+  python scripts/eval_speakers.py make DIR [--seed 7] [--cases 40] [--split dev|test] [--hard|--room]
       Builds a hard synthetic set from macOS `say` voices (similar voices,
       short turns, overlaps, background noise, phone-band audio, loudness
       differences). Voices are cut into two groups (dev / test) so that
       anything tuned on dev is measured on voices it never saw. `--hard`:
       calls with 4 to 8 people on the other side, look-alike pairs (one
       voice in two accents; a voice and a slightly lower or higher copy of
-      it), more short replies and overlaps (make_hard_case).
+      it), more short replies and overlaps (make_hard_case). `--room`:
+      in-person meetings of 12 to 25 minutes at one microphone, the owner
+      alone or with 1 to 3 others, with noisy stretches, music for a while
+      and the owner moving (make_room_case; for `room`).
   python scripts/eval_speakers.py run DIR [--json] [--embedder E] [--cache FILE]
       Scores every case folder in DIR. E: spectral (the built-in
       measurement, the default), model:PATH (the pinned voice model at
@@ -40,11 +43,13 @@ Use
       Cross-meeting voice memory: every speaker of every case is named with
       their real name after the case; the names offered in later cases are
       counted right or wrong.
-  python scripts/eval_speakers.py room DIR
+  python scripts/eval_speakers.py room DIR [--mode split|auto|off]
       Every case as heard by the microphone with the room split into
-      voices (split_room_voices): how much of the owner's speech (the voice
-      heard most) would be put under another name, how much of everyone
-      else's still reads "Me", and one-person recordings split at all.
+      voices (split: split_room_voices, chunk by chunk; auto: when the
+      meeting ends, only if others are found, find_room_voices): how much
+      of the owner's speech (the voice heard most) would be put under
+      another name, how much of everyone else's still reads "Me",
+      one-person recordings split at all, and the number of people found.
   python scripts/eval_speakers.py real DIR
       Audio with no answer (for example copies of microphone chunks): how
       many voices are found, how much speech the main voice has, and how
@@ -230,17 +235,22 @@ def chunked_lines(lines: list[dict], total_s: float, chunk_s: float, offset: flo
     return out
 
 
+ROOM_MODES = {"split": {"split_room_voices": True},                # chunk by chunk (the setting)
+              "auto": {"split_room_voices": False, "find_room_voices": True},   # when it ends, if others
+              "off": {"split_room_voices": False, "find_room_voices": False}}   # every line "Me"
+
+
 def run_case(audio: np.ndarray, ref: dict, emb, store=None, note_title="case", source="system",
-             chunk_offset: float = 0.0) -> tuple[list[dict], object, str]:
+             chunk_offset: float = 0.0, room: str = "split") -> tuple[list[dict], object, str]:
     """Labels a case with the real code. Returns (lines with speaker label,
-    store, note id)."""
+    store, note id). `room`: how the microphone is split (ROOM_MODES)."""
     from src.meetings import speakers as S
     from src.meetings.store import Store
     if store is None:
         store = Store(Path(tempfile.mkdtemp(prefix="evalspk_")) / "m.db")
     note = store.create_note(note_title)
     total_s = len(audio) / RATE
-    settings = {"split_room_voices": True, "split_call_voices": True}
+    settings = {"split_call_voices": True, **ROOM_MODES[room]}
     for a, b, inside in chunked_lines(ref["lines"], total_s, float(ref.get("chunk_s", 20)), chunk_offset):
         if not inside:
             continue
@@ -359,23 +369,36 @@ def cmd_run(args) -> dict:
 
 def cmd_room(args) -> dict:
     """Each case as if it were heard by this computer's microphone, with
-    the room split into voices: the voice heard most is "Me" (the owner).
-    owner_misnamed: share of the owner's speech put under another voice's
-    name (the harm the setting risks; 0 with the setting off). others_as_me:
-    share of everyone else's speech still read as "Me" (100 with the
-    setting off). one_voice_split: one-person recordings where anything at
-    all was not "Me"."""
+    the room split into voices (`--mode`: split, chunk by chunk; auto, when
+    the meeting ends and only if others are found; off): the voice heard
+    most is "Me" (the owner). owner_misnamed: share of the owner's speech
+    put under another voice's name (the harm a split risks; 0 with it off).
+    others_as_me: share of everyone else's speech still read as "Me" (100
+    with it off). one_voice_split: one-person recordings where anything at
+    all was not "Me". found_others: recordings of several people where
+    anyone besides "Me" was found; count_right: recordings where the number
+    of people (those heard for 2 seconds or more) is right, "Me" counted."""
     emb = get_embedder(args.embedder, args.cache)
     owner_s = owner_bad = other_s = other_me = 0.0
-    alone = alone_split = 0
+    alone = alone_split = several = found = right = 0
+    off_by = 0
     for case in cases_in(Path(args.dir)):
         audio, ref = read_case(case)
-        hyp, store, _ = run_case(audio, ref, emb, source="mic")
+        hyp, store, _ = run_case(audio, ref, emb, source="mic", room=args.mode)
         store.db.close()
         talk: dict[str, float] = {}
         for t in ref["turns"]:
             talk[t["speaker"]] = talk.get(t["speaker"], 0.0) + t["end"] - t["start"]
         owner = max(talk, key=talk.get)
+        people = sum(1 for v in talk.values() if v >= 2.0)
+        heard = len({ln["speaker"] or "Me" for ln in hyp}) if hyp else 1
+        if len(talk) > 1:
+            several += 1
+            found += heard > 1
+        right += heard == people
+        off_by += abs(heard - people)
+        if args.verbose:
+            print(case.name, "people", people, "found", heard, flush=True)
         bad = 0.0
         for ln in hyp:
             for t in ref["turns"]:
@@ -394,9 +417,12 @@ def cmd_room(args) -> dict:
         if len(talk) == 1:
             alone += 1
             alone_split += bad > 0
-    out = {"owner_misnamed": round(100 * owner_bad / max(owner_s, 1e-9), 2),
+    n = alone + several
+    out = {"mode": args.mode, "owner_misnamed": round(100 * owner_bad / max(owner_s, 1e-9), 2),
            "others_as_me": round(100 * other_me / max(other_s, 1e-9), 1),
-           "one_voice_cases": alone, "one_voice_split": alone_split}
+           "one_voice_cases": alone, "one_voice_split": alone_split,
+           "several_cases": several, "found_others": found, "count_right": right,
+           "count_off": round(off_by / max(n, 1), 2)}
     print(json.dumps(out))
     return out
 
@@ -895,6 +921,150 @@ def make_hard_case(rng, pool: dict, split_voices: list[str], idx: int) -> tuple[
     return mix, ref
 
 
+def _reverb(x: np.ndarray, rt60: float, rng) -> np.ndarray:
+    """A room's echo: the track convolved with decaying noise (RT60 seconds)."""
+    n = int(rt60 * RATE)
+    if n < 16:
+        return x
+    t = np.arange(n) / RATE
+    ir = rng.normal(0, 1, n) * np.exp(-6.9 * t / rt60)
+    ir[0] = 1.0 / 0.25                                  # the direct sound stays the loudest part
+    ir *= 0.25 / np.sqrt(np.sum(ir ** 2))
+    size = 1 << int(np.ceil(np.log2(len(x) + n)))
+    y = np.fft.irfft(np.fft.rfft(x, size) * np.fft.rfft(ir, size), size)[:len(x)]
+    return y.astype(np.float32)
+
+
+def _music(n: int, rng) -> np.ndarray:
+    """Background music, roughly: chords of a few tones with their overtones,
+    a new chord every half second, and a soft beat."""
+    out = np.zeros(n, dtype=np.float32)
+    step = RATE // 2
+    t = np.arange(step) / RATE
+    env = np.minimum(1.0, np.minimum(t, t[::-1]) * 40)
+    for i in range(0, n, step):
+        seg = np.zeros(step)
+        for f in rng.choice([196, 220, 247, 262, 294, 330, 349, 392, 440, 494], size=3, replace=False):
+            for h, a in ((1, 1.0), (2, 0.5), (3, 0.25)):
+                seg += a * np.sin(2 * np.pi * f * h * t + rng.uniform(0, 6.3))
+        seg *= env
+        if (i // step) % 2 == 0:                        # the beat
+            seg[:800] += rng.normal(0, 2.0, 800) * np.exp(-np.arange(800) / 150)
+        out[i:i + step] = seg[:max(0, min(step, n - i))]
+    return (out / (np.std(out) or 1.0)).astype(np.float32)
+
+
+def make_room_case(rng, pool: dict, split_voices: list[str], idx: int) -> tuple[np.ndarray, dict]:
+    """An in-person meeting heard by one microphone, 12 to 25 minutes: the
+    owner (A, nearest the microphone, heard most) alone (a third of the
+    cases: dictating, thinking aloud) or with 1 to 3 others, further away
+    (quieter, more of the room's echo). What a room does to a long
+    recording: a noisy stretch, music for a while, the owner moving nearer
+    and further; and someone else talking on for minutes. The owner's voice
+    heard differently for a while must not become a second person."""
+    n_spk = int(rng.choice([1, 1, 1, 2, 2, 3, 4]))
+    rest = list(split_voices)
+    rng.shuffle(rest)
+    voices_ = rest[:n_spk]
+    labels = [chr(65 + i) for i in range(n_spk)]
+    tags = ["room", f"n{n_spk}"]
+    own = rng.uniform(0.4, 0.65) if n_spk > 1 else 1.0
+    weights = np.concatenate([[own], rng.dirichlet(np.ones(n_spk - 1) * 2.0) * (1 - own)]) if n_spk > 1 \
+        else np.ones(1)
+    target = rng.uniform(720, 1500)
+    talk_on = None                                      # (who, from, to): someone else holds the floor
+    if n_spk > 1 and rng.random() < 0.4:
+        a = rng.uniform(0.2, 0.7) * target
+        talk_on = (int(rng.integers(1, n_spk)), a, a + rng.uniform(120, 240))
+        tags.append("talks-on")
+    turns, clips, lines = [], [], []
+    t, prev = 0.5, None
+    used = {v: 0 for v in voices_}
+    while t < target:
+        if n_spk == 1:
+            k = 0
+        elif talk_on and talk_on[1] <= t < talk_on[2]:
+            k = talk_on[0] if prev != talk_on[0] or rng.random() < 0.8 else 0
+        else:
+            choices = [i for i in range(n_spk) if i != prev]
+            p = weights[choices] / weights[choices].sum()
+            k = int(rng.choice(choices, p=p))
+        v = voices_[k]
+        on = bool(talk_on and talk_on[1] <= t < talk_on[2])
+        short = rng.random() < (0.6 if on and k == 0 else 0.25)
+        if short:
+            parts = [pool[v]["short"][int(rng.integers(len(SHORT)))]]
+        else:
+            m = int(rng.choice([1, 2, 2, 3, 4]))
+            parts = []
+            for _ in range(m):
+                parts.append(pool[v]["long"][used[v] % len(SENTENCES)])
+                used[v] += 1 + int(rng.integers(3))
+        start = max(0.2, t + max(0.05, rng.normal(0.5, 0.4)))
+        if n_spk == 1 and rng.random() < 0.2:
+            start += rng.uniform(2, 12)                  # alone: pauses to think
+        cur = start
+        sent_spans = []
+        for j, a in enumerate(parts):
+            if j:
+                cur += rng.uniform(0.15, 0.6)
+            clips.append((k, cur, a))
+            sent_spans.append((cur, cur + len(a) / RATE))
+            cur += len(a) / RATE
+        if turns and turns[-1]["speaker"] == labels[k] and start - turns[-1]["end"] < 1.0:
+            turns[-1]["end"] = round(cur, 3)
+        else:
+            turns.append({"speaker": labels[k], "start": round(start, 3), "end": round(cur, 3)})
+        group = [sent_spans[0]]
+        for sp in sent_spans[1:]:
+            if sp[1] - group[0][0] < 9 and rng.random() < 0.6:
+                group.append(sp)
+            else:
+                lines.append([group[0][0], group[-1][1]])
+                group = [sp]
+        lines.append([group[0][0], group[-1][1]])
+        prev = k
+        t = max(t, cur)
+    total = int((t + 1.0) * RATE)
+    tracks = np.zeros((n_spk, total), dtype=np.float32)
+    for k, at, a in clips:
+        i = int(at * RATE)
+        tracks[k, i:i + len(a)] += a[:total - i]
+    mix = np.zeros(total, dtype=np.float32)
+    for k in range(n_spk):
+        far = k > 0
+        x = _reverb(tracks[k], rng.uniform(0.3, 0.6) if far else rng.uniform(0.05, 0.15), rng)
+        gain = 10 ** ((rng.uniform(-10, -2) if far else 0.0) / 20)
+        if k == 0 and rng.random() < 0.5:                # the owner moves: up to 6 dB nearer and further
+            period = rng.uniform(300, 900)
+            gain = gain * 10 ** (6 * np.sin(2 * np.pi * np.arange(total) / RATE / period
+                                            + rng.uniform(0, 6.3)) / 20)
+            tags.append("moving")
+        mix += (x * gain).astype(np.float32)
+    speech_rms = float(np.sqrt(np.mean(mix[np.abs(mix) > 1e-4] ** 2))) if np.any(mix) else 0.1
+    mix += _pink(total, rng) * speech_rms / (10 ** (rng.uniform(25, 40) / 20))
+    dur = total / RATE
+    if rng.random() < 0.5:                               # a noisy stretch
+        a = int(rng.uniform(0.1, 0.7) * dur * RATE)
+        b = min(total, a + int(rng.uniform(120, 360) * RATE))
+        mix[a:b] += _pink(b - a, rng) * speech_rms / (10 ** (rng.uniform(6, 12) / 20))
+        tags.append("noisy-stretch")
+    if rng.random() < 0.4:                               # music for a while
+        a = int(rng.uniform(0.1, 0.7) * dur * RATE)
+        b = min(total, a + int(rng.uniform(90, 300) * RATE))
+        mix[a:b] += _music(b - a, rng) * speech_rms / (10 ** (rng.uniform(6, 14) / 20))
+        tags.append("music")
+    peak = float(np.abs(mix).max())
+    if peak > 0.99:
+        mix *= 0.99 / peak
+    jit = lambda: float(rng.uniform(-0.15, 0.15))  # noqa: E731
+    lines = [{"start": round(max(0.0, a + jit()), 3), "end": round(b + jit(), 3)} for a, b in lines]
+    lines = [ln for ln in lines if ln["end"] - ln["start"] > 0.2]
+    ref = {"turns": turns, "lines": lines, "chunk_s": float(rng.choice([15, 20, 25, 28])), "tags": tags,
+           "names": {lab: v for lab, v in zip(labels, voices_)}}
+    return mix, ref
+
+
 def cmd_make(args) -> None:
     import soundfile as sf
     out = Path(args.dir)
@@ -905,7 +1075,8 @@ def cmd_make(args) -> None:
         pool = with_variants(pool)
     rng = np.random.default_rng(args.seed)
     for i in range(args.cases):
-        audio, ref = (make_hard_case if args.hard else make_case)(rng, pool, split_voices, i)
+        make = make_room_case if args.room else make_hard_case if args.hard else make_case
+        audio, ref = make(rng, pool, split_voices, i)
         case = out / f"{args.split}_{i:03d}"
         case.mkdir(exist_ok=True)
         sf.write(str(case / "audio.wav"), audio, RATE, subtype="PCM_16")
@@ -922,6 +1093,7 @@ def main(argv=None) -> None:
     m.add_argument("--cases", type=int, default=40)
     m.add_argument("--split", choices=["dev", "test"], default="dev")
     m.add_argument("--hard", action="store_true", help="many people on the call (make_hard_case)")
+    m.add_argument("--room", action="store_true", help="long in-person meetings at one microphone (make_room_case)")
     m.add_argument("--cache", default=str(Path(tempfile.gettempdir()) / "waffler_say_cache"))
     for name in ("run", "memory", "real", "room"):
         r = sub.add_parser(name)
@@ -931,6 +1103,7 @@ def main(argv=None) -> None:
         r.add_argument("--json", action="store_true")
         r.add_argument("--verbose", action="store_true")
         r.add_argument("--source", default="mic")
+        r.add_argument("--mode", choices=sorted(ROOM_MODES), default="split", help="room: how the microphone is split")
     a = p.parse_args(argv)
     {"make": cmd_make, "run": cmd_run, "memory": cmd_memory, "real": cmd_real, "room": cmd_room}[a.cmd](a)
 

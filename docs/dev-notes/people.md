@@ -25,8 +25,10 @@ a picture first.
    * otherwise nothing: "Speaker 2" beats a wrong name.
 3. **The owner anchors it**: the owner's own voice is learned from their
    microphone ("Me"). A call-side voice that sounds most like the owner is
-   never given someone else's name; with the room split, the microphone
-   voice that sounds like the owner is "Me".
+   never given someone else's name; when others are found in the room
+   (speakers.py `_find_room`, when the meeting ends), the microphone voice
+   that sounds like the owner is "Me", and a voice that sounds like the
+   owner is never counted as another person there.
 4. **The notes say what is a guess**: an open suggestion reads
    "Speaker 2 (maybe Sarah)" to the notes' writer, which keeps it so
    ("Speaker 2 (maybe Sarah) to send the contract"); recognised and

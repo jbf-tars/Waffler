@@ -2535,11 +2535,12 @@ def _set_aside(store, note_id: str, chunks: list, plain: bool) -> bool:
 
 def _pieces(sources: dict, per_source: dict, settings: dict) -> dict:
     """A part's audio, chunk by chunk on the note's clock, for telling its
-    voices apart: read again only for a source that is split."""
+    voices apart: read again only for a source whose voices are looked for."""
     out: dict = {}
     for source, chunks in sources.items():
-        if not per_source.get(source) or not settings.get(
-                speakers.SPLIT_CALL if source == "system" else speakers.SPLIT_ROOM, source == "system"):
+        looked = settings.get(speakers.SPLIT_CALL, True) if source == "system" else \
+            settings.get(speakers.SPLIT_ROOM, False) or settings.get(speakers.FIND_ROOM, True)
+        if not per_source.get(source) or not looked:
             continue
         try:
             out[source] = [(start, audioproc.read_audio(f)) for start, f in chunks]
@@ -2560,6 +2561,23 @@ def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, b
              "end_s": start_s + max(unpacked(s["end_s"], spans, end=True), unpacked(s["start_s"], spans)),
              "text": s["text"], "source": source, "session_n": session_n} for s in segs]
     return per_source
+
+
+def find_speakers_again(store, note_id: str) -> int:
+    """The meeting's speakers found again from its kept microphone audio
+    (speakers.find_again): the person's click, never by itself. One at a
+    time with anything writing this meeting down (_FINISHING). Returns how
+    many people the microphone holds (1: the owner alone). Raises
+    FileNotFoundError when no microphone audio is kept."""
+    with _FINISHING:
+        chunks = []
+        for f in sorted(audio_dir(note_id).glob("s*_*.flac")):
+            m = _CHUNK.match(f.name)
+            if m and m.group(3) == "mic" and not m.group(4):
+                chunks.append((int(m.group(2)) / 1000, lambda f=f: audioproc.read_audio(f)))
+        if not chunks:
+            raise FileNotFoundError(note_id)
+        return speakers.find_again(store, note_id, chunks)
 
 
 def retranscribe(store, note_id: str, backend=None, progress=None) -> int:

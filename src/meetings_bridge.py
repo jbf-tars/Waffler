@@ -426,6 +426,18 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             svc.retranscribe(note_id)
             ctl._watch(note_id)
             return full(note_id)
+        if what == "find-speakers" and method == "POST":
+            # Who said what found again from the kept audio (speakers.find_again):
+            # the notes stay; the page offers to rewrite them. {people: at the microphone}.
+            note_or_404(note_id)
+            try:
+                people = svc.find_speakers(note_id)
+            except FileNotFoundError:
+                raise _Reply(400, "This meeting's audio has been deleted.") from None
+            except ValueError as e:
+                raise _Reply(409, str(e)) from None
+            ctl._on_change()
+            return {**full(note_id), "room_people": people}
 
     # ── speakers: a name for "Speaker 2", for the whole meeting ─────────────
     if len(seg) == 3 and seg[0] == "notes" and seg[2] == "speakers" and method == "POST":

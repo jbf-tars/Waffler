@@ -848,6 +848,25 @@ class Service:
         threading.Thread(target=run, daemon=True).start()
         return self.store.get_note(note_id)
 
+    def find_speakers(self, note_id: str) -> int:
+        """The person asks for this meeting's speakers to be found again from
+        its kept audio (recorder.find_speakers_again): the notes stay as they
+        are; rewriting them is the person's choice. Returns how many people
+        the microphone holds. Raises KeyError (no such note), ValueError
+        (still being recorded or written down) or FileNotFoundError (no
+        microphone audio kept)."""
+        note = self.store.get_note(note_id)
+        if not note or note["deleted"]:
+            raise KeyError(note_id)
+        state = self.recorder.state()
+        if (state.get("recording") and state.get("note_id") == note_id) or note["status"] == "processing" \
+                or self.recorder.busy(note_id):
+            raise ValueError("This meeting is still being written down.")
+        from .recorder import find_speakers_again
+        found = find_speakers_again(self.store, note_id)
+        self.sync_soon()
+        return found
+
     def _requeue_rewrite(self, note_id: str) -> None:
         """A transcript being made again failed after its old lines went:
         every chunk whose new lines are not in waits again, so the retry

@@ -4,6 +4,8 @@ import importlib.util
 import os
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("_eval_speakers", ROOT / "scripts" / "eval_speakers.py")
 E = importlib.util.module_from_spec(_spec)
@@ -51,3 +53,14 @@ def test_lines_are_cut_at_chunk_edges_as_the_recorder_does():
     got = E.chunked_lines([{"start": 18.0, "end": 23.0}], 40.0, 20.0)
     assert [(a, b, [(x["start_s"], x["end_s"]) for x in ls]) for a, b, ls in got] == \
         [(0.0, 20.0, [(18.0, 20.0)]), (20.0, 40.0, [(20.0, 23.0)])]
+
+
+def test_a_room_case_is_a_long_meeting_at_one_microphone_with_the_owner_heard_most_or_alone():
+    rng = np.random.default_rng(3)
+    clip = np.sin(np.arange(int(1.5 * E.RATE)) / 9.0).astype(np.float32) * 0.3
+    pool = {v: {"long": [clip] * len(E.SENTENCES), "short": [clip[:4000]] * len(E.SHORT)} for v in "abcd"}
+    for i in range(1):
+        audio, ref = E.make_room_case(rng, pool, list("abcd"), i)
+        assert len(audio) / E.RATE >= 600 and "room" in ref["tags"]
+        assert ref["turns"][0]["start"] >= 0 and all(t["end"] > t["start"] for t in ref["turns"])
+        assert ref["lines"] and np.abs(audio).max() <= 1.0

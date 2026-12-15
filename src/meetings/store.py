@@ -146,7 +146,8 @@ DEFAULT_SETTINGS = {
     "phone_access": False,
     "device_name": "",
     "split_call_voices": True,     # speakers.py: the other side of a call as Speaker 1, 2, ...
-    "split_room_voices": False,    # ... and several people at this computer's microphone
+    "split_room_voices": False,    # ... and several people at this computer's microphone, chunk by chunk
+    "find_room_voices": True,      # ... or, when a meeting ends, only if others were heard in the room
     # people_memory.py: learn the voices of people the person names, recognise
     # them in later meetings, with the voice model (fetched when this is turned
     # on: voice_download.py). Off until the person turns it on.

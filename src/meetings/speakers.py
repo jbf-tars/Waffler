@@ -46,20 +46,54 @@ people: these figures say which way is better, not how good it is on real
 calls.
 
 Computer sound ("system": the other side of a call) is split by default.
-The microphone ("Me") is split only with the setting `split_room_voices`
-(several people in the room): off by default, because a voice wrongly taken
-for someone else would put the person's own words under another name.
-Measured again on 8 Dec 2026 with the built-in measurement: with others in
-the room 6-7% (1 to 6 voices) to 17-21% (4 to 8) of the owner's speech
-would go under another name (eval_speakers.py room, round one's synthetic
-sets), and on the accuracy benchmark, where the microphone holds the owner
-alone, 3.9% of it still would, in 8 of 55 meetings (63-75% in the office
-noise ones; replay.py room). So it stays off; measure again with the voice
-model.
-When it is on, the microphone voice that sounds like the owner
-(people_memory.py) is "Me", else the one heard most. Lines of the
-microphone too long to be a reply are measured either way (a few a
-meeting) for the owner's own voiceprint.
+
+Others in the room
+------------------
+The microphone ("Me") is not split chunk by chunk: a voice wrongly taken
+for someone else would put the owner's own words under another name, and
+most recordings are the owner alone (dictating, or a call). Its lines are
+measured and kept all the same (`find_room_voices`, on) and read "Me"
+while the meeting records. When it ends (`_find_room`) they are grouped by
+voice, and the microphone is split only when another voice there passes
+all of these: it is heard for ROOM_MIN_S in ROOM_MIN_LINES lines and for
+ROOM_MIN_SHARE of the microphone's speech (CALL_SHARE when the computer's
+sound holds a call); it takes turns with the main voice (`_together`: most
+of its speech falls in minutes where the main voice speaks too); it is
+clearly apart from the main voice (ROOM_APART, diarize.py's measure); and,
+when the owner's voice is known (people_memory.py), the two are not both
+the owner. The owner heard differently for a while (music, a noisy spell)
+is a stretch with the owner absent from it, not someone taking turns, and
+such a stretch joins the main voice. Then the microphone voice that sounds
+like the owner is "Me", else the one heard most. A meeting recorded before
+can have its speakers found again from its kept audio (`find_again`), only
+on the person's click; its notes stay until the person rewrites them.
+
+Measured on 15 Dec 2026 (eval_speakers.py room, replay.py room), the
+built-in measurement / the voice model. The owner alone at the microphone,
+where any line not "Me" is harm:
+* accuracy benchmark, 55 meetings, with the call and with the computer's
+  sound left out: 0 split, either measure (chunk by chunk: 2 meetings,
+  0.14% of the owner's words);
+* each benchmark owner's eleven conditions (noise, phone, music, echo...)
+  joined into one long recording: 0% (chunk by chunk 42% / 34%);
+* long in-person sets (eval_speakers.py make --room: 12 to 25 minutes,
+  noisy stretches, music, the owner moving): 0 of 14 split (chunk by chunk
+  11 of 14 / 11 of 14); the ordinary sets 0 of 18;
+* two of the owner's own Mac recordings: neither split.
+With others in the room, the long sets: others found in 32 / 33 of 34
+recordings (never before), the right number of people in 31 / 28 of 40
+(before: the 14 lone ones only), the owner's words under another name
+6.8-7.6% / 9.4-9.9% (chunk by chunk 21-23% / 14%), everyone else's speech
+still read "Me" 28-31% / 16-24% (before: all of it). On the short ordinary
+sets it splits exactly as chunk by chunk does. ROOM_TOGETHER, ROOM_STRETCH
+and ROOM_APART were set on the dev sets and on test_000 of the long test
+set (a lone owner split at ROOM_APART 0), so that set is not a clean
+held-out check of ROOM_APART. Synthetic voices: real rooms are untried.
+
+The setting `split_room_voices` (no switch on screen) still splits the
+microphone chunk by chunk, as before. Lines of the microphone too long to
+be a reply are also measured (a few a meeting) for the owner's own
+voiceprint.
 
 Names
 -----
@@ -89,8 +123,8 @@ people_memory.py learned from that meeting are taken again.
 Stored and synced
 -----------------
 `segments.speaker` holds a line's speaker id ("s3"), "" for a line with
-none (every meeting from before, the iPhone's, a mic line when the room is
-not split): those still read "Me" and "Them". `note_speakers` holds each
+none (every meeting from before, the iPhone's, a mic line when no one else
+was found in the room): those still read "Me" and "Them". `note_speakers` holds each
 speaker's number, name, "Me" mark and what it was joined to; it travels
 with the note in sync (`speakers` in the note, merged row by row, newest
 edit wins), and a device that does not know these fields ignores them.
@@ -107,7 +141,8 @@ import numpy as np
 from . import diarize, voices
 
 SPLIT_CALL = "split_call_voices"     # settings: split the computer's sound into voices (on)
-SPLIT_ROOM = "split_room_voices"     # ... and the microphone (off)
+SPLIT_ROOM = "split_room_voices"     # ... and the microphone, chunk by chunk (off)
+FIND_ROOM = "find_room_voices"       # ... or, when the meeting ends, only if it holds others (on)
 
 JUDGE_MIN_S = 1.0    # a line shorter than this is not judged by its voice (_fill_unsure)
 UNSURE_GAP_S = 2.0   # ... it goes with the person on both sides of it only when they are this close
@@ -410,6 +445,8 @@ def label_chunk(store, note_id: str, per_source: dict, pieces: dict, settings: d
                 continue
             if source == "mic" and not settings.get(SPLIT_ROOM, False):
                 _measure_owner(store, note_id, segs, pieces.get(source) or [], emb, settings)
+                if segs and settings.get(FIND_ROOM, True):
+                    _keep_room_lines(store, note_id, segs, pieces.get(source) or [], emb)
                 continue
             if source not in ("mic", "system") or not segs:
                 continue
@@ -599,15 +636,8 @@ def _two_voices(segs: list, pieces: list, emb) -> list:
     return out
 
 
-def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -> None:
-    """The chunk's lines are measured and kept (speaker_lines); then every
-    line of the meeting on this side is grouped again (diarize.py) and each
-    group matched to the speaker most of its earlier lines had, so numbers
-    stay put. Only the new lines are given a speaker here; earlier lines are
-    put right, if needed, when the meeting ends (settle)."""
-    ensure(store)
-    kind = getattr(emb, "name", "")
-    segs[:] = _two_voices(segs, pieces, emb)
+def _measure(segs: list, pieces: list, emb) -> list:
+    """Each line's measurement (None: no audio, or too little voice)."""
     feats = []
     for s in segs:
         clip = _clip(pieces, float(s["start_s"]), float(s["end_s"]))
@@ -617,16 +647,65 @@ def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -
             clip = clip[:i] if larger == "first" else clip[i:]
         f = emb.features(clip) if clip is not None and len(clip) else None
         feats.append(None if f is None else np.asarray(f, dtype=np.float32))
+    return feats
+
+
+def _keep(store, note_id: str, side: str, segs: list, feats: list, kind: str) -> bool:
+    """The lines long enough to judge kept with their measurement and no
+    speaker yet (speaker_lines); the others marked `_unsure`. False when
+    the note is gone. Call with _write held."""
+    if not store.db.execute("SELECT 1 FROM notes WHERE id=? AND deleted=0", (note_id,)).fetchone():
+        return False
+    for s, f in zip(segs, feats):
+        if f is not None and float(s["end_s"]) - float(s["start_s"]) >= JUDGE_MIN_S:
+            store.db.execute(
+                "INSERT OR REPLACE INTO speaker_lines(note_id, side, start_s, end_s, kind, feats, speaker) "
+                "VALUES(?,?,?,?,?,?,'')", (note_id, side, float(s["start_s"]), float(s["end_s"]), kind, _dumps(f)))
+        else:
+            s["_unsure"] = True
+    return True
+
+
+def _room_is_split(store, note_id: str) -> bool:
+    """The microphone has speakers already: split chunk by chunk
+    (split_room_voices), found when the meeting ended, or a line the person
+    moved to a speaker of its own."""
+    return bool(store.db.execute("SELECT 1 FROM note_speakers WHERE note_id=? AND side='mic' LIMIT 1",
+                                 (note_id,)).fetchone())
+
+
+def _keep_room_lines(store, note_id: str, segs: list, pieces: list, emb) -> None:
+    """The microphone, not split chunk by chunk: its lines are measured and
+    kept with no speaker, so the end of the meeting can tell whether others
+    were in the room (_find_room). Lines read "Me" until then. Once the
+    microphone has speakers (the meeting ended once with others found, and
+    was resumed), its new lines are labelled as the call's are."""
+    ensure(store)
+    if _room_is_split(store, note_id):
+        _label_side(store, note_id, "mic", segs, pieces, emb)
+        return
+    kind = getattr(emb, "name", "")
+    segs[:] = _two_voices(segs, pieces, emb)
+    feats = _measure(segs, pieces, emb)
     with store._write:
-        if not store.db.execute("SELECT 1 FROM notes WHERE id=? AND deleted=0", (note_id,)).fetchone():
+        _keep(store, note_id, "mic", segs, feats, kind)
+    for s in segs:
+        s.pop("_unsure", None)
+
+
+def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -> None:
+    """The chunk's lines are measured and kept (speaker_lines); then every
+    line of the meeting on this side is grouped again (diarize.py) and each
+    group matched to the speaker most of its earlier lines had, so numbers
+    stay put. Only the new lines are given a speaker here; earlier lines are
+    put right, if needed, when the meeting ends (settle)."""
+    ensure(store)
+    kind = getattr(emb, "name", "")
+    segs[:] = _two_voices(segs, pieces, emb)
+    feats = _measure(segs, pieces, emb)
+    with store._write:
+        if not _keep(store, note_id, side, segs, feats, kind):
             return
-        for s, f in zip(segs, feats):
-            if f is not None and float(s["end_s"]) - float(s["start_s"]) >= JUDGE_MIN_S:
-                store.db.execute(
-                    "INSERT OR REPLACE INTO speaker_lines(note_id, side, start_s, end_s, kind, feats, speaker) "
-                    "VALUES(?,?,?,?,?,?,'')", (note_id, side, float(s["start_s"]), float(s["end_s"]), kind, _dumps(f)))
-            else:
-                s["_unsure"] = True
         lines = _lines_of(store, note_id, side, kind)
         if lines:
             labels = _group(lines, emb)
@@ -668,6 +747,43 @@ def _label_side(store, note_id: str, side: str, segs: list, pieces: list, emb) -
         for s in segs:
             if not s.get("speaker"):
                 s.pop("speaker", None)
+
+
+def find_again(store, note_id: str, chunks, settings: dict | None = None) -> int:
+    """The person asks for a meeting's speakers to be found again from its
+    kept audio (a meeting recorded before the room was looked at, say):
+    each microphone line is measured from its chunk (`chunks`: [(where the
+    chunk starts on the note's clock, a function returning its samples)]),
+    then the meeting is settled as if it had just ended (_find_room decides
+    whether others were in the room). The words, the notes and names given
+    stay as they are. A microphone already split is only grouped again.
+    Returns how many people the microphone holds now (1: the owner alone)."""
+    ensure(store)
+    settings = settings if settings is not None else store.settings()
+    if not _room_is_split(store, note_id):
+        emb = embedder(store, note_id, settings)
+        segs = [s for s in store.segments(note_id) if s["source"] == "mic"]
+        with store._write:
+            store.db.execute("DELETE FROM speaker_lines WHERE note_id=? AND side='mic'", (note_id,))
+        starts = sorted(chunks, key=lambda c: c[0])
+        for i, (start, load) in enumerate(starts):
+            end = starts[i + 1][0] if i + 1 < len(starts) else float("inf")
+            mine = [{"id": s["id"], "start_s": s["start_s"], "end_s": s["end_s"]} for s in segs
+                    if start - 0.05 <= float(s["start_s"]) < end]
+            if not mine:
+                continue
+            audio = load()
+            if audio is None or not len(audio):
+                continue
+            feats = _measure(mine, [(start, audio)], emb)
+            with store._write:
+                if not _keep(store, note_id, "mic", mine, feats, getattr(emb, "name", "")):
+                    return 0
+    settle(store, note_id)
+    table = rows(store, note_id)
+    used = {_root(table, r["speaker"]) for r in store.db.execute(
+        "SELECT DISTINCT speaker FROM segments WHERE note_id=? AND source='mic' AND speaker<>''", (note_id,))}
+    return max(1, len(used))
 
 
 def reset(store, note_id: str) -> None:
@@ -715,23 +831,32 @@ def _embedder_for(kind: str):
     return voices.SpectralEmbedder() if kind == voices.SpectralEmbedder.name else voices.Embedder()
 
 
-def _regroup(store, note_id: str, side: str) -> bool:
+def _side_lines(store, note_id: str, side: str):
+    """(this side's kept lines, the embedder that measured them), or
+    ([], None)."""
+    kinds = store.db.execute("SELECT kind, COUNT(*) AS c FROM speaker_lines WHERE note_id=? AND side=? "
+                             "GROUP BY kind ORDER BY c DESC, kind LIMIT 1", (note_id, side)).fetchone()
+    if not kinds:
+        return [], None
+    return _lines_of(store, note_id, side, kinds["kind"]), _embedder_for(kinds["kind"])
+
+
+def _regroup(store, note_id: str, side: str, found=None) -> bool:
     """When the meeting ends: every line of this side grouped once more,
     now with the whole meeting heard, and each group given the speaker most
     of its lines already had (named speakers first), so numbers and names
     stay. A line the person's naming has settled (a named speaker, or one
     joined to another by a name) stays where it is. Lines too short to
     judge are looked at again (_fill_unsure). False when the meeting has no
-    kept lines (labelled before they were kept). Call with _write held."""
-    kinds = store.db.execute("SELECT kind, COUNT(*) AS c FROM speaker_lines WHERE note_id=? AND side=? "
-                             "GROUP BY kind ORDER BY c DESC, kind LIMIT 1", (note_id, side)).fetchone()
-    if not kinds:
-        return False
-    emb = _embedder_for(kinds["kind"])
-    lines = _lines_of(store, note_id, side, kinds["kind"])
-    if not lines:
-        return False
-    labels = _group(lines, emb)
+    kept lines (labelled before they were kept). `found`: (lines, embedder,
+    groups) already worked out (_find_room). Call with _write held."""
+    if found is not None:
+        lines, emb, labels = found
+    else:
+        lines, emb = _side_lines(store, note_id, side)
+        if not lines:
+            return False
+        labels = _group(lines, emb)
     table = rows(store, note_id)
     named = {k for k, v in table.items() if v["name"] and not v["merged_into"]}
     moved = _pins(store, note_id, side)               # lines the person moved by hand
@@ -784,6 +909,143 @@ def _regroup(store, note_id: str, side: str) -> bool:
     return True
 
 
+ROOM_MIN_S = 30.0        # _find_room: another voice at the microphone heard at least this long ...
+ROOM_MIN_LINES = 6       # ... in at least this many lines ...
+ROOM_MIN_SHARE = 0.08    # ... and this share of the microphone's speech ...
+ROOM_APART = 1.8         # ... and at least this far from the main one (diarize.py's measure: centres against spread)
+CALL_S = 60.0            # computer sound with this much speech is a call: the microphone is most likely the owner alone ...
+CALL_SHARE = 0.20        # ... so another voice there needs this share
+ROOM_SMALL = "keep"      # once others are found: a voice below the bars keeps its own speaker ("nearest", "main")
+ROOM_STRETCH = "main"    # ... and a stretch of the meeting heard differently ("nearest", "main")
+ROOM_STRETCH_BAR = 0.3   # ... a voice is such a stretch with less than this share of its speech among the main voice's
+ROOM_WINDOW_S = 60.0     # _together: the meeting looked at in stretches this long ...
+ROOM_WINDOW_MAIN = 0.2   # ... where the main voice has at least this share of the two's speech ...
+ROOM_TOGETHER = 0.6      # ... and another voice counts only with at least this share of its speech in them
+
+
+def _speech_s(store, note_id: str, source: str) -> float:
+    r = store.db.execute("SELECT SUM(end_s - start_s) AS s FROM segments WHERE note_id=? AND source=?",
+                         (note_id, source)).fetchone()
+    return float(r["s"] or 0.0)
+
+
+def _find_room(store, note_id: str):
+    """When the meeting ends, with the microphone not split chunk by chunk:
+    were others in the room? Its kept lines are grouped by voice (diarize.py)
+    and the split is taken only when a voice besides the one heard most
+    passes every bar (see the module's notes: enough speech, turns taken
+    with the main voice, clearly apart from it, not the owner too). A
+    stretch heard differently (substantial, the main voice absent from it)
+    then joins the main voice (ROOM_STRETCH); other small voices keep their
+    own speaker (ROOM_SMALL). Returns (lines, embedder, groups) for
+    _regroup, or None: one person, every line "Me". Call with _write held."""
+    lines, emb = _side_lines(store, note_id, "mic")
+    if len(lines) < 2 * ROOM_MIN_LINES:
+        return None
+    labels = np.asarray(_group(lines, emb))
+    secs = np.array([max(0.0, r["end_s"] - r["start_s"]) for r in lines])
+    total = float(secs.sum()) or 1.0
+    heard = {int(g): float(secs[labels == g].sum()) for g in set(labels.tolist())}
+    count = {int(g): int((labels == g).sum()) for g in heard}
+    main = max(heard, key=lambda g: (heard[g], -g))
+    share = CALL_SHARE if _speech_s(store, note_id, "system") >= CALL_S else ROOM_MIN_SHARE
+    owner = _owner_like(store, note_id, lines, labels, emb)
+    together = {g: _together(lines, labels, g, main) for g in heard if g != main}
+    others = [g for g in together if heard[g] >= ROOM_MIN_S and count[g] >= ROOM_MIN_LINES
+              and heard[g] / total >= share and not (g in owner and main in owner)
+              and together[g] >= ROOM_TOGETHER and _apart(lines, labels, g, main, emb) >= ROOM_APART]
+    if not others:
+        return None
+    stretches = [g for g in together if g not in others and together[g] < ROOM_STRETCH_BAR
+                 and heard[g] >= ROOM_MIN_S and count[g] >= ROOM_MIN_LINES]
+    small = [g for g in together if g not in others and g not in stretches]
+    out = labels.copy()
+    for groups, how in ((stretches, ROOM_STRETCH), (small, ROOM_SMALL)):
+        if not groups or how == "keep":
+            continue
+        if how == "main":
+            out[np.isin(labels, groups)] = main
+        else:
+            out = _to_nearest(lines, out, {main, *others}, emb, groups)
+    labels = out
+    return lines, emb, labels
+
+
+def _apart(lines: list, labels, g: int, main: int, emb) -> float:
+    """How far voice `g` is from the main voice, against how far each one's
+    lines are from their own centre (diarize.py's measure, on the meeting's
+    own scale)."""
+    Z = diarize.meeting_scale(np.array([r["feats"] for r in lines]), getattr(emb, "usual_spread", None))
+    w = np.array([min(max(r["end_s"] - r["start_s"], 0.5), 10.0) for r in lines])
+    groups = [list(np.where(labels == k)[0]) for k in sorted(set(int(x) for x in labels))]
+    return diarize._apart(Z, w, list(np.where(labels == main)[0]), list(np.where(labels == g)[0]),
+                          diarize._typical(Z, w, groups))
+
+
+def _together(lines: list, labels, g: int, main: int) -> float:
+    """How much of voice `g`'s speech falls in stretches of the meeting
+    (ROOM_WINDOW_S) where the main voice is heard too, for at least
+    ROOM_WINDOW_MAIN of the two's speech there: 0 to 1. People in a room
+    take turns, so another person's lines sit among the owner's; the owner's
+    own voice heard differently for a while (music, a noisy stretch) is a
+    stretch of its own, with the owner absent from it."""
+    t0 = min(r["start_s"] for r in lines)
+    mine: dict[int, float] = {}
+    theirs: dict[int, float] = {}
+    for r, x in zip(lines, labels):
+        w = int((r["start_s"] - t0) // ROOM_WINDOW_S)
+        d = max(0.0, r["end_s"] - r["start_s"])
+        if int(x) == g:
+            theirs[w] = theirs.get(w, 0.0) + d
+        elif int(x) == main:
+            mine[w] = mine.get(w, 0.0) + d
+    total = sum(theirs.values()) or 1.0
+    return sum(s for w, s in theirs.items() if mine.get(w, 0.0) >= ROOM_WINDOW_MAIN * (mine.get(w, 0.0) + s)) / total
+
+
+def _owner_like(store, note_id: str, lines: list, labels, emb) -> set:
+    """The groups that sound like the owner's own voice (people_memory.py:
+    their print, at the bar for offering a name), when it is known. Never
+    raises."""
+    try:
+        from . import people_memory as pm
+        pid = pm.owner(store)
+        kind = pm._kind_of(store, note_id, "mic")
+        pr = pm.print_of(store, pid, kind) if pid and kind else None
+        if pr is None:
+            return set()
+        cal = pm.calibration(kind)
+        out = set()
+        for g in set(int(x) for x in labels):
+            acc = None
+            for r, x in zip(lines, labels):
+                p = emb.print_of(r["feats"]) if int(x) == g else None
+                if p is not None and len(p) == len(pr["vec"]):
+                    p = np.asarray(p, dtype=np.float64) * min(max(r["end_s"] - r["start_s"], 0.5), 10.0)
+                    acc = p if acc is None else acc + p
+            if acc is None:
+                continue
+            lr = pm.odds(pm._cos(_unit(acc), pr["vec"]), kind)
+            if lr / (lr + pm.PRIOR_UNKNOWN) >= pm._bar(cal, "suggest"):
+                out.add(g)
+        return out
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _to_nearest(lines: list, labels, keep: set, emb, groups):
+    """Lines of `groups` go each to the kept group whose centre (on the
+    meeting's own scale, diarize.py) is nearest."""
+    Z = diarize.meeting_scale(np.array([r["feats"] for r in lines]), getattr(emb, "usual_spread", None))
+    w = np.array([min(max(r["end_s"] - r["start_s"], 0.5), 10.0) for r in lines])
+    kept = sorted(keep)
+    cents = np.array([np.average(Z[labels == g], axis=0, weights=w[labels == g]) for g in kept])
+    out = labels.copy()
+    for i in np.where(np.isin(labels, list(groups)))[0]:
+        out[i] = kept[int(np.argmin(((cents - Z[i]) ** 2).sum(1)))]
+    return out
+
+
 def _pins(store, note_id: str, side: str) -> dict:
     """{(start_s, end_s): speaker} for the lines of this side the person
     moved to a speaker by hand (move_line)."""
@@ -795,14 +1057,21 @@ def _pins(store, note_id: str, side: str) -> dict:
 def _settle(store, note_id: str) -> None:
     ensure(store)
     with store._write:
+        # The microphone not split chunk by chunk: were others in the room?
+        room = not _room_is_split(store, note_id) and bool(_side_lines(store, note_id, "mic")[0])
+        found = _find_room(store, note_id) if room else None
+        if found is not None:
+            _regroup(store, note_id, "mic", found)
         table = rows(store, note_id)
         if not table:
-            return
+            return                                         # no speakers: the owner alone, no call
         vs = {r["id"]: {"vec": _vec(r["voice"]), "seconds": r["seconds"], "side": r["side"]}
               for r in store.db.execute("SELECT id, side, voice, seconds FROM speaker_voices WHERE note_id=?",
                                         (note_id,))}
         vs = {k: v for k, v in vs.items() if v["vec"] is not None}
         for side in ("system", "mic"):
+            if side == "mic" and room:
+                continue                                   # grouped above, or the owner alone: every line "Me"
             if _regroup(store, note_id, side):
                 continue
             while True:                                    # the two most alike, until none are

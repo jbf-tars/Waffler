@@ -9,6 +9,7 @@ this does the same, in the same order).
     python scripts/bench/replay.py people   --repo REPO --results RUN_RESULTS --out FILE
                                             [--learn clean --test phone,room_noise]
     python scripts/bench/replay.py room     --repo REPO --results RUN_RESULTS --out FILE
+                                            [--mode split|auto] [--mic-only]
 
 `--embedder model:PATH` (or onnx:PATH, spectral) measures every line with
 that embedder instead of the one the app would choose, as
@@ -80,17 +81,23 @@ def tracks_for(audio: Path, item: str, pads: dict):
     return truth, out
 
 
-def replay_meeting(store, res: dict, tracks: dict, title: str):
-    """The run's chunks through this checkout's speakers.label_chunk, then settle."""
+def replay_meeting(store, res: dict, tracks: dict, title: str, sources=("mic", "system")):
+    """The run's chunks through this checkout's speakers.label_chunk, then
+    settle. `sources`: the ones replayed (("mic",): the owner alone, no
+    computer sound)."""
     import soundfile as sf
     from src.meetings import audioproc, speakers as SP
     note = store.create_note(title)
     nid = note["id"]
     settings = store.settings()
     for ch in res.get("chunks", []):
-        per_source = copy.deepcopy(ch["per_source"])
+        per_source = {k: v for k, v in copy.deepcopy(ch["per_source"]).items() if k in sources}
+        if not per_source:
+            continue
         pieces = {}
         for src, lst in ch["pieces"].items():
+            if src not in sources:
+                continue
             pieces[src] = []
             for start, n in lst:
                 i0 = int(round(float(start) * RATE))
@@ -259,10 +266,18 @@ def cmd_people(a) -> None:
                                           "different_pct_50_90_99_max", "embedder")}))
 
 
+ROOM_MODES = {"split": {"split_room_voices": True},
+              "auto": {"split_room_voices": False, "find_room_voices": True}}
+
+
 def cmd_room(a) -> None:
-    """Every meeting with the microphone split into voices (split_room_voices
-    on): the microphone holds only the owner, so any of their speech under a
-    name that is not "Me" is the harm the setting risks."""
+    """Every meeting with the microphone split into voices (`--mode` split:
+    split_room_voices, chunk by chunk; auto: find_room_voices, when the
+    meeting ends and only if others are found): the microphone holds only
+    the owner, so any of their speech under a name that is not "Me" is the
+    harm a split risks. `--mic-only`: the computer's sound left out, as if
+    the owner had talked alone in a room (dictating, or an in-person
+    meeting with no one else)."""
     import re
     repo = Path(a.repo).resolve()
     tmp = setup(repo)
@@ -278,8 +293,8 @@ def cmd_room(a) -> None:
             continue
         truth, tracks = tracks_for(audio, res["id"], res.get("start_pads", {}))
         store = Store(tmp / f"{res['id']}.db")
-        store.set_settings({"split_call_voices": True, "split_room_voices": True, "auto_enhance": False})
-        nid = replay_meeting(store, res, tracks, res["id"])
+        store.set_settings({"split_call_voices": True, "auto_enhance": False, **ROOM_MODES[a.mode]})
+        nid = replay_meeting(store, res, tracks, res["id"], ("mic",) if a.mic_only else ("mic", "system"))
         ref = [r for r in truth["lines"] if r["channel"] == "mic"]
         own = bad = 0.0
         for ln in lines_of(store, nid):
@@ -295,6 +310,7 @@ def cmd_room(a) -> None:
         c["meetings_split"] += bad > 0
         c["per_meeting_pct"][res["id"]] = round(100 * bad / max(own, 1e-9), 1)
     c["owner_misnamed_pct"] = round(100 * c["owner_misnamed_s"] / max(c["owner_s"], 1e-9), 2)
+    c["mode"], c["mic_only"] = a.mode, bool(a.mic_only)
     c["repo_head"] = os.popen(f"git -C '{repo}' rev-parse --short HEAD").read().strip()
     Path(a.out).write_text(json.dumps(c, indent=1))
     print(json.dumps({k: v for k, v in c.items() if k != "per_meeting_pct"}))
@@ -316,6 +332,8 @@ def main(argv=None) -> None:
         s.add_argument("--test", default="phone,room_noise")
         s.add_argument("--embedder", default="", help="spectral, model:PATH or onnx:PATH (default: the app's choice)")
         s.add_argument("--cache", default="", help="a file keeping what was measured (SQLite)")
+        s.add_argument("--mode", choices=["split", "auto"], default="split", help="room: how the microphone is split")
+        s.add_argument("--mic-only", action="store_true", help="room: the computer's sound left out")
     a = p.parse_args(argv)
     {"speakers": cmd_speakers, "people": cmd_people, "room": cmd_room}[a.cmd](a)
 
