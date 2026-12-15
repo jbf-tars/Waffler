@@ -107,8 +107,11 @@ def test_audio_that_cannot_be_saved_is_kept_until_it_can_be(monkeypatch):
     svc.retry_due(everything=True)
     assert wait_for(lambda: heard.seconds >= total - 6, timeout=30), \
         f"only {heard.seconds:.0f} s of {total:.0f} s was written down"
-    got = store.get_note(note["id"])
-    assert "disk" not in got["error"].lower() and "space" not in got["error"].lower(), got["error"]
+    # The error goes once the last part is stored, a moment after the transcriber heard it.
+    def cleared():
+        e = store.get_note(note["id"])["error"].lower()
+        return "disk" not in e and "space" not in e
+    assert wait_for(cleared, timeout=10), store.get_note(note["id"])["error"]
 
 
 def test_with_waffler_plus_audio_that_cannot_be_saved_is_not_dropped(monkeypatch):

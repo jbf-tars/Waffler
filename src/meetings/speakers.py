@@ -677,15 +677,17 @@ def _room_is_split(store, note_id: str) -> bool:
 def _keep_room_lines(store, note_id: str, segs: list, pieces: list, emb) -> None:
     """The microphone, not split chunk by chunk: its lines are measured and
     kept with no speaker, so the end of the meeting can tell whether others
-    were in the room (_find_room). Lines read "Me" until then. Once the
-    microphone has speakers (the meeting ended once with others found, and
-    was resumed), its new lines are labelled as the call's are."""
+    were in the room (_find_room). Lines read "Me" until then, and are never
+    cut where the voice seems to change (_two_voices): the owner's own words
+    stay as they were said (measured, cutting made no difference: 15 Dec
+    2026). Once the microphone has speakers (the meeting ended once with
+    others found, and was resumed), its new lines are labelled as the
+    call's are."""
     ensure(store)
     if _room_is_split(store, note_id):
         _label_side(store, note_id, "mic", segs, pieces, emb)
         return
     kind = getattr(emb, "name", "")
-    segs[:] = _two_voices(segs, pieces, emb)
     feats = _measure(segs, pieces, emb)
     with store._write:
         _keep(store, note_id, "mic", segs, feats, kind)
