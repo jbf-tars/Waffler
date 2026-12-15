@@ -4,6 +4,24 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.2] - 2026-12-16
+
+Meetings in a room now say who spoke.
+
+### Added
+- **People in the room.** When several people share your microphone (a
+  meeting in person), Waffler now tells their voices apart when the meeting
+  ends: you are "Me" and the others are "Speaker 1", "Speaker 2" and so on,
+  which you can rename once for the whole meeting. When you are the only
+  voice, everything stays "Me". The notes say who said what.
+- **Find speakers.** Under the transcript of a meeting whose audio is kept,
+  "Find speakers" does the same for meetings recorded before this version,
+  and offers to rewrite the notes. Nothing changes unless you click.
+
+### Changed
+- Settings, About and the welcome screen say "Open source" (Waffler Plus is
+  paid).
+
 ## [4.0.1] - 2026-12-14
 
 Dictations come back laid out the way you would have typed them.
