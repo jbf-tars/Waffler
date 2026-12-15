@@ -68,7 +68,7 @@ like the owner is "Me", else the one heard most. A meeting recorded before
 can have its speakers found again from its kept audio (`find_again`), only
 on the person's click; its notes stay until the person rewrites them.
 
-Measured on 15 Dec 2026 (eval_speakers.py room, replay.py room), the
+Measured on 15 Dec 2026 at 9c4f34d (eval_speakers.py room, replay.py room), the
 built-in measurement / the voice model. The owner alone at the microphone,
 where any line not "Me" is harm:
 * accuracy benchmark, 55 meetings, with the call and with the computer's
@@ -83,9 +83,9 @@ where any line not "Me" is harm:
 With others in the room, the long sets: others found in 32 / 33 of 34
 recordings (never before), the right number of people in 31 / 28 of 40
 (before: the 14 lone ones only), the owner's words under another name
-6.8-7.6% / 9.4-9.9% (chunk by chunk 21-23% / 14%), everyone else's speech
-still read "Me" 28-31% / 16-24% (before: all of it). On the short ordinary
-sets it splits exactly as chunk by chunk does. ROOM_TOGETHER, ROOM_STRETCH
+6.8-7.7% / 9.4-9.9% (chunk by chunk 21-23% / 14%), everyone else's speech
+still read "Me" 29-31% / 16-24% (before: all of it). On the short ordinary
+sets it does about as well as chunk by chunk. ROOM_TOGETHER, ROOM_STRETCH
 and ROOM_APART were set on the dev sets and on test_000 of the long test
 set (a lone owner split at ROOM_APART 0), so that set is not a clean
 held-out check of ROOM_APART. Synthetic voices: real rooms are untried.
