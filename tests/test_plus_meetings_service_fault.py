@@ -272,7 +272,13 @@ def test_lines_plus_cannot_tidy_are_tidied_with_the_key_after_the_notes(plus, ke
         asked.append(system)
         return TIDIED if system == tidy_lines.SYSTEM else NOTES
     monkeypatch.setattr(llm, "_anthropic_complete", write)
-    note = _meeting(Service(store=Store()))
+    service = Service(store=Store())
+    note = _meeting(service)
+    # The lines are tidied after the notes are written, so on a slow machine
+    # (Windows CI) the meeting can be ready before the second request is sent.
+    assert wait_until(lambda: len(asked) >= 2, timeout=30)
+    assert wait_until(lambda: [s["text"] for s in service.store.get_note(note["id"], with_segments=True)["segments"]] == [TIDIED], timeout=30)
+    note = service.store.get_note(note["id"], with_segments=True)
     assert plus.writes == [] and _asked_plus(plus, "write") == 1
     assert asked == [llm.notes_system("anthropic"), tidy_lines.SYSTEM], "the notes first, then the lines"
     assert [s["text"] for s in note["segments"]] == [TIDIED] and note["summary"] and note["error"] == ""
