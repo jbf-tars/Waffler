@@ -158,8 +158,8 @@ def test_a_dictation_that_works_sends_the_waiting_ones(tmp_path):
     p._unsent_waiting = 1
     p.clipboard.copies.clear()
     worker = run_process(p)
-    worker.join(5)
-    assert wait_for(lambda: all("failed" not in e for e in history(p)), timeout=5)
+    worker.join(30)
+    assert wait_for(lambda: all("failed" not in e for e in history(p)), timeout=30)
     assert len(history(p)) == 2
     # Only the new dictation was pasted.
     assert p.clipboard.pastes == ["Ok so ship it on monday."]

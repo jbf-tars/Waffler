@@ -4,9 +4,18 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.2.0] - 2026-12-17
+
+Record your chats with any AI, and see a recording on any of your devices.
 
 ### Added
+- **AI voice chats.** When you talk to an AI app by voice (Claude, ChatGPT,
+  Cursor, Copilot, Gemini, or any app that listens and talks back), Waffler
+  offers "Record this chat with Claude?". It records your voice as "Me" and
+  the AI by its name, then writes notes made for handing back to your AI:
+  context, ideas, decisions, things to do and open questions. Your AI can read
+  them through the Waffler connector. Music playing on its own, dictation
+  tools and screen recorders never trigger it.
 - **See and stop a recording made on another device.** Signed in, the
   Meetings page says "Recording now on iPhone" (or the other computer's name)
   with a running clock and a Stop button that asks that device to stop; and a
@@ -20,19 +29,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   you what has been said so far. Only the words already written down, never
   audio; the account keeps them in memory only and lets them go when the
   finished meeting arrives, or at once if you throw the recording away.
-
-## [4.1.0] - 2026-12-17
-
-Record your conversations with your own AI.
-
-### Added
-- **AI voice chats.** When you talk to an AI app by voice (Claude, ChatGPT,
-  Cursor, Copilot, Gemini, or any app that listens and talks back), Waffler
-  offers "Record this chat with Claude?". It records your voice as "Me" and
-  the AI by its name, then writes notes made for handing back to your AI:
-  context, ideas, decisions, things to do and open questions. Your AI can read
-  them through the Waffler connector. Music playing on its own, dictation
-  tools and screen recorders never trigger it.
 
 ## [4.0.3] - 2026-12-17
 
