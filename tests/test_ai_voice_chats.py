@@ -329,3 +329,29 @@ def test_windows_players_are_sessions_that_are_really_sounding():
               was.Session(0, True, 0.4, system=True), was.Session(13, True, 0.2)]
     players = mu.windows_players(FakeWinAudio(render, procs))
     assert [(p.pid, p.name) for p in players] == [(10, "ChatGPT"), (14, "M365Copilot")]
+
+
+# ── handed back to an AI: the Waffler connector names it ────────────────────
+
+def test_the_connector_reads_the_chat_as_me_and_the_ai(tmp_path, monkeypatch):
+    import json
+    from src import claude_connector as cc
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("WAFFLER_DATA_DIR", str(data))
+    monkeypatch.delenv("WAFFLER_MEETINGS_HOME", raising=False)
+    store = Store()
+    note = store.create_note(template_id=ai_chat.TEMPLATE_ID)
+    ai_chat.begin(store, note["id"], "Claude")
+    per_source = {"mic": [{"start_s": 0.0, "end_s": 2.0, "text": "Plan my week of training."}],
+                  "system": [{"start_s": 2.5, "end_s": 6.0, "text": "Start with three easy runs."}]}
+    speakers.label_chunk(store, note["id"], per_source, {}, settings={})
+    for source, segs in per_source.items():
+        store.add_segments(note["id"], [dict(s, source=source) for s in segs])
+    store.update_note(note["id"], status="ready")
+    page = json.loads(cc.call_tool("get_meeting_transcript", {"meeting_id": note["id"]})["content"][0]["text"])
+    text = json.dumps(page)
+    assert "Me: Plan my week of training." in text and "Claude: Start with three easy runs." in text
+    assert "Them" not in text
+    hits = json.loads(cc.call_tool("search_transcripts", {"keywords": ["easy runs"]})["content"][0]["text"])
+    assert [h["speaker"] for h in hits["passages"]] == ["Claude"]
