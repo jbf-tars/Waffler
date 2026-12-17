@@ -50,7 +50,7 @@ def run(w, clock, holders, seconds, step=1.0, **kw):
     (MicUser(1, "com.superduper.superwhisper", "superwhisper"), cw.DICTATION, ""),
     (MicUser(1, "com.waffler.app", "Waffler"), cw.OWN, ""),
     (MicUser(1, "", "Waffler"), cw.OWN, ""),
-    (MicUser(1, "com.apple.VoiceMemos", "Voice Memos"), cw.OTHER, ""),
+    (MicUser(1, "com.apple.VoiceMemos", "Voice Memos"), cw.SYSTEM, ""),
     (MicUser(1, "", ""), cw.OTHER, ""),
 ])
 def test_classify(user, kind, label):

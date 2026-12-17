@@ -127,6 +127,18 @@ BUILTIN_TEMPLATES = [
      "'Next steps'."),
     ("interview", "Interview", "Sections: 'Background', 'Experience and examples', 'Strengths', "
      "'Concerns', 'Their questions', 'Next steps'. Report what was said; do not judge the person."),
+    # A voice chat with an AI (src/meetings/ai_chat.py): notes to hand back to an AI.
+    ("ai-chat", "AI chat", "This is a spoken conversation between the person ('Me') and an AI assistant, "
+     "named in the transcript. Write notes the person can paste back to that AI, or to another one, so it "
+     "can carry on where they left off. Start with 'Context for your AI': two to four sentences, written "
+     "to an AI that has not seen this conversation, saying what it was about, what the person is trying "
+     "to do and where it got to. Then 'Ideas' (what was suggested or thought of, by either side), "
+     "'Decisions' (what the person settled on, and why), 'Things to do' (as a checklist, saying who does "
+     "each where it was said) and 'Open questions' (what is still undecided or was left unanswered). Keep "
+     "the exact words for anything specific: names, numbers, file names, commands, code. What the AI said "
+     "is its suggestion, not a fact: write that the AI, by its name, suggested it, never 'it was found'. "
+     "Leave "
+     "out a section nothing was said about, but always write 'Context for your AI'."),
 ]
 
 DEFAULT_SETTINGS = {

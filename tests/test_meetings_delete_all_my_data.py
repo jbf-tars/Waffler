@@ -82,7 +82,7 @@ def test_the_meetings_settings_and_the_persons_templates_stay(data):
     assert after.settings()["keep_audio"] is False and after.settings()["mic_device"] == "Desk microphone"
     assert after.template(mine["id"])["prompt"] == "Decisions first."
     assert [f["name"] for f in after.folders()] == ["Clients"] and after.folders()[0]["note_count"] == 0
-    assert len(after.templates()) == 7                                        # the six built in, and theirs
+    assert len(after.templates()) == 8                                        # the seven built in, and theirs
 
 
 def test_a_running_engine_carries_on_with_no_meetings(data):

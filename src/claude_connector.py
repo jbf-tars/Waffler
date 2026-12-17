@@ -545,14 +545,30 @@ def search_transcripts(keywords, meeting_ids=None, limit=20):
     with closing(_reader()) as store:
         limit = max(1, min(int(limit or 20), 50))
         live = {nid for nid, r in _recording(store).items() if r["live"]}
-        seen, hits = set(), []
+        seen, hits, ai_names = set(), [], {}
+
+        def speaker(note_id, source):
+            # A voice chat with an AI: the computer's sound is the AI by name.
+            if source == "system":
+                if note_id not in ai_names:
+                    try:
+                        try:
+                            from src.meetings import ai_chat
+                        except ImportError:
+                            from meetings import ai_chat
+                        ai_names[note_id] = ai_chat.app_of(store, note_id)
+                    except Exception:  # noqa: BLE001
+                        ai_names[note_id] = ""
+                if ai_names[note_id]:
+                    return ai_names[note_id]
+            return _who(source)
         for kw in keywords or []:
             for h in store.search_segments(str(kw), meeting_ids, limit):
                 if h["id"] not in seen:
                     seen.add(h["id"])
                     hit = {"meeting_id": h["note_id"], "title": h["title"] or "Untitled",
                            "meeting_at": _local(h["created_at"]), "at": _clock(h["start_s"]),
-                           "speaker": _who(h["source"]), "text": h["text"]}
+                           "speaker": speaker(h["note_id"], h["source"]), "text": h["text"]}
                     if h["note_id"] in live:
                         hit["recording"] = True             # said in the meeting being recorded now
                     hits.append(hit)

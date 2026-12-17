@@ -210,6 +210,8 @@ _REGISTRY = (
     # most once in 20 hours, left alone it goes after half a minute.
     Kind("update_ready", INFO, min_gap_s=20 * _HOUR, hold_s=30),
     Kind("meeting_call_offer", INFO, hold_s=20),
+    # A voice chat with an AI app: "Record this chat with Claude?".
+    Kind("meeting_chat_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),
     # Let them know (src/meeting_notice.py): "Tell them you're recording?"

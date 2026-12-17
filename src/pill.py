@@ -323,6 +323,9 @@ TABLE = (
     # Left alone each goes by itself and nothing changes.
     _Row(re.compile(r"^Record this (\w+ )?call\?$"), ASK, lambda m, _b: m.group(0), "Record",
          _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
+    # A voice chat with an AI app (src/call_watch.py): "Record this chat with Claude?".
+    _Row(re.compile(r"^Record this chat with [^?]{1,20}\?$"), ASK, lambda m, _b: m.group(0), "Record",
+         _from_caller("meeting_record_chat:"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     _Row("Meeting in a minute", ASK, "Meeting in a minute", "Record",
          _from_caller("meeting_record"), close=_from_caller("meeting_not_now", default=DISMISS_ACTION)),
     # Check before a meeting (src/preflight.py, offered by src/meeting_assist.py

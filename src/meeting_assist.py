@@ -37,6 +37,14 @@ minutes before a meeting with others, "Check Waffler before your 10:00?"
 [Check] opens the check in Waffler's window. Once a meeting, never while
 one records, and not when a check passed in the last twenty minutes.
 
+Voice chats with an AI (src/call_watch.py): when an AI app (Claude, ChatGPT,
+Cursor, or any app holding the microphone while it plays sound) is talked to,
+"Record this chat with Claude?" is offered the same way. Record starts a
+meeting of the "AI chat" kind (src/meetings/ai_chat.py): the microphone is
+"Me", the computer's sound is the AI by name, and the notes are written for
+handing back to an AI. The sound programs play is only looked at while such
+an app holds the microphone.
+
 Nothing about a meeting's title or its people is ever logged.
 """
 
@@ -64,12 +72,14 @@ CALENDAR_EVERY_S = 30.0
 HEARD_LEVEL = 0.35          # a source's meter (0..1, -60..0 dBFS) at about -39 dBFS: someone spoke
 
 RECORD_ACTION = "meeting_record"
+RECORD_CHAT_PREFIX = "meeting_record_chat:"   # + the AI's name
 FINISH_PREFIX = "meeting_finish:"
 NOT_NOW_ACTION = "meeting_not_now"
 NOTICE_ACTION = "meeting_notice"          # "Paste notice" on the pill, "Tell them" on the meeting bar
 CHECK_ACTION = "meeting_check"            # "Check" on the offer before a calendar meeting
 
 OFFER_KIND = "meeting_call_offer"
+CHAT_OFFER_KIND = "meeting_chat_offer"
 CHECK_OFFER_KIND = "meeting_check_offer"
 CHECK_OFFER_SECONDS = 60
 REMINDER_KIND = "meeting_reminder"
@@ -86,6 +96,7 @@ NOTICE_WITHIN_S = 600                     # "Tell them?" is offered only this ea
 NOTICE_SETTING = "notice_reminder"        # the meetings engine's setting (src/meetings/store.py)
 NOTICE_HEADING = "Tell them you're recording?"
 
+CHAT_ENDED_HEADING = "Chat ended. Finish?"
 FINISH_HEADINGS = {
     _cw.CALL_ENDED: "Call ended. Finish the meeting?",
     _cw.QUIET: "Quiet for 15 minutes. Finish?",
@@ -140,8 +151,16 @@ def record_offer(app: str) -> tuple:
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
 
-def finish_offer(reason: str, note_id: str) -> tuple:
-    return FINISH_HEADINGS[reason], "Waffler will write the notes.", [
+def record_chat_offer(app: str) -> tuple:
+    """A voice chat with an AI app: "Record this chat with Claude?"."""
+    return f"Record this chat with {app}?", "Waffler can write it up for your AI.", [
+        {"label": "Record", "action": RECORD_CHAT_PREFIX + app, "kind": "primary"},
+        {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
+
+
+def finish_offer(reason: str, note_id: str, chat: bool = False) -> tuple:
+    heading = CHAT_ENDED_HEADING if chat and reason == _cw.CALL_ENDED else FINISH_HEADINGS[reason]
+    return heading, "Waffler will write the notes.", [
         {"label": "Finish", "action": FINISH_PREFIX + str(note_id), "kind": "primary"},
         {"label": "Not now", "action": NOT_NOW_ACTION, "kind": "secondary"}]
 
@@ -191,6 +210,7 @@ class MeetingAssist:
     def __init__(self, controller, read_settings: Callable[[], dict],
                  show: Callable[..., None], hide: Callable[[], None] = lambda: None,
                  log: Callable[[str], None] = lambda msg: None, holders=None, own_pids=None,
+                 players=None,
                  calendar=None, clock: Callable[[], float] = time.time,
                  run_later: Optional[Callable[[Callable], None]] = None):
         self._ctl = controller
@@ -199,6 +219,9 @@ class MeetingAssist:
         self._hide = hide
         self._log = log
         self._holders = holders or _mic.holders
+        self._players = players or _mic.players
+        self._chat_offered: Optional[str] = None     # the AI named in the last chat offer
+        self._chat_note: Optional[str] = None        # the meeting being recorded as an AI chat
         self._clock = clock
         self._calendar = calendar
         self._run_later = run_later or (lambda fn: threading.Thread(target=fn, daemon=True,
@@ -354,6 +377,8 @@ class MeetingAssist:
                 name = (h.display or h.name or h.bundle_id or "?").replace("\\", "/").split("/")[-1][:40]
                 if kind == _cw.CALL:
                     kind = "call app " + label if label else "browser"
+                elif kind == _cw.AI:
+                    kind = "AI app " + label
                 seen.append(f"{name} ({kind}{', pid' if h.pid else ', privacy record'})")
             line = ", ".join(sorted(set(seen))) or "nobody"
             if line != self._last_holders:
@@ -362,6 +387,17 @@ class MeetingAssist:
                           f"{'' if detect else ' (Notice calls is off)'}")
         except Exception as e:  # noqa: BLE001
             self._log(f"[meetings] could not describe the microphone's users: {type(e).__name__}")
+
+    def _playing(self, holders):
+        """The programs playing sound, read only when an app that is neither
+        a known call app, an AI app, nor anything to leave alone holds the
+        microphone (it might be a voice chat). None when not read."""
+        try:
+            if not any(_cw.classify(h, self._own_pids)[0] == _cw.OTHER for h in holders or []):
+                return None
+            return list(self._players() or [])
+        except Exception:  # noqa: BLE001
+            return None
 
     def tick(self) -> None:
         settings = self._settings() or {}
@@ -376,16 +412,24 @@ class MeetingAssist:
         self._say_who_holds(holders, detect)
         if recording and note_id:
             self._offer_notice(note_id, holders)
+        playing = self._playing(holders) if detect else None
         events = self.watch.tick(holders, recording=recording, note_id=note_id, enabled=detect,
-                                 heard=recording and self._heard())
+                                 heard=recording and self._heard(), playing=playing)
         for event in events:
-            if event.kind == _cw.OFFER_RECORD:
+            if event.kind == _cw.OFFER_RECORD and event.chat:
+                heading, body, buttons = record_chat_offer(event.app)
+                self._chat_offered = event.app
+                self._show(CHAT_OFFER_KIND, heading, body, buttons, OFFER_SECONDS)
+                self._shown_kind = OFFER_KIND
+                self._log("[meetings] a voice chat with an AI app: offered to record it")
+            elif event.kind == _cw.OFFER_RECORD:
                 heading, body, buttons = record_offer(event.app)
                 self._show(OFFER_KIND, heading, body, buttons, OFFER_SECONDS)
                 self._shown_kind = OFFER_KIND
                 self._log("[meetings] a call started: offered to record it")
             elif event.kind == _cw.OFFER_FINISH and detect:
-                heading, body, buttons = finish_offer(event.reason, event.note_id)
+                heading, body, buttons = finish_offer(event.reason, event.note_id,
+                                                      chat=event.note_id == self._chat_note)
                 self._show(FINISH_KIND, heading, body, buttons, FINISH_SECONDS)
                 self._shown_kind = FINISH_KIND
                 self._log(f"[meetings] offered to finish ({event.reason})")
@@ -396,7 +440,8 @@ class MeetingAssist:
     @staticmethod
     def owns(action) -> bool:
         a = str(action or "")
-        return a in (RECORD_ACTION, NOT_NOW_ACTION, NOTICE_ACTION, CHECK_ACTION) or a.startswith(FINISH_PREFIX)
+        return a in (RECORD_ACTION, NOT_NOW_ACTION, NOTICE_ACTION, CHECK_ACTION) or a.startswith(FINISH_PREFIX) \
+            or a.startswith(RECORD_CHAT_PREFIX)
 
     def on_action(self, action: str) -> None:
         self._hide()
@@ -405,6 +450,11 @@ class MeetingAssist:
         self._shown_kind = None
         if action == RECORD_ACTION:
             self._run_later(self._record)
+        elif action.startswith(RECORD_CHAT_PREFIX):
+            # Only the AI this offer named (the action comes back from the pill).
+            app = action[len(RECORD_CHAT_PREFIX):]
+            if app and app == self._chat_offered:
+                self._run_later(lambda: self._record(chat=app))
         elif action.startswith(FINISH_PREFIX):
             note_id = action[len(FINISH_PREFIX):]
             self._run_later(lambda: self._finish(note_id))
@@ -439,11 +489,14 @@ class MeetingAssist:
         self._log(f"[meetings] notice {result.get('done')}{' (' + result['why'] + ')' if result.get('why') else ''}")
         return result
 
-    def _record(self) -> None:
+    def _record(self, chat: Optional[str] = None) -> None:
         if self._ctl.state().get("recording"):
             return
-        result = self._ctl.start()
-        self._log(f"[meetings] recording from the offer: {'started' if result.get('ok') else 'not started'}")
+        result = self._ctl.start(ai_app=chat) if chat else self._ctl.start()
+        if chat and result.get("ok"):
+            self._chat_note = result.get("note_id") or self._ctl.state().get("note_id")
+        self._log(f"[meetings] recording {'a voice chat ' if chat else ''}from the offer: "
+                  f"{'started' if result.get('ok') else 'not started'}")
 
     def _finish(self, note_id: str) -> None:
         state = self._ctl.state()
