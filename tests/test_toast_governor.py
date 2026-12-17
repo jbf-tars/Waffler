@@ -133,7 +133,9 @@ def test_errors_and_info_keep_the_behaviour_the_old_code_had():
                # An earlier dictation kept in the Journal because a newer one started:
                # dictating in quick bursts would otherwise stack one per burst
                # (tests/test_trust_superseded_is_told.py).
-               "superseded_kept"}
+               "superseded_kept",
+               # A newer Waffler is out (src/update_check.py): said once, at most once in 20 hours.
+               "update_ready"}
     for kid, k in N.KINDS.items():
         if k.severity == N.TIP:
             continue
