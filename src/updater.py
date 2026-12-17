@@ -90,6 +90,7 @@ _state = {
     # and enforced in install_and_restart() before anything is executed.
     "source_url": None,
     "expected_digest": None,
+    "expected_size": None,  # bytes, as GitHub lists the release asset
 }
 
 
@@ -147,6 +148,7 @@ def _reset_state():
             path=None,
             source_url=None,
             expected_digest=None,
+            expected_size=None,
         )
 
 
@@ -203,23 +205,46 @@ def _download_worker(url: str) -> None:
     # not fatal yet: install_and_restart() retries and fails closed if it
     # still can't verify.
     try:
-        digest = _expected_digest_for_url(url)
+        digest, size = _expected_asset_for_url(url)
         with _state_lock:
             _state["expected_digest"] = digest
-        _log(f"expected digest from GitHub: {digest or '(unavailable)'}")
+            _state["expected_size"] = size
+        _log(f"expected from GitHub: digest {digest or '(unavailable)'}, size {size or '(unavailable)'}")
     except Exception as e:
         _log(f"could not fetch expected digest (will retry at install): {e}")
 
     try:
-        if sys.platform == "darwin":
-            _download_with_curl(url, partial, dest)
-        else:
-            _download_with_requests(url, partial, dest)
+        try:
+            if sys.platform == "darwin":
+                _download_with_curl(url, partial, dest)
+            else:
+                _download_with_requests(url, partial, dest)
+        except (OSError, requests.RequestException) as first:
+            # One more go for a dropped connection or a stall: an update
+            # should not fail over one bad moment on the network.
+            _log(f"download failed once ({type(first).__name__}: {str(first)[:120]}); trying again")
+            with _state_lock:
+                _state["bytes_downloaded"] = 0
+                _state["done"] = False
+            if partial.exists():
+                partial.unlink()
+            if sys.platform == "darwin":
+                _download_with_curl(url, partial, dest)
+            else:
+                _download_with_requests(url, partial, dest)
+        with _state_lock:
+            want = _state.get("expected_size")
+        _verify_artifact_size(dest, want)
     except Exception as e:
         _log(f"download failed: {type(e).__name__}: {e}")
         try:
             if partial.exists():
                 partial.unlink()
+        except Exception:
+            pass
+        try:
+            if dest.exists():
+                dest.unlink()
         except Exception:
             pass
         with _state_lock:
@@ -229,6 +254,8 @@ def _download_worker(url: str) -> None:
             _state["error_detail"] = f"{type(e).__name__}: {e}"[:300]
             _state["download_page"] = _DOWNLOAD_PAGE
             _state["active"] = False
+            _state["done"] = False
+            _state["path"] = None
 
 
 def _download_with_curl(url: str, partial: Path, dest: Path) -> None:
@@ -518,9 +545,15 @@ def _expected_digest_for_url(url: str):
     Queried straight from the GitHub API in-process — never accepted from the
     webview JS bridge (see the module note above).
     """
+    return _expected_asset_for_url(url)[0]
+
+
+def _expected_asset_for_url(url: str):
+    """(digest, size) GitHub lists for this release asset: ``"sha256:..."``
+    and its size in bytes, each None when it cannot be resolved."""
     parts = _parse_release_asset_url(url)
     if not parts:
-        return None
+        return None, None
     owner, repo, tag, asset_name = parts
     r = requests.get(
         f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}",
@@ -531,11 +564,26 @@ def _expected_digest_for_url(url: str):
         },
     )
     if r.status_code != 200:
-        return None
+        return None, None
     for asset in (r.json() or {}).get("assets", []) or []:
         if asset.get("name") == asset_name:
-            return asset.get("digest") or None
-    return None
+            size = asset.get("size")
+            size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None
+            return asset.get("digest") or None, size
+    return None, None
+
+
+def _verify_artifact_size(path: Path, expected) -> None:
+    """The file is exactly as long as GitHub lists the asset. A size that
+    could not be learned is not checked here (the SHA-256 check, which fails
+    closed, still is)."""
+    if not expected:
+        return
+    actual = Path(path).stat().st_size
+    if actual != int(expected):
+        raise RuntimeError(f"size mismatch for {Path(path).name}: expected {expected} bytes, "
+                           f"got {actual} - refusing to install")
+    _log(f"size verified for {Path(path).name}: {actual} bytes")
 
 
 def _sha256_file(path: Path) -> str:
@@ -655,7 +703,7 @@ def _log_windows_signature_status(exe_path: Path) -> None:
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         _log("Authenticode status: unavailable (PowerShell not found)")
-        return
+        return None
     # Print the Status; treat anything other than exactly 'Valid' as failure.
     # The path goes into a single-quoted PS literal; escape any single quote
     # by doubling it (PowerShell's escaping rule) so a crafted filename can't
@@ -679,7 +727,7 @@ def _log_windows_signature_status(exe_path: Path) -> None:
         )
     except Exception as e:  # advisory only — never block the install
         _log(f"Authenticode status: unavailable ({type(e).__name__}: {e})")
-        return
+        return None
 
     status = (proc.stdout or "").strip() or "Unknown"
     if status == "Valid":
@@ -690,6 +738,22 @@ def _log_windows_signature_status(exe_path: Path) -> None:
             f"(advisory — installer is unsigned; authenticity was enforced "
             f"via the SHA-256 digest check)"
         )
+    return status
+
+
+# Authenticode statuses that mean the file carries a signature and it is
+# broken or not to be trusted: such a file is never run, whatever its digest.
+# "NotSigned" is allowed (Waffler's installers are not signed yet; the SHA-256
+# check is the gate), as is a status that could not be read.
+BAD_SIGNATURE_STATUSES = frozenset({"HashMismatch", "NotTrusted", "Incompatible", "NotSupportedFileFormat"})
+
+
+def _check_windows_signature(exe_path: Path) -> None:
+    """Refuse an installer whose signature is present and broken. Never
+    refuses an unsigned one (see _log_windows_signature_status)."""
+    status = _log_windows_signature_status(exe_path)
+    if isinstance(status, str) and status in BAD_SIGNATURE_STATUSES:
+        raise RuntimeError(f"Authenticode signature {status} for {exe_path.name} - refusing to install")
 
 
 def install_and_restart(installer_path: str) -> None:
@@ -712,12 +776,14 @@ def install_and_restart(installer_path: str) -> None:
     # resolved, _verify_artifact_digest() raises and nothing is executed.
     with _state_lock:
         expected = _state.get("expected_digest")
+        expected_size = _state.get("expected_size")
         source_url = _state.get("source_url")
     if not expected and source_url:
         try:
             expected = _expected_digest_for_url(source_url)
         except Exception as e:
             _log(f"digest re-fetch failed: {e}")
+    _verify_artifact_size(path, expected_size)
     _verify_artifact_digest(path, expected)
 
     # Record WHICH version this should produce so the next start can tell
@@ -840,7 +906,8 @@ def _install_windows(exe_path: Path) -> None:
     # SHA-256 digest check (fail closed). Authenticode is advisory here: the
     # installers are unsigned, and requiring a Valid signature is exactly what
     # aborted every Windows auto-update after a successful download.
-    _log_windows_signature_status(exe_path)
+    # A signature that is there and broken (HashMismatch, NotTrusted) is refused.
+    _check_windows_signature(exe_path)
 
     waffler_exe = Path(sys.executable)  # current Waffler.exe; same path post-install
     log_path = Path(tempfile.gettempdir()) / "waffler_install.log"

@@ -357,6 +357,10 @@ function _journalNotices() {
   return document.getElementById('journalNotices');
 }
 
+// Python's own check found a newer Waffler (src/update_check.py): the
+// Journal's notice is put up (or refreshed) from a fresh check.
+window.waffler_update_ready = function() { checkForUpdates(); };
+
 async function checkForUpdates() {
   try {
     if (!window.pywebview || !window.pywebview.api) return;
@@ -384,6 +388,11 @@ async function checkForUpdates() {
         try { pywebview.api.open_url(r.release_url || _ABOUT_LINKS.releases); } catch (_) {}
       });
       const banner = makeNotice({ icon: 'circle-up', tone: 'plain', title: `Waffler ${r.latest_version} is ready`, actions: [download, notes] });
+      // One notice, however often the check runs (at start, and every six
+      // hours from Python: window.waffler_update_ready).
+      const old = document.getElementById('updateReadyNotice');
+      if (old) old.remove();
+      banner.id = 'updateReadyNotice';
       download.addEventListener('click', () => {
         openUpdateModalFromCheck(r);
         banner.remove();
@@ -595,12 +604,12 @@ function openUpdateModalFromCheck(r) {
 
 async function startDownloadFlow(url) {
   _downloadedPath = null;
-  // On any failure, or a click on "Open download page", send people to the
-  // website's download page: the friendly place to get the installer.
+  // The update happens here, in the app: no way to the download page while
+  // it does (a click on it there sent people to the website instead of
+  // updating). Only if it fails is the download page offered.
   setUpdateModal({
     ...WL.updatingView(_lastUpdateInfo, 'downloading'),
     showProgress: true,
-    browserUrl: WL.DOWNLOAD_PAGE,
     cancelLabel: 'Cancel',
   });
   let r;

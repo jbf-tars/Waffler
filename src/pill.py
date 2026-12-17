@@ -314,6 +314,10 @@ TABLE = (
     _Row(re.compile(r"^(.+) detected$"), ASK, _mic_name, "Use it", _from_caller("mic_use:"),
          close=_from_caller("mic_later:", default=DISMISS_ACTION)),
     _Row("Long recording", ASK, "One minute left"),
+    # A newer Waffler is out (src/update_check.py), said once without being
+    # asked: "Update" runs the in-app update, the cross is "Later".
+    _Row(re.compile(r"^Waffler \d+(?:\.\d+){1,3} is ready$"), ASK, lambda m, _b: m.group(0), "Update",
+         _from_caller("update_now"), close=_from_caller("update_later", default=DISMISS_ACTION)),
     # Meetings (src/meeting_assist.py): a call or a calendar meeting is
     # starting, "record it?"; and a meeting that seems over, "finish it?".
     # Left alone each goes by itself and nothing changes.

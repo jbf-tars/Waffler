@@ -1787,20 +1787,6 @@ class Api:
         # after the user has seen it.
         _failed = globals().pop("_UPDATE_FAILURE_NOTICE", None)
 
-        def parse_ver(v: str):
-            # Extract the leading numeric dotted version, tolerating tag
-            # suffixes like "v3.14.63-hotfix" or "3.14.63b". The old
-            # int()-on-every-part threw on any such tag → coerced to (0,) →
-            # wrong "latest" pick / spurious infinite "update available".
-            import re as _re
-            m = _re.match(r"v?(\d+(?:\.\d+)*)", v or "")
-            if not m:
-                return (0,)
-            try:
-                return tuple(int(x) for x in m.group(1).split("."))
-            except Exception:
-                return (0,)
-
         try:
             import requests
             r = requests.get(
@@ -1827,35 +1813,30 @@ class Api:
                     "error": update_check_error(),
                 }
 
-            # Filter out drafts and prereleases, pick highest semver
-            candidates = [
-                rel for rel in releases
-                if not rel.get("draft") and not rel.get("prerelease") and rel.get("tag_name")
-            ]
-            if not candidates:
+            # The newest published release, and only the installer of this
+            # computer's exact name in it (src/update_check.py): never any
+            # other .exe, and never html_url (the release *web page*), which
+            # would download HTML and then try to "install" it.
+            import platform as _plat
+            try:
+                from src import update_check as _uc
+            except ImportError:
+                import update_check as _uc
+            latest_version, offer = _uc.latest_offer(releases, current_version, _plat.system())
+            if not latest_version:
                 _log_to_file("[update] check failed: no published releases")
                 return {
                     "update_available": False,
                     "current_version": current_version,
                     "error": update_check_error(),
                 }
+            latest_release = max(
+                (rel for rel in releases if isinstance(rel, dict) and not rel.get("draft")
+                 and not rel.get("prerelease") and rel.get("tag_name")),
+                key=lambda rel: _uc.parse_ver(rel["tag_name"]))
 
-            latest_release = max(candidates, key=lambda rel: parse_ver(rel["tag_name"]))
-            latest_version = latest_release["tag_name"].lstrip("v")
-
-            if parse_ver(latest_version) > parse_ver(current_version):
-                import platform as _plat
-                suffix = ".dmg" if _plat.system() == "Darwin" else ".exe"
-                # Only a real platform asset is a valid download target —
-                # never fall back to html_url (the release *web page*), which
-                # would download HTML and then try to "install" it. If no
-                # asset matches, download_url stays "" and JS falls back to
-                # opening release_url in the browser.
-                download_url = ""
-                for asset in latest_release.get("assets", []):
-                    if asset.get("name", "").endswith(suffix):
-                        download_url = asset.get("browser_download_url", "")
-                        break
+            if _uc.parse_ver(latest_version) > _uc.parse_ver(current_version):
+                download_url = offer.url if offer else ""
                 # The one installer start_update_download will fetch: the
                 # page can ask for this download and nothing else.
                 globals()["_UPDATE_OFFER"] = download_url
@@ -1866,7 +1847,7 @@ class Api:
                     "download_url": download_url,
                     "release_url": latest_release.get("html_url", ""),
                     # No installer for this platform in the release: the UI
-                    # opens the release page instead of trying to download.
+                    # says it is on its way, with the release page to hand.
                     "no_installer": not download_url,
                     "no_installer_message": "" if download_url else UPDATE_NO_INSTALLER,
                 }
@@ -8015,6 +7996,13 @@ class WafflerPipeline:
             if entry_id is not None:
                 _post_js("window.waffler_show_command && "
                          f"window.waffler_show_command({int(entry_id)})")
+        elif action == "update_now":
+            # "Waffler 4.0.3 is ready" (src/update_check.py): Update runs the
+            # in-app update, as Settings, About does.
+            self.overlay.hide_toast()
+            threading.Thread(target=_tray_check_for_updates, daemon=True, name="UpdateNow").start()
+        elif action == "update_later":
+            self.overlay.hide_toast()
         elif str(action).startswith("meeting_"):
             import meeting_assist as _ma        # "Record", "Finish", "Not now"
             _ma.answer(action)
@@ -11614,6 +11602,51 @@ def _tray_check_for_updates(icon=None, item=None):
         _log_to_file("[update] the window did not take the check from the menu")
 
 
+_update_notice = None
+
+
+def _update_notice_show(offer) -> bool:
+    """Say once that ``offer`` (src/update_check.py Offer) is ready: the pill
+    with Update, through the notifier like every message, and the Journal's
+    notice. True once asked: a notifier that holds it back (it was said in the
+    last 20 hours) is not asked again every half minute."""
+    import json as _json
+    _post_js("window.waffler_update_ready && window.waffler_update_ready(%s)" % _json.dumps(offer.version))
+    pipeline = _pipeline
+    if pipeline is None:
+        return True
+    try:
+        from src import update_check as _uc
+    except ImportError:
+        import update_check as _uc
+    if not pipeline._toast_allowed(_uc.NOTICE_KIND):
+        return True
+    heading, body, buttons = _uc.notice_text(offer.version)
+    pipeline._show_toast_safe("info", heading, body, buttons=buttons, timeout=30, reposition=True)
+    return True
+
+
+def _update_notice_busy() -> str:
+    """Not while a dictation or a meeting is recorded or written up."""
+    return _update_would_interrupt(_pipeline) or _safe_stop.busy()
+
+
+def _start_update_notice() -> None:
+    """The check for a newer Waffler made without being asked: a little after
+    Waffler opens, then every six hours (src/update_check.py). Never raises."""
+    global _update_notice
+    try:
+        from src import __version__ as _v
+        from src import update_check as _uc
+        import platform as _plat
+        if _update_notice is None:
+            _update_notice = _uc.UpdateNotice(_v, _plat.system(), _update_notice_show,
+                                              busy=_update_notice_busy, log=_log_to_file)
+            _update_notice.start()
+    except Exception as e:  # noqa: BLE001
+        _log_to_file(f"[update] background check not started: {type(e).__name__}")
+
+
 def _tray_quit(icon=None, item=None):
     """Actually quit the app: the Mac menu bar's Quit, or the Windows tray's."""
     _quit_from_menu("Quit from the menu bar or tray")
@@ -12373,6 +12406,9 @@ def main():
     _account_begin_sync(delay_s=5.0)
     # Meetings left unfinished (Waffler closed during one) are finished now.
     _warm_up_meetings(delay_s=3.0)
+    # A newer Waffler: checked a little after opening and every six hours,
+    # and said once with an Update button (src/update_check.py).
+    _start_update_notice()
     # Loose Ends (src/loose_ends_app.py): what it may use of the app. Nothing runs until later.
     _loose_ends_call("start", dict(
         read_settings=_read_settings_now, store_setting=_store_setting, log=_log_to_file, post_js=_post_js,

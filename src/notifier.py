@@ -206,6 +206,9 @@ _REGISTRY = (
     # Loose Ends (src/loose_ends_app.py): at most one quiet reminder a morning, as
     # a tip (it waits for a quiet moment, and the tips switch turns it off too).
     Kind("loose_ends_morning", TIP, min_gap_s=18 * _HOUR, category="loose_ends", hold_s=12),
+    # A newer Waffler is out (src/update_check.py): said once a version, at
+    # most once in 20 hours, left alone it goes after half a minute.
+    Kind("update_ready", INFO, min_gap_s=20 * _HOUR, hold_s=30),
     Kind("meeting_call_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),
