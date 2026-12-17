@@ -4,6 +4,24 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.3] - 2026-12-17
+
+Calls are noticed on Windows, and Waffler updates itself.
+
+### Fixed
+- **"Record this call?" on Windows.** Waffler now asks Windows' audio system
+  which apps are using the microphone, not only the privacy record, so a
+  Teams call (including the new Teams), Zoom or WhatsApp is noticed and you
+  are offered to record it. Teams in a browser is noticed too.
+
+### Added
+- **Told when there's a new version.** Waffler checks shortly after it opens
+  and every few hours, and shows "Waffler X is ready" with an Update button.
+  It never interrupts a recording or notes being written.
+- **Updates in the app.** Update downloads the new version, checks it is
+  exactly the file published (its size and fingerprint), installs it and
+  reopens Waffler. The download page is offered only if something goes wrong.
+
 ## [4.0.2] - 2026-12-16
 
 Meetings in a room now say who spoke.

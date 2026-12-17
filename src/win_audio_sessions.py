@@ -213,8 +213,7 @@ class WinAudio(Reader):
             pass
 
     def sessions(self, flow: int) -> List[Session]:
-        c = self._c
-        from ctypes import byref, c_float, c_int, c_uint32, c_void_p
+        from ctypes import byref, c_int, c_uint32, c_void_p
         hr = self._init(None, _COINIT_MULTITHREADED)
         if hr < 0 and hr != _RPC_E_CHANGED_MODE:
             return []
@@ -251,7 +250,7 @@ class WinAudio(Reader):
                 self._uninit()
 
     def _device_sessions(self, device) -> List[Session]:
-        from ctypes import byref, c_float, c_int, c_uint32, c_void_p
+        from ctypes import byref, c_int, c_uint32, c_void_p
         manager = c_void_p()
         if self._call(device, _DEVICE_ACTIVATE, byref(_guid(_IID_IAUDIO_SESSION_MANAGER2)), _CLSCTX_ALL,
                       None, byref(manager), argtypes=(c_void_p, c_uint32, c_void_p, c_void_p)) < 0 \
