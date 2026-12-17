@@ -54,10 +54,13 @@ CALL, DICTATION, OWN, OTHER = "call", "dictation", "own", "other"
 
 class MicUser(NamedTuple):
     """A program holding the microphone. ``bundle_id`` on a Mac (may be a
-    helper's, such as Chrome's), ``name`` its process or app name."""
+    helper's, such as Chrome's), ``name`` its process or app name, and
+    ``display`` the name the program gives itself ("Microsoft Teams"), when
+    it is known."""
     pid: int
     bundle_id: str = ""
     name: str = ""
+    display: str = ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,8 @@ CALL_NAMES = {
     "ciscowebexstart": "Webex", "webexmta": "Webex", "discord": "Discord", "skype": "Skype",
     "gather": "Gather", "tuple": "Tuple", "dialpad": "Dialpad", "ringcentral": "RingCentral",
     "signal": "Signal", "telegram": "Telegram", "lark": "Lark", "chime": "Chime",
+    "whatsapp.root": "WhatsApp", "whatsapp desktop": "WhatsApp", "zoom meetings": "Zoom",
+    "microsoft teams (work or school)": "Teams", "teams (work or school)": "Teams",
 }
 # Safari's sound and camera run in WebKit's own process.
 BROWSER_EXTRA_BUNDLES = ("com.apple.webkit.gpu", "com.apple.webkit.webcontent")
@@ -155,6 +160,9 @@ def classify(user: MicUser, own_pids: Iterable[int] = ()) -> tuple:
             return CALL, label
     if name in CALL_NAMES:
         return CALL, CALL_NAMES[name]
+    shown = _base_name(getattr(user, "display", ""))
+    if shown in CALL_NAMES:
+        return CALL, CALL_NAMES[shown]
     if bundle.startswith(BROWSER_EXTRA_BUNDLES) or (bundle or name) and is_browser(bundle, name):
         return CALL, ""
     return OTHER, ""

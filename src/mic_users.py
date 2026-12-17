@@ -10,13 +10,20 @@ uses audio, and says of each whether it is taking input right now
 identifier. Read with ctypes from the CoreAudio framework, so nothing new is
 installed. An older macOS has no such list and the answer is always empty.
 
-Windows (10 and 11): the system keeps, per app, when it last started and
-stopped using the microphone, under the user's
-``CapabilityAccessManager\\ConsentStore\\microphone`` key. An app whose last
-start has no stop yet (``LastUsedTimeStop`` is 0) is using it now. Desktop
-programs are listed under ``NonPackaged`` by their path, with ``#`` for each
-backslash; Store apps (the new Teams, WhatsApp) by their package name. Read
-with winreg, from the standard library.
+Windows (10 and 11), two readings, put together:
+  * the audio system's own sessions (src/win_audio_sessions.py): every
+    program with a running microphone stream, by process id and program
+    name. This is the direct answer, and it works for the new Teams
+    (ms-teams.exe, or the web view inside it, named by Teams).
+  * the privacy page's record, under ``CapabilityAccessManager\\ConsentStore\\
+    microphone`` in the user's registry (and the machine's, for programs
+    started as another user): an app whose last start has no stop yet
+    (``LastUsedTimeStop`` is 0) is using it now. Desktop programs are listed
+    under ``NonPackaged`` by their path, with ``#`` for each backslash; Store
+    apps (the new Teams, WhatsApp) by their package name. Read with winreg.
+    Before 4.0.3 this was the only reading, and a Windows 11 PC never offered
+    to record a Teams call: the record is the privacy page's, not the audio
+    system's, and is not certain to be kept up to date.
 
 Any failure answers an empty list. The backends are classes so the tests can
 give fakes: no test reads a real device or the real registry.
@@ -137,17 +144,18 @@ CONSENT_KEY = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManage
 
 
 class WinRegistry:
-    """Reads under HKEY_CURRENT_USER with winreg. ``subkeys(path)`` and
-    ``value(path, name)``."""
+    """Reads under HKEY_CURRENT_USER (or ``hive``) with winreg.
+    ``subkeys(path)`` and ``value(path, name)``."""
 
-    def __init__(self):
+    def __init__(self, hive=None):
         import winreg
         self._w = winreg
+        self._hive = hive if hive is not None else winreg.HKEY_CURRENT_USER
 
     def subkeys(self, path: str) -> list:
         w = self._w
         try:
-            with w.OpenKey(w.HKEY_CURRENT_USER, path) as key:
+            with w.OpenKey(self._hive, path) as key:
                 out, i = [], 0
                 while True:
                     try:
@@ -161,15 +169,16 @@ class WinRegistry:
     def value(self, path: str, name: str):
         w = self._w
         try:
-            with w.OpenKey(w.HKEY_CURRENT_USER, path) as key:
+            with w.OpenKey(self._hive, path) as key:
                 return w.QueryValueEx(key, name)[0]
         except OSError:
             return None
 
 
 def _in_use(reg, path: str) -> bool:
+    """Started and not stopped: a stop of 0, or none written yet."""
     start, stop = reg.value(path, "LastUsedTimeStart"), reg.value(path, "LastUsedTimeStop")
-    return isinstance(start, int) and start > 0 and stop == 0
+    return isinstance(start, int) and start > 0 and (stop == 0 or stop is None)
 
 
 def _program_name(entry: str) -> str:
@@ -182,10 +191,13 @@ def _program_name(entry: str) -> str:
 
 
 _STORE_NAMES = {"msteams": "Teams", "microsoftteams": "Teams", "5319275a.whatsappdesktop": "WhatsApp",
-                "microsoft.skypeapp": "Skype", "zoom.zoomrooms": "Zoom"}
+                "microsoft.skypeapp": "Skype", "zoom.zoomrooms": "Zoom",
+                "microsoft.copilot": "Copilot", "microsoft.microsoftofficehub": "Copilot",
+                "openai.chatgpt-desktop": "ChatGPT", "anthropic.claude": "Claude"}
 
 
-def windows_holders(reg=None) -> list:
+def registry_holders(reg=None) -> list:
+    """The privacy page's record, as MicUser with no process id."""
     try:
         reg = reg or WinRegistry()
         out = []
@@ -202,6 +214,40 @@ def windows_holders(reg=None) -> list:
         return out
     except Exception:
         return []
+
+
+def _machine_registry():
+    import winreg
+    return WinRegistry(winreg.HKEY_LOCAL_MACHINE)
+
+
+def windows_holders(reg=None, audio=None, machine_reg=None) -> list:
+    """The audio system's capture sessions first (with process ids and the
+    program's description), then whatever only the registry records, one
+    entry a program. Never raises."""
+    try:
+        import win_audio_sessions as _was
+    except ImportError:  # imported as src.mic_users
+        from src import win_audio_sessions as _was
+    out, names = [], set()
+    if audio is not False:
+        for app in _was.capturing(audio):
+            out.append(MicUser(pid=app.pid, name=app.name, display=app.display))
+            names.add(app.name.lower())
+    regs = [reg] if reg is not None else [None]
+    if machine_reg is not None:
+        regs.append(machine_reg)
+    elif reg is None:
+        try:
+            regs.append(_machine_registry())
+        except Exception:  # noqa: BLE001
+            pass
+    for r in regs:
+        for user in registry_holders(r):
+            if user.name.lower() not in names:
+                out.append(user)
+                names.add(user.name.lower())
+    return out
 
 
 def holders() -> list:

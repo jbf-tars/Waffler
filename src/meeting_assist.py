@@ -213,6 +213,7 @@ class MeetingAssist:
         self._reminded: set = set()
         self._check_offered: set = set()          # calendar meetings a check was offered for
         self._asked_access = False
+        self._last_holders: Optional[str] = None   # the last "microphone now held by" line
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -341,6 +342,27 @@ class MeetingAssist:
         self._shown_kind = NOTICE_OFFER_KIND
         self._log("[meetings] offered to tell the others on the call")
 
+    def _say_who_holds(self, holders, detect: bool) -> None:
+        """A hidden log line each time the programs holding the microphone
+        change: what the watcher saw and what it made of each (a call app, a
+        browser, a dictation tool, Waffler, something else). Program names
+        only, never a path, a title or anything heard. Never raises."""
+        try:
+            seen = []
+            for h in holders or []:
+                kind, label = _cw.classify(h, self._own_pids)
+                name = (h.display or h.name or h.bundle_id or "?").replace("\\", "/").split("/")[-1][:40]
+                if kind == _cw.CALL:
+                    kind = "call app " + label if label else "browser"
+                seen.append(f"{name} ({kind}{', pid' if h.pid else ', privacy record'})")
+            line = ", ".join(sorted(set(seen))) or "nobody"
+            if line != self._last_holders:
+                self._last_holders = line
+                self._log(f"[meetings] microphone now held by: {line}"
+                          f"{'' if detect else ' (Notice calls is off)'}")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[meetings] could not describe the microphone's users: {type(e).__name__}")
+
     def tick(self) -> None:
         settings = self._settings() or {}
         detect = detection_on(settings)
@@ -351,6 +373,7 @@ class MeetingAssist:
             self._note_since = self._clock()
         self._note_id = note_id if recording else None
         holders = self._holders() if (detect or recording) else []
+        self._say_who_holds(holders, detect)
         if recording and note_id:
             self._offer_notice(note_id, holders)
         events = self.watch.tick(holders, recording=recording, note_id=note_id, enabled=detect,
@@ -434,6 +457,8 @@ class MeetingAssist:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
+        import sys as _sys
+        self._log(f"[meetings] notice calls: watching the microphone ({_sys.platform})")
         self._thread = threading.Thread(target=self._loop, daemon=True, name="MeetingAssist")
         self._thread.start()
 

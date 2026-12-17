@@ -59,7 +59,7 @@ def test_windows_reads_open_starts_from_the_consent_store():
         k + "\\NonPackaged\\C:#Apps#Waffler#Waffler.exe": {"LastUsedTimeStart": 7, "LastUsedTimeStop": 0},
         k + "\\NonPackaged\\C:#Old#never.exe": {},
     })
-    assert mu.windows_holders(reg) == [MicUser(0, "", "Teams"), MicUser(0, "", "Zoom"),
+    assert mu.windows_holders(reg, audio=False) == [MicUser(0, "", "Teams"), MicUser(0, "", "Zoom"),
                                        MicUser(0, "", "Waffler")]
 
 
@@ -67,7 +67,7 @@ def test_windows_failure_is_an_empty_list():
     class Broken:
         def subkeys(self, path):
             raise OSError("no")
-    assert mu.windows_holders(Broken()) == []
+    assert mu.windows_holders(Broken(), audio=False) == []
 
 
 def test_fourcc():
