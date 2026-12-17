@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **See and stop a recording made on another device.** Signed in, the
+  Meetings page says "Recording now on iPhone" (or the other computer's name)
+  with a running clock and a Stop button that asks that device to stop; and a
+  meeting recorded here shows the same on your other devices, even without a
+  Claude connector (then only that it is recording, never the words). A Stop
+  asked from another device ends the recording here just as Stop does.
 - **Claude on your phone can follow a meeting you are recording on the
   computer.** Signed in to your Waffler account, with a Claude connector made
   for it, the words of a meeting being recorded go to your account about

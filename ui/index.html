@@ -1668,6 +1668,9 @@
        repository (ui/); see ui/meetings-app/README.md. -->
   <div class="meetings-panel" id="meetingsPanel" style="display:none">
     <h1 class="sr-only" id="meetingsTitle" tabindex="-1">Meetings</h1>
+    <!-- Recordings on the account's other devices (meetings.js, live others):
+         "Recording now on <device>", a clock and Stop. Hidden when there are none. -->
+    <div class="mt-live" id="mtLive" hidden></div>
     <iframe class="mt-frame" id="mtFrame" title="Meetings" data-src="meetings-app/index.html?embed=1"></iframe>
     <!-- Import from Granola, in the window: shown only when the entry cannot
          be put beside "Import audio" inside the frame (granola.js,

@@ -120,6 +120,7 @@ class MeetingsController:
         self._toggle_lock = threading.Lock()
         self._toggled_at = 0.0
         self._live_stop = None            # ends the loop that sends a recording's words (live_push.py)
+        self._live_others = None          # recordings on the account's other devices (live_others.py)
 
     # ── the engine ──────────────────────────────────────────────────────────
     def _svc(self):
@@ -150,12 +151,30 @@ class MeetingsController:
 
     def _start_live(self, svc) -> None:
         try:
-            pusher = _engine("live_push").LivePusher(svc.store, svc.state, self._live_send, log=self._log)
+            push = _engine("live_push")
+            # A "stop" from another device of the account is this app's own Stop.
+            pusher = push.LivePusher(svc.store, svc.state, self._live_send, log=self._log, stop=self.stop)
+            others = _engine("live_others").LiveOthers(svc.state, self._live_send, device=push.device_name,
+                                                       log=self._log)
         except Exception as e:  # noqa: BLE001
             self._log(f"[live] not started: {type(e).__name__}")
             return
         self._live_stop = threading.Event()
+        self._live_others = others
         threading.Thread(target=pusher.run, args=(self._live_stop,), daemon=True, name="meetings-live").start()
+        threading.Thread(target=others.run, args=(self._live_stop,), daemon=True, name="meetings-live-others").start()
+
+    def live_others(self) -> dict:
+        """Recordings on the account's other devices, for the Meetings page's banner."""
+        others = self._live_others
+        return others.snapshot() if others is not None else {"signed_in": False, "meetings": [], "age_s": 0.0}
+
+    def live_stop(self, meeting_id: str) -> dict:
+        """Ask another device of the account to stop the recording it is making."""
+        others = self._live_others
+        if others is None:
+            return {"ok": False, "error": "Sign in to your account first."}
+        return others.stop(meeting_id)
 
     @staticmethod
     def _live_send(method: str, path: str, body):

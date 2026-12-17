@@ -176,8 +176,55 @@
     return card;
   };
 
+  // ── recording now on another device (src/meetings/live_others.py) ─────────
+  // Api.meetings_live_others every 15 s while the Meetings page is open; the
+  // clock runs here between reads (so_far_s + seconds since it was read), and
+  // stands still when paused. Stop asks the device to stop, after a confirm.
+  let liveRows = [], liveGot = 0, liveTimer = null, livePoll = null;
+  const LABELS = { phone: 'iPhone', watch: 'Apple Watch', desktop: 'another computer' };
+  const liveName = (m) => m.device || LABELS[m.source] || 'another device';
+  function liveRender() {
+    const box = $('mtLive'); if (!box) return;
+    box.hidden = !liveRows.length;
+    if (!liveRows.length) { box.innerHTML = ''; return; }
+    const since = (Date.now() - liveGot) / 1000;
+    box.innerHTML = liveRows.map((m) => {
+      const quiet = m.quiet_s > 0, paused = m.state === 'paused';
+      const clk = paused ? m.so_far_s : m.so_far_s + since;
+      const mid = quiet ? '<span class="mt-live-note">not heard from for ' + Math.max(1, Math.round((m.quiet_s + since) / 60)) + ' min</span>'
+        : '<span class="mt-live-clock">' + clock(clk) + '</span>' + (paused ? '<span class="mt-live-note">Paused</span>' : '');
+      const act = m.stop_asked ? '<span class="mt-live-note">Asked ' + esc(liveName(m)) + ' to stop…</span>'
+        : '<button type="button" class="btn btn-sec btn-sm" data-live-stop="' + esc(m.id) + '">Stop</button>';
+      return '<div class="mt-live-row' + (paused ? ' is-paused' : '') + (quiet ? ' is-quiet' : '') + '"><span class="mt-live-dot" aria-hidden="true"></span>'
+        + '<span class="mt-live-t"><strong>Recording now on ' + esc(liveName(m)) + '</strong>' + (m.title ? ' · ' + esc(m.title) : '') + '</span>'
+        + mid + act + '</div>';
+    }).join('');
+  }
+  async function liveRead() {
+    const a = api(); if (!a || !a.meetings_live_others) return;
+    try {
+      const r = await a.meetings_live_others();
+      liveRows = (r && r.signed_in && Array.isArray(r.meetings)) ? r.meetings : [];
+      liveGot = Date.now() - (((r && r.age_s) || 0) * 1000);
+    } catch (e) { return; }
+    liveRender();
+  }
+  function liveWatch(on) {
+    if (on && !livePoll) { liveRead(); livePoll = window.setInterval(liveRead, 15000); liveTimer = window.setInterval(liveRender, 1000); }
+    if (!on && livePoll) { window.clearInterval(livePoll); window.clearInterval(liveTimer); livePoll = liveTimer = null; }
+  }
+  async function liveStop(id) {
+    const m = liveRows.find((x) => x.id === id), a = api(); if (!m || !a) return;
+    if (!window.confirm('Stop the recording on ' + liveName(m) + '? This ends the meeting being recorded there.')) return;
+    try {
+      const r = await a.meetings_live_stop(id);
+      if (r && r.ok) { m.stop_asked = true; liveRender(); } else { showToast((r && r.error) || 'Couldn’t ask it to stop.', 'error'); liveRead(); }
+    } catch (e) { showToast('Couldn’t ask it to stop.', 'error'); }
+  }
+  window._liveBanner = { render: liveRender, set: (rows, got) => { liveRows = rows; liveGot = got; liveRender(); } };
+
   // app.js's showPage calls this when the Meetings page opens.
-  window.loadMeetingsPage = function () { frame(); refreshState(); sendTokens(); tell({ type: 'meetings-refresh' }); };
+  window.loadMeetingsPage = function () { liveWatch(true); frame(); refreshState(); sendTokens(); tell({ type: 'meetings-refresh' }); };
   // Python calls this when something changed (the hotkey, the bar, notes written).
   window.waffler_meetings_changed = function () {
     refreshState();
@@ -189,6 +236,9 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     if ($('jRecord')) $('jRecord').addEventListener('click', toggle);
+    if ($('mtLive')) $('mtLive').addEventListener('click', (e) => { const b = e.target.closest('[data-live-stop]'); if (b) liveStop(b.dataset.liveStop); });
+    // Read only while the Meetings page is the one on screen.
+    window.setInterval(() => { if (document.body.dataset.page !== 'meetings') liveWatch(false); }, 5000);
     window.addEventListener('pywebviewready', refreshState);
     wireHomeAsk();
     // The frame's look follows this window's: when it has loaded, when it
