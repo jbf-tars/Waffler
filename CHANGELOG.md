@@ -4,6 +4,17 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Claude on your phone can follow a meeting you are recording on the
+  computer.** Signed in to your Waffler account, with a Claude connector made
+  for it, the words of a meeting being recorded go to your account about
+  every half minute, so Claude (claude.ai, on the phone or the web) can tell
+  you what has been said so far. Only the words already written down, never
+  audio; the account keeps them in memory only and lets them go when the
+  finished meeting arrives, or at once if you throw the recording away.
+
 ## [4.0.2] - 2026-12-16
 
 Meetings in a room now say who spoke.
