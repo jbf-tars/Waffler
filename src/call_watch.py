@@ -24,8 +24,18 @@ a second, with whether a meeting is recording, and answers what to offer:
                 the meetings controller's own stop.
 
 Waffler itself (its own process ids, or its name) and dictation tools are never
-a call. Only apps known to make calls, and browsers (Meet, Teams on the web,
-Zoom in a tab), count: anything else using the microphone is left alone.
+a call. Apps known to make calls, and browsers (Meet, Teams on the web, Zoom
+in a tab), count as calls.
+
+Voice chats with an AI ("Record this chat with Claude?", ``Event.chat``):
+  * an AI app known by name (Claude, ChatGPT, Cursor, Copilot, Gemini,
+    Perplexity, Grok) holding the microphone, as a call app would be; and
+  * any other app, not a known system or recording program, that holds the
+    microphone while that same app plays sound (``tick(playing=...)``: the
+    programs with sound going out, src/mic_users.py ``players``). An app that
+    only plays (music) or only listens is left alone. Its own name names it.
+The microphone is held for ``DETECT_AFTER_S`` before either is offered; for an
+app not known by name its sound must have been heard during that hold.
 """
 
 from __future__ import annotations
@@ -50,6 +60,7 @@ SLEEP_GAP_S = 60.0
 OFFER_RECORD, OFFER_FINISH = "offer_record", "offer_finish"
 CALL_ENDED, QUIET, SLEPT = "call_ended", "quiet", "slept"
 CALL, DICTATION, OWN, OTHER = "call", "dictation", "own", "other"
+AI, SYSTEM = "ai", "system"
 
 
 class MicUser(NamedTuple):
@@ -69,6 +80,7 @@ class Event:
     app: str = ""            # OFFER_RECORD: the app's short name, or "" for a browser
     reason: str = ""         # OFFER_FINISH: CALL_ENDED, QUIET or SLEPT
     note_id: Optional[str] = None
+    chat: bool = False       # OFFER_RECORD: a voice chat with an AI app, not a call
 
 
 # ── The tables (all lower case) ─────────────────────────────────────────────
@@ -125,6 +137,43 @@ DICTATION_NAMES = (
 )
 OWN_BUNDLES = ("com.waffler.", "com.natter.")
 OWN_NAMES = ("waffler", "natter")
+# AI apps with a voice mode: bundle identifier (or its start) -> the name said.
+AI_BUNDLES = (
+    ("com.anthropic.claudefordesktop", "Claude"),
+    ("com.anthropic.claude", "Claude"),
+    ("com.openai.chat", "ChatGPT"),
+    ("com.openai.chatgpt", "ChatGPT"),
+    ("com.todesktop.230313mzl4w4u92", "Cursor"),
+    ("com.microsoft.copilot", "Copilot"),
+    ("com.google.gemini", "Gemini"),
+    ("ai.perplexity.", "Perplexity"),
+    ("ai.x.grok", "Grok"),
+    ("com.xai.grok", "Grok"),
+)
+# Windows program names (no .exe), Mac app names and package names -> the name said.
+AI_NAMES = {
+    "claude": "Claude", "chatgpt": "ChatGPT", "cursor": "Cursor", "copilot": "Copilot",
+    "m365copilot": "Copilot", "microsoft copilot": "Copilot", "microsoft 365 copilot": "Copilot",
+    "gemini": "Gemini", "google gemini": "Gemini", "perplexity": "Perplexity", "grok": "Grok",
+}
+# Programs that use the microphone and play sound without being a conversation:
+# the system's own audio and voice services, and recorders and streaming tools.
+SYSTEM_BUNDLES = (
+    "com.apple.coreaudiod", "com.apple.controlcenter", "com.apple.voicememos",
+    "com.apple.quicktimeplayerx", "com.apple.photobooth", "com.apple.screencaptureui",
+    "com.apple.audio.", "com.apple.cmio", "com.apple.accessibility.", "com.apple.systemuiserver",
+    "com.apple.finder", "com.apple.dock", "com.obsproject.", "com.rogueamoeba.", "com.loom.",
+    "com.apple.garageband", "com.apple.logic", "org.audacityteam.", "com.elgato.",
+)
+SYSTEM_NAMES = (
+    "audiodg", "svchost", "explorer", "searchhost", "searchapp", "systemsettings", "shellhost",
+    "shellexperiencehost", "startmenuexperiencehost", "textinputhost", "runtimebroker",
+    "nvcontainer", "nvidia broadcast", "nvidia rtx voice", "obs64", "obs", "obs32", "audacity",
+    "soundrecorder", "voicerecorder", "microsoft.windowssoundrecorder", "windowscamera", "camera",
+    "coreaudiod", "voice memos", "quicktime player", "photo booth", "loom", "streamlabs",
+    "voicemeeter", "voicemeeterpro", "voicemeeter8", "krisp", "garageband", "logic pro",
+    "fl64", "ableton live", "reaper", "screencaptureui",
+)
 
 
 def _base_bundle(bundle_id: str) -> str:
@@ -153,19 +202,68 @@ def classify(user: MicUser, own_pids: Iterable[int] = ()) -> tuple:
     bundle, name = _base_bundle(user.bundle_id), _base_name(user.name)
     if bundle.startswith(OWN_BUNDLES) or name in OWN_NAMES:
         return OWN, ""
-    if bundle.startswith(DICTATION_BUNDLES) or name in DICTATION_NAMES:
+    shown = _base_name(getattr(user, "display", ""))
+    if bundle.startswith(DICTATION_BUNDLES) or name in DICTATION_NAMES or shown in DICTATION_NAMES:
         return DICTATION, ""
+    for prefix, label in AI_BUNDLES:
+        if bundle == prefix.rstrip(".") or bundle.startswith(prefix if prefix.endswith(".") else prefix + "."):
+            return AI, label
+    if name in AI_NAMES:
+        return AI, AI_NAMES[name]
+    if shown in AI_NAMES:
+        return AI, AI_NAMES[shown]
+    if bundle.startswith(SYSTEM_BUNDLES) or name in SYSTEM_NAMES or (shown and shown in SYSTEM_NAMES):
+        return SYSTEM, ""
     for prefix, label in CALL_BUNDLES:
         if bundle == prefix.rstrip(".") or bundle.startswith(prefix):
             return CALL, label
     if name in CALL_NAMES:
         return CALL, CALL_NAMES[name]
-    shown = _base_name(getattr(user, "display", ""))
     if shown in CALL_NAMES:
         return CALL, CALL_NAMES[shown]
     if bundle.startswith(BROWSER_EXTRA_BUNDLES) or (bundle or name) and is_browser(bundle, name):
         return CALL, ""
     return OTHER, ""
+
+
+def app_key(user: MicUser) -> str:
+    """One key for an app, whichever of its processes is seen: its bundle
+    (helpers folded in) or its program name."""
+    return _base_bundle(user.bundle_id) or _base_name(user.name)
+
+
+def display_name(user: MicUser) -> str:
+    """How an app not known by name is called in "Record this chat with X?":
+    its own description, else its program name made readable; at most two
+    words and 20 letters, else "your AI"."""
+    text = " ".join(str(user.display or "").split())
+    if not text:
+        base = " ".join(str(user.name or "").split())
+        if base.lower().endswith(".exe"):
+            base = base[:-4]
+        low = base.lower()
+        for tail in (" helper (renderer)", " helper (gpu)", " helper (plugin)", " helper"):
+            if low.endswith(tail):
+                base = base[: -len(tail)]
+                break
+        base = base or _base_bundle(user.bundle_id).split(".")[-1]
+        text = base.replace("-", " ").replace("_", " ").strip()
+        text = text[:1].upper() + text[1:] if text else ""
+    if not text or len(text.split()) > 2 or len(text) > 20:
+        return "your AI"
+    return text
+
+
+def _same_app(user: MicUser, players) -> bool:
+    """Is ``user`` (holding the microphone) also among ``players`` (sound
+    going out)? By process, then by app."""
+    key = app_key(user)
+    for p in players or ():
+        if user.pid and p.pid == user.pid:
+            return True
+        if key and app_key(p) == key:
+            return True
+    return False
 
 
 @dataclass
@@ -197,25 +295,44 @@ class CallWatch:
         self._snoozed: dict = {}          # browser key -> no offer before this time
         self._last_tick: Optional[float] = None
         self._rec: Optional[_Recording] = None
+        self._heard_playing: set = set()  # chat keys whose app was heard playing in this hold
 
-    def _calls(self, holders) -> dict:
-        """{key: label} for the call apps holding the microphone now. The key
-        is the app (helpers folded into it), so a browser's several helper
-        processes are one call."""
+    def _calls(self, holders, playing=None) -> dict:
+        """{key: label} for the call apps (and AI voice chats) holding the
+        microphone now. The key is the app (helpers folded into it), so a
+        browser's several helper processes are one call. A chat's key starts
+        "chat:"; one that is not known by name counts only once its sound
+        has been heard during this hold (``self._heard_playing``)."""
         out = {}
         for user in holders or ():
             kind, label = classify(user, self.own_pids)
             if kind == CALL:
                 key = label or _base_bundle(user.bundle_id) or _base_name(user.name)
                 out[key] = label
+            elif kind == AI:
+                out["chat:" + label] = label
+            elif kind == OTHER:
+                key = "chat:" + app_key(user)
+                if key == "chat:":
+                    continue
+                if playing is not None and _same_app(user, playing):
+                    self._heard_playing.add(key)
+                if key in self._heard_playing:
+                    out[key] = display_name(user)
+        for key in list(self._heard_playing):
+            if not any(("chat:" + app_key(u)) == key for u in holders or ()):
+                self._heard_playing.discard(key)
         return out
 
     def tick(self, holders, *, recording: bool, note_id: Optional[str] = None,
-             enabled: bool = True, heard: bool = False) -> list:
+             enabled: bool = True, heard: bool = False, playing=None) -> list:
+        """``playing``: the programs with sound going out now (MicUser), or
+        None when that was not read (no app that might be a chat holds the
+        microphone)."""
         now = self._clock()
         slept = self._last_tick is not None and now - self._last_tick > self.sleep_gap_s
         self._last_tick = now
-        calls = self._calls(holders)
+        calls = self._calls(holders, playing)
         for key in list(self._first_seen):
             if key not in calls:
                 del self._first_seen[key]
@@ -233,7 +350,8 @@ class CallWatch:
         if self._last_offer is not None and now - self._last_offer < self.cooldown_s:
             return []
         for key, label in calls.items():
-            browser = not label
+            chat = key.startswith("chat:")
+            browser = not label and not chat
             wait = max(self.detect_after_s, BROWSER_DETECT_AFTER_S) if browser else self.detect_after_s
             if key in self._offered or now - self._first_seen[key] < wait:
                 continue
@@ -242,7 +360,7 @@ class CallWatch:
             self._offered.add(key)
             self._last_offer = now
             self._offered_key = (key, browser)
-            return [Event(OFFER_RECORD, app=label)]
+            return [Event(OFFER_RECORD, app=label, chat=chat)]
         return []
 
     def dismissed(self) -> None:

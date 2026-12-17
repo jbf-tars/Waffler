@@ -438,10 +438,17 @@ def label_chunk(store, note_id: str, per_source: dict, pieces: dict, settings: d
     audio starts on the note's clock, samples)]}. Never raises: a line it
     cannot place simply has no speaker."""
     try:
+        # A voice chat with an AI (ai_chat.py): the computer's sound is the AI,
+        # one speaker by its name, from the first line.
+        from . import ai_chat
+        ai = ai_chat.speaker_of(store, note_id)
+        if ai:
+            for s in per_source.get("system") or []:
+                s["speaker"] = ai
         settings = settings if settings is not None else store.settings()
         emb = embedder_ or embedder(store, note_id, settings)
         for source, segs in per_source.items():
-            if source == "system" and not settings.get(SPLIT_CALL, True):
+            if source == "system" and (ai or not settings.get(SPLIT_CALL, True)):
                 continue
             if source == "mic" and not settings.get(SPLIT_ROOM, False):
                 _measure_owner(store, note_id, segs, pieces.get(source) or [], emb, settings)
@@ -804,8 +811,12 @@ def reset(store, note_id: str) -> None:
 def settle(store, note_id: str) -> None:
     """Join speakers that are one voice, number them 1, 2, 3 again, mark
     the microphone voice heard most as "Me", and offer names from the
-    calendar and from voices named before. Never raises."""
+    calendar and from voices named before. Never raises. A voice chat with
+    an AI (ai_chat.py) is left as it is: it is the person and the AI."""
     try:
+        from . import ai_chat
+        if ai_chat.speaker_of(store, note_id):
+            return
         _settle(store, note_id)
     except Exception:  # noqa: BLE001
         pass

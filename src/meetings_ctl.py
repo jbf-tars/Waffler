@@ -339,7 +339,10 @@ class MeetingsController:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def start(self) -> dict:
+    def start(self, ai_app: str | None = None) -> dict:
+        """Start a meeting. With ``ai_app`` ("Claude"), a voice chat with that
+        AI (src/meetings/ai_chat.py): its own notes template, and the
+        computer's sound named after the AI."""
         svc, why = self._engine_or_reason()
         if svc is None:
             return {"ok": False, "error": why, **self.state()}
@@ -353,7 +356,18 @@ class MeetingsController:
                 from src.meetings import note_templates
             except ImportError:
                 from meetings import note_templates
-            note = svc.start_recording(template_id=note_templates.default_id(svc.store))
+            if ai_app:
+                try:
+                    from src.meetings import ai_chat
+                except ImportError:
+                    from meetings import ai_chat
+                note = svc.start_recording(template_id=ai_chat.TEMPLATE_ID)
+                try:
+                    ai_chat.begin(svc.store, note["id"], ai_app)
+                except Exception as e:  # noqa: BLE001 - the recording goes on as a plain meeting
+                    self._log(f"[meetings] AI chat not named: {type(e).__name__}")
+            else:
+                note = svc.start_recording(template_id=note_templates.default_id(svc.store))
         except Exception as e:  # noqa: BLE001 — a plain sentence for the person, the type for the log
             self._log(f"[meetings] start failed: {type(e).__name__}: {e}")
             return {"ok": False, "error": str(e) or "The recording couldn't start.", **self.state()}

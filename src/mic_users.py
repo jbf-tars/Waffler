@@ -48,6 +48,7 @@ PROCESS_LIST = _fourcc("prs#")      # kAudioHardwarePropertyProcessObjectList
 PROCESS_PID = _fourcc("ppid")       # kAudioProcessPropertyPID
 PROCESS_BUNDLE = _fourcc("pbid")    # kAudioProcessPropertyBundleID
 PROCESS_INPUT = _fourcc("piri")     # kAudioProcessPropertyIsRunningInput
+PROCESS_OUTPUT = _fourcc("piro")    # kAudioProcessPropertyIsRunningOutput
 SCOPE_GLOBAL = _fourcc("glob")
 SYSTEM_OBJECT = 1
 
@@ -105,6 +106,9 @@ class MacAudio:
 
     def taking_input(self, obj: int) -> bool:
         return bool(self._get(obj, PROCESS_INPUT, self._c.c_uint32))
+
+    def giving_output(self, obj: int) -> bool:
+        return bool(self._get(obj, PROCESS_OUTPUT, self._c.c_uint32))
 
     def pid(self, obj: int) -> int:
         return int(self._get(obj, PROCESS_PID, self._c.c_int32) or 0)
@@ -255,6 +259,46 @@ def holders() -> list:
         return mac_holders()
     if sys.platform == "win32":
         return windows_holders()
+    return []
+
+
+# ── Which programs are playing sound (for voice chats with an AI) ───────────
+# Mac: the same Core Audio process objects, ``kAudioProcessPropertyIsRunningOutput``
+# (an output stream is running). Windows: the speakers' audio sessions whose
+# meter is above PLAYING_PEAK right now (src/win_audio_sessions.py playing).
+# Names and ids only; nothing is heard.
+
+PLAYING_PEAK = 0.01                 # about -40 dBFS: an output that is really sounding
+
+
+def mac_players(audio=None) -> list:
+    try:
+        audio = audio or MacAudio()
+        out = []
+        for obj in audio.processes():
+            if not audio.giving_output(obj):
+                continue
+            pid = audio.pid(obj)
+            out.append(MicUser(pid=pid, bundle_id=audio.bundle_id(obj), name=audio.name(pid) if pid else ""))
+        return out
+    except Exception:
+        return []
+
+
+def windows_players(audio=None) -> list:
+    try:
+        import win_audio_sessions as _was
+    except ImportError:  # imported as src.mic_users
+        from src import win_audio_sessions as _was
+    return [MicUser(pid=a.pid, name=a.name, display=a.display)
+            for a in _was.playing(audio, min_peak=PLAYING_PEAK)]
+
+
+def players() -> list:
+    if sys.platform == "darwin":
+        return mac_players()
+    if sys.platform == "win32":
+        return windows_players()
     return []
 
 
