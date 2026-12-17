@@ -129,6 +129,8 @@ ALLOWED = frozenset({
     "meetings_rename",
     "meetings_state",
     "meetings_toggle",
+    "meetings_live_others",
+    "meetings_live_stop",
     "migrate_mic_ranking",
     "open_accessibility_settings",
     "open_command_search",

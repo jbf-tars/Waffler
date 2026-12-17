@@ -184,19 +184,19 @@
   const LABELS = { phone: 'iPhone', watch: 'Apple Watch', desktop: 'another computer' };
   const liveName = (m) => m.device || LABELS[m.source] || 'another device';
   function liveRender() {
-    const box = $('mtLive'); if (!box) return;
+    const box = $('mtAway'); if (!box) return;
     box.hidden = !liveRows.length;
     if (!liveRows.length) { box.innerHTML = ''; return; }
     const since = (Date.now() - liveGot) / 1000;
     box.innerHTML = liveRows.map((m) => {
       const quiet = m.quiet_s > 0, paused = m.state === 'paused';
       const clk = paused ? m.so_far_s : m.so_far_s + since;
-      const mid = quiet ? '<span class="mt-live-note">not heard from for ' + Math.max(1, Math.round((m.quiet_s + since) / 60)) + ' min</span>'
-        : '<span class="mt-live-clock">' + clock(clk) + '</span>' + (paused ? '<span class="mt-live-note">Paused</span>' : '');
-      const act = m.stop_asked ? '<span class="mt-live-note">Asked ' + esc(liveName(m)) + ' to stop…</span>'
+      const mid = quiet ? '<span class="mt-away-note">not heard from for ' + Math.max(1, Math.round((m.quiet_s + since) / 60)) + ' min</span>'
+        : '<span class="mt-away-clock">' + clock(clk) + '</span>' + (paused ? '<span class="mt-away-note">Paused</span>' : '');
+      const act = m.stop_asked ? '<span class="mt-away-note">Asked ' + esc(liveName(m)) + ' to stop…</span>'
         : '<button type="button" class="btn btn-sec btn-sm" data-live-stop="' + esc(m.id) + '">Stop</button>';
-      return '<div class="mt-live-row' + (paused ? ' is-paused' : '') + (quiet ? ' is-quiet' : '') + '"><span class="mt-live-dot" aria-hidden="true"></span>'
-        + '<span class="mt-live-t"><strong>Recording now on ' + esc(liveName(m)) + '</strong>' + (m.title ? ' · ' + esc(m.title) : '') + '</span>'
+      return '<div class="mt-away-row' + (paused ? ' is-paused' : '') + (quiet ? ' is-quiet' : '') + '"><span class="mt-away-dot" aria-hidden="true"></span>'
+        + '<span class="mt-away-t"><strong>Recording now on ' + esc(liveName(m)) + '</strong>' + (m.title ? ' · ' + esc(m.title) : '') + '</span>'
         + mid + act + '</div>';
     }).join('');
   }
@@ -236,7 +236,7 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     if ($('jRecord')) $('jRecord').addEventListener('click', toggle);
-    if ($('mtLive')) $('mtLive').addEventListener('click', (e) => { const b = e.target.closest('[data-live-stop]'); if (b) liveStop(b.dataset.liveStop); });
+    if ($('mtAway')) $('mtAway').addEventListener('click', (e) => { const b = e.target.closest('[data-live-stop]'); if (b) liveStop(b.dataset.liveStop); });
     // Read only while the Meetings page is the one on screen.
     window.setInterval(() => { if (document.body.dataset.page !== 'meetings') liveWatch(false); }, 5000);
     window.addEventListener('pywebviewready', refreshState);
