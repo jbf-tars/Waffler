@@ -111,6 +111,18 @@ body:not([data-page="home"]) .j-ask { display: none; }
 .meetings-panel { position: relative; }
 .mt-granola { position: absolute; right: 20px; bottom: 20px; z-index: 2; }
 .mt-granola[hidden] { display: none; }
+/* Recording now on another device: a quiet strip above the meetings. */
+.mt-away { order: -1; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 20px 0; }
+.mt-away[hidden] { display: none; }
+.mt-away-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 10px 14px; border-radius: var(--r-card, 14px); background: var(--surface); box-shadow: inset 0 0 0 1px var(--ring); }
+.mt-away-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--honey-deep); }
+.mt-away-row.is-paused .mt-away-dot, .mt-away-row.is-quiet .mt-away-dot { background: var(--faint); }
+.mt-away-t { flex: 1 1 auto; min-width: 0; font-size: 14px; color: var(--text); }
+.mt-away-t strong { font-weight: 500; }
+.mt-away-clock { font-family: var(--f-mono, "Geist Mono", monospace); font-size: 13px; color: var(--muted); }
+.mt-away-note { font-size: 13px; color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .mt-away-row:not(.is-paused):not(.is-quiet) .mt-away-dot { animation: mt-away-pulse 2s ease-in-out infinite; } }
+@keyframes mt-away-pulse { 50% { opacity: 0.4; } }
 .mt-frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
 
 /* ── How it runs (Settings, Keys and providers; howitruns.js) ───────────── */

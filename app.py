@@ -1683,6 +1683,28 @@ class Api:
         return _get_meetings().state() if _meetings is not None else {
             "recording": False, "note_id": None, "elapsed_s": 0, "sources": [], "warnings": []}
 
+    def meetings_live_others(self) -> dict:
+        """Recordings on the account's other devices, for the banner on the
+        Meetings page: {"signed_in", "meetings": [...], "age_s"}. Never raises."""
+        try:
+            if _meetings is None:
+                return {"signed_in": False, "meetings": [], "age_s": 0.0}
+            return _meetings.live_others()
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[meetings] live list failed: {type(e).__name__}")
+            return {"signed_in": False, "meetings": [], "age_s": 0.0}
+
+    def meetings_live_stop(self, meeting_id: str) -> dict:
+        """Ask another device of the account to stop the recording it is making
+        (the banner's Stop, after the person confirmed). Never raises."""
+        try:
+            if _meetings is None:
+                return {"ok": False, "error": "Sign in to your account first."}
+            return _meetings.live_stop(str(meeting_id))
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[meetings] live stop failed: {type(e).__name__}")
+            return {"ok": False, "error": "Couldn't ask it to stop. Try again."}
+
     def meetings_api(self, method: str, path: str, body=None) -> dict:
         """One call from the Meetings page (ui/meetings-app, in a frame). Answers
         {"status", "body"}; src/meetings_bridge.py holds the routes."""

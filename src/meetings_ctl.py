@@ -119,6 +119,8 @@ class MeetingsController:
         self._writing: set[str] = set()   # meetings stopped here whose notes are still being written
         self._toggle_lock = threading.Lock()
         self._toggled_at = 0.0
+        self._live_stop = None            # ends the loop that sends a recording's words (live_push.py)
+        self._live_others = None          # recordings on the account's other devices (live_others.py)
 
     # ── the engine ──────────────────────────────────────────────────────────
     def _svc(self):
@@ -140,9 +142,64 @@ class MeetingsController:
                 # Meetings Waffler could not finish (a part not written down,
                 # notes not written) are tried again by themselves from now on.
                 self._service.start_retry_loop()
+                # Signed in, with a Claude connector: the words of a meeting being
+                # recorded go to the account every half minute, for Claude (live_push.py).
+                self._start_live(self._service)
                 self._fetch_voice_model_if_wanted(self._service.store)
                 self._log(f"[meetings] engine ready in {time.time() - t:.1f}s")
             return self._service
+
+    def _start_live(self, svc) -> None:
+        try:
+            push = _engine("live_push")
+            # A "stop" from another device of the account is this app's own Stop.
+            pusher = push.LivePusher(svc.store, svc.state, self._live_send, log=self._log, stop=self.stop)
+            others = _engine("live_others").LiveOthers(svc.state, self._live_send, device=push.device_name,
+                                                       log=self._log)
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[live] not started: {type(e).__name__}")
+            return
+        self._live_stop = threading.Event()
+        self._live_others = others
+        threading.Thread(target=pusher.run, args=(self._live_stop,), daemon=True, name="meetings-live").start()
+        threading.Thread(target=others.run, args=(self._live_stop,), daemon=True, name="meetings-live-others").start()
+
+    def live_others(self) -> dict:
+        """Recordings on the account's other devices, for the Meetings page's banner."""
+        others = self._live_others
+        return others.snapshot() if others is not None else {"signed_in": False, "meetings": [], "age_s": 0.0}
+
+    def live_stop(self, meeting_id: str) -> dict:
+        """Ask another device of the account to stop the recording it is making."""
+        others = self._live_others
+        if others is None:
+            return {"ok": False, "error": "Sign in to your account first."}
+        return others.stop(meeting_id)
+
+    @staticmethod
+    def _live_send(method: str, path: str, body):
+        """One request to the account this computer is signed in to: (status,
+        answer, Retry-After seconds), or None when signed out. Raises when the
+        service could not be reached. The token is never logged."""
+        acct = _account()
+        cred = acct.sync_credentials()
+        if not cred:
+            return None
+        client = acct.http_client(cred["server"], 20.0)
+        try:
+            r = client.request(method, path, json=body,
+                               headers={"Authorization": f"Bearer {cred['token']}"})
+        finally:
+            client.close()
+        try:
+            answer = r.json()
+        except Exception:  # noqa: BLE001
+            answer = None
+        try:
+            wait = float(r.headers.get("Retry-After", ""))
+        except ValueError:
+            wait = None
+        return r.status_code, answer, wait
 
     def _fetch_voice_model_if_wanted(self, store) -> None:
         """"Recognise people by voice" is on but the voice model is not here
