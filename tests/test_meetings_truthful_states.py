@@ -112,8 +112,11 @@ def test_a_recording_with_audio_but_no_words_says_so_and_keeps_its_audio(monkeyp
     isolate(monkeypatch)
     store = Store()
     store.set_settings({"auto_enhance": False})
+    # Sound worth keeping, but nothing in it that is clearly someone speaking.
+    import meetings.recorder as recorder
+    monkeypatch.setattr(recorder, "transcribe", lambda *a, **k: [])
     mic = FastSource("mic", per_pull=4.0)
-    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=lambda *a, **k: [])
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=_backend())
     note = svc.start_recording()
     assert wait_for(lambda: mic.given >= 40, timeout=20)
     svc.stop_recording()
@@ -121,7 +124,7 @@ def test_a_recording_with_audio_but_no_words_says_so_and_keeps_its_audio(monkeyp
     got = store.get_note(note["id"])
     assert not store.segments(note["id"])
     assert list(audio_dir(note["id"]).glob("*.flac")), "the audio is kept"
-    assert got["error"], "an empty meeting is never silent about it"
+    assert got["error"] == NO_WORDS, "an empty meeting is never silent about it"
 
 
 def test_a_meeting_that_ends_with_no_words_is_said_at_once():
