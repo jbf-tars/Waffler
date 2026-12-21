@@ -642,8 +642,9 @@ class Store:
 
     def list_notes(self, query: str = "", folder_id: str | None = None, limit: int = 200,
                    from_date: str | None = None, to_date: str | None = None,
-                   space: str | None = None) -> list[dict]:
-        """The newest notes first. `space`: "" (own) or "team" for one space
+                   space: str | None = None, by_last: bool = False) -> list[dict]:
+        """The newest notes first: by when each began, or with `by_last` by when
+        each was last recorded into. `space`: "" (own) or "team" for one space
         only (space_of), None for both."""
         where, args = ["n.deleted=0"], []
         if space is not None:
@@ -652,12 +653,22 @@ class Store:
         if folder_id:
             where.append("n.folder_id=?")
             args.append(folder_id)
-        if from_date:
-            where.append("n.created_at>=?")
-            args.append(from_date)
-        if to_date:
-            where.append("n.created_at<=?")
-            args.append(to_date if "T" in to_date else to_date + "T23:59:59.999+00:00")
+        if from_date or to_date:
+            # The day it began, or a day more was recorded into it ("Add more"):
+            # a call added to an older meeting is found on the day of the call.
+            began, more, when = [], [], []
+            if from_date:
+                began.append("n.created_at>=?")
+                more.append("x.started_at>=?")
+                when.append(from_date)
+            if to_date:
+                began.append("n.created_at<=?")
+                more.append("x.started_at<=?")
+                when.append(to_date if "T" in to_date else to_date + "T23:59:59.999+00:00")
+            where.append(f"(({' AND '.join(began)}) OR EXISTS (SELECT 1 FROM sessions x "
+                         f"WHERE x.note_id=n.id AND {' AND '.join(more)}))")
+            args += when + when
+        order = "last_recorded_at" if by_last else "n.created_at"
         fts = _fts_query(query) if query else ""
         if fts:
             where.append("(n.id IN (SELECT note_id FROM notes_fts WHERE notes_fts MATCH ?) "
@@ -666,8 +677,9 @@ class Store:
         rows = self.db.execute(
             "SELECT n.id,n.title,n.status,n.folder_id,n.template_id,n.duration_s,n.created_at,"
             "n.updated_at,n.space,n.added_by,n.added_by_id,substr(n.summary,1,240) AS preview,"
-            "(SELECT count(*) FROM segments s WHERE s.note_id=n.id) AS segment_count "
-            f"FROM notes n WHERE {' AND '.join(where)} ORDER BY n.created_at DESC LIMIT ?",
+            "(SELECT count(*) FROM segments s WHERE s.note_id=n.id) AS segment_count, "
+            "max(n.created_at,coalesce((SELECT max(y.started_at) FROM sessions y WHERE y.note_id=n.id),'')) AS last_recorded_at "
+            f"FROM notes n WHERE {' AND '.join(where)} ORDER BY {order} DESC LIMIT ?",
             (*args, limit)).fetchall()
         return [dict(r) for r in rows]
 

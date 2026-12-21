@@ -436,6 +436,8 @@ def _brief(n: dict, rec: dict | None = None) -> dict:
                .splitlines() if ln.startswith("#")]
     out = {"id": n["id"], "title": n["title"] or "Untitled", "meeting_at": _local(n["created_at"]),
            "updated_at": _local(n["updated_at"]), "duration_minutes": round(n["duration_s"] / 60, 1)}
+    if n.get("more_recorded_at"):
+        out["more_recorded_at"] = _local(n["more_recorded_at"])     # recorded into again later ("Add more")
     if headers:
         out["note_headers"] = headers
     if n.get("folder_id"):
@@ -443,8 +445,14 @@ def _brief(n: dict, rec: dict | None = None) -> dict:
     return _mark(out, n, rec)
 
 
+def _with_more(store, note: dict) -> dict:
+    """The note with when it was last recorded into again, if it was."""
+    more = store.db.execute("SELECT max(started_at) FROM sessions WHERE note_id=? AND n>1", (note["id"],)).fetchone()[0]
+    return {**note, "more_recorded_at": more or ""}
+
+
 def _full(store, note: dict, rec: dict | None = None) -> dict:
-    out = _brief(note, rec)
+    out = _brief(_with_more(store, note), rec)
     out["status"] = note["status"]
     out["ai_notes"] = note["summary"]
     out["my_notes"] = note["my_notes"]
@@ -496,15 +504,15 @@ def search_meetings(keywords=None, from_date=None, to_date=None, folder_id=None,
         seen, rows = set(), []
         for kw in (keywords or [""]):
             for n in store.list_notes(query=kw or "", folder_id=folder_id, limit=limit,
-                                      from_date=from_date, to_date=to_date, space=picked):
+                                      from_date=from_date, to_date=to_date, space=picked, by_last=True):
                 if n["id"] not in seen:
                     seen.add(n["id"])
                     rows.append(n)
-        rows.sort(key=lambda n: n["created_at"], reverse=True)
+        rows.sort(key=lambda n: n["last_recorded_at"], reverse=True)
         recs = _recording(store)
         full = [n for n in (store.get_note(n["id"]) for n in rows[:limit]) if n and not n["deleted"]]
         return {"content_advisory": ADVISORY, "count": len(full),
-                "meetings": [_labelled(_brief(n, recs.get(n["id"])), n, team) for n in full]}
+                "meetings": [_labelled(_brief(_with_more(store, n), recs.get(n["id"])), n, team) for n in full]}
 
 
 def get_latest_meeting(include_transcript=True, space=None):
@@ -521,7 +529,7 @@ def get_latest_meeting(include_transcript=True, space=None):
         if live:
             nid = live[-1][1]
         else:
-            rows = store.list_notes(limit=1, space=picked)
+            rows = store.list_notes(limit=1, space=picked, by_last=True)
             if not rows:
                 return {"error": "There are no meetings yet."}
             nid = rows[0]["id"]

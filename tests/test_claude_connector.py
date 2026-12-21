@@ -338,3 +338,25 @@ def test_the_page_offers_codex_and_the_rest():
     js = (_P(__file__).resolve().parent.parent / "ui" / "claude.js").read_text(encoding="utf-8")
     for ident in ("claudeCodex", "claudeCodexCopy", "claudeOther", "claudeOtherCopy"):
         assert f'id="{ident}"' in html and ident in js
+
+
+def test_a_call_added_to_an_older_meeting_is_found_on_the_day_of_the_call(home):
+    """21 Dec 2026: a call recorded with "Add more" into a meeting of 16 Dec was found on neither
+    the 21st nor as the latest meeting."""
+    from meetings.store import Store
+    store = Store()
+    old, between = store.create_note(title="Partnership"), store.create_note(title="Another")
+    with store._write:
+        store.db.execute("UPDATE notes SET created_at='2027-12-16T22:56:03+00:00' WHERE id=?", (old["id"],))
+        store.db.execute("UPDATE notes SET created_at='2027-12-19T10:00:00+00:00' WHERE id=?", (between["id"],))
+        for n, at in ((1, "2027-12-16T22:56:03+00:00"), (2, "2027-12-21T22:48:39+00:00")):
+            store.db.execute("INSERT INTO sessions(id,note_id,n,offset_s,started_at) VALUES(?,?,?,0,?)",
+                             (f"s{n}", old["id"], n, at))
+
+    def ids(**when):
+        return [m["id"] for m in call("search_meetings", **when)[0]["meetings"]]
+    assert ids(from_date="2027-12-21") == [old["id"]]
+    assert ids(from_date="2027-12-17", to_date="2027-12-18") == [], "between its two parts it was not recorded"
+    assert ids(from_date="2027-12-16") == [old["id"], between["id"]]
+    latest = call("get_latest_meeting")[0]["meeting"]
+    assert latest["id"] == old["id"] and latest["more_recorded_at"]
