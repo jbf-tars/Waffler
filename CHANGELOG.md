@@ -4,6 +4,29 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.3.0] - 2026-12-21
+
+Share your meetings with your team, and never find a recording empty later.
+
+### Added
+- **Team spaces.** Start a team in Settings, invite people by email, and
+  share one set of meetings: anyone in the team can record into it or move a
+  meeting there, and everyone in it can read it. Each meeting says who added
+  it, and only that person can take it back. Choose whether new recordings go
+  to you or the team, and show All, Mine or Team on the Meetings page. A
+  colleague recording into the team shows as "Recording now". Your own
+  meetings stay yours unless you move them.
+- **Your AI can read the team's meetings.** The Waffler connector says which
+  space a meeting is in and who added it.
+
+### Fixed
+- **A recording that ends with no words says so at once.** It used to be
+  saved as "Untitled" with nothing to explain it. Waffler now tells you when
+  it ends, says why on the meeting, and keeps any audio so you can try again.
+- **A dead microphone is shown within 15 seconds.** A microphone that has
+  given no sound at all since the recording began is marked on the meeting
+  bar after 15 seconds instead of a minute.
+
 ## [4.2.0] - 2026-12-17
 
 Record your chats with any AI, and see a recording on any of your devices.

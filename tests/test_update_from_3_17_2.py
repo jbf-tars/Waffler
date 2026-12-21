@@ -23,9 +23,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "tests" / "fixtures" / "v3_17_2"
-# The release 3.17.2 users update to now (4.2.0 since 17 Dec 2026; the
+# The release 3.17.2 users update to now (4.3.0 since 21 Dec 2026; the
 # names and sizes below were measured on 4.0.0).
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 WIN_SIZE = 105 * 1024 * 1024 + 12345
 MAC_SIZE = 75 * 1024 * 1024 + 678
 CHUNK = 1024 * 1024
