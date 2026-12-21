@@ -1204,8 +1204,10 @@ class Recorder:
             pending = self._pending
         # Copies taken in one step (list(), dict()): the recording's own
         # thread changes these while the page or the hotkey asks, and
-        # iterating one as it changes raised, failing that request.
-        down = list(self._down.items())
+        # iterating one as it changes raised, failing that request. A dict is
+        # copied with dict(), never list(d.items()): that makes a pair for
+        # each entry, and another thread can get in between two of them.
+        down = list(dict(self._down).items())
         return {"recording": s.recording, "note_id": s.note_id, "session_n": s.session_n,
                 "elapsed_s": round(elapsed, 1), "note_elapsed_s": round(s.offset_s + elapsed, 1),
                 "levels": dict(s.levels), "pending_chunks": pending, "error": s.error,
@@ -1409,7 +1411,7 @@ class Recorder:
         """At stop: sound a source gave after it was started again, not yet
         lined up with the others (_supervise does that on the next tick), is
         put after the others' audio instead of being lost."""
-        for name, down in list(self._down.items()):
+        for name, down in list(dict(self._down).items()):
             held = down.get("held")
             if not held:
                 continue
@@ -2056,12 +2058,12 @@ class Recorder:
                                        progress=self.say_part(note_id))
                 except Exception as e:  # noqa: BLE001
                     ok = False
-                    self._say(note_id, failure_text(e))
-                    if self._on_stuck:
+                    if self._on_stuck:                    # booked before it is said to be over: never one without the other
                         try:
                             self._on_stuck(note_id)       # tried again by itself, later
                         except Exception:  # noqa: BLE001
                             pass
+                    self._say(note_id, failure_text(e))
                 finally:
                     self.progress.pop(note_id, None)
             if ok and self.unsaved(note_id, waiting_only=True):

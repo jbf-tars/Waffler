@@ -775,8 +775,8 @@ class Service:
                 msg = str(e)
             else:
                 msg = f"Couldn't write notes ({type(e).__name__})."
+            self._schedule_retry(note_id)              # tried again by itself, later: booked before it is said to be over
             self.store.update_note(note_id, status="ready", error=msg)
-            self._schedule_retry(note_id)              # tried again by itself, later
         finally:
             self.recorder.progress.pop(note_id, None)
             with self._lock:

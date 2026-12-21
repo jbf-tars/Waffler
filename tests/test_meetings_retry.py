@@ -100,6 +100,24 @@ def test_a_chunk_that_fails_is_retried_by_itself_and_notes_wait_for_it(monkeypat
     assert waiting_files(note["id"]) == [] and note["id"] not in store.retries()
 
 
+def test_a_retry_is_booked_before_the_meeting_is_said_to_be_over(monkeypatch):
+    """Said first, a meeting could be finished with nothing booked (Windows, 21 Dec 2026)."""
+    isolate(monkeypatch)
+    svc = _start(Transcriber(times=10_000), Writer(), FakeClock())
+    store, booked = svc.store, []
+    real = store.update_note
+
+    def update(note_id, **fields):
+        if fields.get("error") and fields.get("status") == "ready":
+            booked.append(note_id in store.retries())
+        return real(note_id, **fields)
+    monkeypatch.setattr(store, "update_note", update)
+    note = store.create_note(template_id="general")
+    svc.ingest_audio(note["id"], _meeting_audio())
+    assert wait_for(lambda: store.get_note(note["id"])["error"] and store.retries(), timeout=20)
+    assert booked and all(booked), booked
+
+
 def test_it_backs_off_and_the_error_stays_until_it_is_fixed(monkeypatch):
     isolate(monkeypatch)
     clock = FakeClock()
