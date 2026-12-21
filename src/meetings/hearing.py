@@ -12,7 +12,8 @@ For each side, "mic" (you) and "system" (the others, through the computer):
   quiet    it is being recorded and has been silent for a long while: the
            microphone digitally silent for QUIET_WARN_S["mic"] (a muted or
            dead microphone gives nothing at all, a room always gives a
-           little), the computer's sound silent for QUIET_WARN_S["system"]
+           little), or for DEAD_MIC_S when it has given nothing since the
+           recording began, the computer's sound silent for QUIET_WARN_S["system"]
            (the others may simply be listening, so it waits longer)
   down     it stopped and the recorder is starting it again
   missing  it should be recorded but could not be opened
@@ -30,6 +31,7 @@ import time
 QUIET_LEVEL = {"mic": 0.02, "system": 0.05}     # meters (0..1 for -60..0 dBFS): below this is silence
 HEARD_LEVEL = 0.25                              # about -45 dBFS: something is coming through
 QUIET_WARN_S = {"mic": 60.0, "system": 120.0}
+DEAD_MIC_S = 15.0                               # a microphone that has given nothing at all yet
 GAP_S = 3.0
 SIDES = ("mic", "system")
 
@@ -44,6 +46,7 @@ class Hearing:
         self._last_read = 0.0
         self._quiet_since: dict[str, float] = {}
         self._heard_at: dict[str, float] = {}
+        self._gave_sound: set[str] = set()   # sides that have given any sound in this recording
 
     def read(self, state: dict | None, settings: dict | None = None, system_supported: bool = True) -> dict:
         """{"mic": {...}, "system": {...}} for this moment of the recording, each
@@ -65,6 +68,7 @@ class Hearing:
                 # counted from now, never back into what was not seen.
                 if key != self._key:
                     self._heard_at = {}
+                    self._gave_sound = set()
                 self._key = key
                 self._quiet_since = {s: now for s in SIDES}
             self._last_read = now
@@ -76,6 +80,9 @@ class Hearing:
                     level = 0.0
                 if level >= QUIET_LEVEL[side] or side in down or side not in sources:
                     self._quiet_since[side] = now
+                if level >= QUIET_LEVEL[side]:
+                    self._gave_sound.add(side)
+                warn_s = DEAD_MIC_S if side == "mic" and side not in self._gave_sound else QUIET_WARN_S[side]
                 if level >= HEARD_LEVEL:
                     self._heard_at[side] = now
                 quiet_s = now - self._quiet_since.get(side, now)
@@ -84,7 +91,7 @@ class Hearing:
                 elif side not in sources:
                     wanted = side == "mic" or (settings.get("capture_system_audio", True) and system_supported)
                     what = "missing" if wanted else "off"
-                elif quiet_s >= QUIET_WARN_S[side]:
+                elif quiet_s >= warn_s:
                     what = "quiet"
                 else:
                     what = "ok"

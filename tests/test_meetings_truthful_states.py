@@ -17,7 +17,7 @@ from _meeting_fakes import FastSource, isolate, speech, wait_for
 from meetings import audioproc
 from meetings.paths import audio_dir
 from meetings.recorder import chunk_name
-from meetings.service import INTERRUPTED_START, NO_SPEECH, Service
+from meetings.service import INTERRUPTED_START, NO_SPEECH, NO_WORDS, Service
 from meetings.store import Store
 
 import numpy as np
@@ -105,6 +105,52 @@ def test_a_recording_with_no_voice_in_it_says_so(monkeypatch):
     assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
     got = store.get_note(note["id"])
     assert got["error"] == NO_SPEECH, f"the page would say 'Nothing recorded on this note yet': {got['error']!r}"
+
+
+def test_a_recording_with_audio_but_no_words_says_so_and_keeps_its_audio(monkeypatch):
+    """17 Dec 2026: a dead microphone, a little computer sound: "Untitled", empty, and nothing said."""
+    isolate(monkeypatch)
+    store = Store()
+    store.set_settings({"auto_enhance": False})
+    mic = FastSource("mic", per_pull=4.0)
+    svc = Service(store=store, source_factory=lambda s: [mic], transcribe_backend=lambda *a, **k: [])
+    note = svc.start_recording()
+    assert wait_for(lambda: mic.given >= 40, timeout=20)
+    svc.stop_recording()
+    assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    got = store.get_note(note["id"])
+    assert not store.segments(note["id"])
+    assert list(audio_dir(note["id"]).glob("*.flac")), "the audio is kept"
+    assert got["error"], "an empty meeting is never silent about it"
+
+
+def test_a_meeting_that_ends_with_no_words_is_said_at_once():
+    import meetings_ctl
+    ctl = meetings_ctl.MeetingsController()
+    said = []
+    ctl.on_no_words = said.append
+    for error in (NO_SPEECH, NO_WORDS, "", "Waffler closed while this was recording."):
+        ctl._say_no_words({"id": "a" * 32, "error": error})
+    ctl._say_no_words(None)
+    assert [n["error"] for n in said] == [NO_SPEECH, NO_WORDS]
+
+
+def test_a_microphone_dead_from_the_start_is_shown_within_seconds():
+    from meetings.hearing import Hearing
+    now = [100.0]
+    hearing = Hearing(clock=lambda: now[0])
+
+    def after(seconds, level):
+        for _ in range(int(seconds)):
+            now[0] += 1
+            out = hearing.read({"recording": True, "note_id": "n", "session_n": 1, "sources": ["mic"],
+                                "levels": {"mic": level}})
+        return out["mic"]["state"]
+    assert after(10, 0.0) == "ok"
+    assert after(8, 0.0) == "quiet"
+    assert after(1, 0.4) == "ok"
+    assert after(30, 0.0) == "ok", "once it has given sound, a pause is only a pause"
+    assert after(40, 0.0) == "quiet"
 
 
 def test_a_moment_of_silence_is_not_called_a_problem(monkeypatch):

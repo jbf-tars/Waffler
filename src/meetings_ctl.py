@@ -117,6 +117,7 @@ class MeetingsController:
                  on_account_change=lambda: None):
         self._log = log
         self._on_change = on_change        # called when the list or the recording state changes
+        self.on_no_words = None            # called when a meeting finished here has no words (meeting_assist.attach)
         self._on_account_change = on_account_change   # sync started, ended, or the account signed this computer out
         self._sync = {"syncing": False, "last_synced_at": "", "error": ""}
         self._sync_scope = ""              # the account `last_synced_at` belongs to
@@ -652,6 +653,17 @@ class MeetingsController:
         finally:
             self._toggle_lock.release()
 
+    def _say_no_words(self, note: dict | None) -> None:
+        """A meeting that ended with no words is said at once, wherever the
+        person is, never left to be found empty later. Never raises."""
+        try:
+            service = _engine("service")
+            if note and self.on_no_words and note.get("error") in (service.NO_SPEECH, service.NO_WORDS):
+                self._log(f"[meetings] no words in the recording ({note['id']})")
+                self.on_no_words(note)
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[meetings] no-words message: {type(e).__name__}")
+
     def _watch(self, note_id: str) -> None:
         """Tell the page when the notes are written (or could not be)."""
         def run():
@@ -678,6 +690,7 @@ class MeetingsController:
                     said, deadline = part, time.time() + 900
                     self._on_change()
             self._on_change()
+            self._say_no_words(note)
         threading.Thread(target=run, daemon=True, name="meetings-watch").start()
 
     # ── notes ───────────────────────────────────────────────────────────────

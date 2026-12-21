@@ -214,6 +214,8 @@ _REGISTRY = (
     Kind("meeting_chat_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),
+    # A meeting ended with no words in it (src/meetings_ctl.py): said at once.
+    Kind("meeting_no_words", ERROR, hold_s=20),
     # Let them know (src/meeting_notice.py): "Tell them you're recording?"
     # once early in a meeting of a call (its own switch in Settings), and
     # what became of the note after a click (pasted, or copied to paste).

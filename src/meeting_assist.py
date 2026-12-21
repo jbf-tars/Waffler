@@ -554,6 +554,9 @@ def attach(controller, pipeline, read_settings, log=lambda msg: None, start: boo
         except Exception:  # noqa: BLE001
             pass
 
+    controller.on_no_words = lambda note: show(
+        "meeting_no_words", "No words in that recording",
+        "Check your microphone. Any audio is kept in Meetings.", None, 20)
     _assist = MeetingAssist(controller, read_settings, show, hide, log)
     if start:
         _assist.start()

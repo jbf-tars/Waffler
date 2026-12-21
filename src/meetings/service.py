@@ -32,6 +32,11 @@ INTERRUPTED = INTERRUPTED_START + " Everything up to {at} was saved."
 NO_SPEECH_AFTER_S = 5.0
 NO_SPEECH = ("No speech was heard in this recording. If someone spoke, check that the microphone "
              "isn't muted and that the right one is chosen.")
+# The same when some sound was kept (a quiet room, the computer's own sound) but
+# no words came from it. It used to say nothing: a meeting whose microphone was
+# dead was "Untitled" and empty everywhere, with its audio still here (17 Dec 2026).
+NO_WORDS = ("No words were found in this recording. Its audio is kept on this computer. If someone "
+            "spoke, check that the right microphone is chosen, then try Transcribe again.")
 DAMAGED_DB = ("Waffler's meetings database was damaged, so a new one was started. The old one is "
               "kept in the meetings folder as {name}; your recordings' audio is where it was.")
 # "Transcribe again" for audio that now comes back with no words although
@@ -49,7 +54,7 @@ def is_transcript_error(text: str) -> bool:
     if not text or text.startswith(INTERRUPTED_START):
         return False
     from . import recorder, transcribe
-    return text in (WAITING, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN, EMPTY_AGAIN) \
+    return text in (WAITING, NO_WORDS, NO_SPEECH, recorder.UNSAVED, SPEECH_NEEDS_SETUP, transcribe.PLUS_DOWN, EMPTY_AGAIN) \
         or text in transcribe.FAILURE_MESSAGES \
         or text.startswith(("Transcription failed (", "Couldn't finish this meeting:",
                             "On-device transcription failed"))
@@ -593,11 +598,11 @@ class Service:
                 self.store.update_note(note_id, touch=False, error=error)
             self._enhance(note_id, written_down=True)
         else:
-            if not has_text and not error and not self.has_audio(note_id) \
-                    and settings.get("keep_audio", True) and (note.get("duration_s") or 0) >= NO_SPEECH_AFTER_S:
-                # Recorded, and nothing with a voice in it was ever kept: the
-                # page would otherwise say "Nothing recorded on this note yet".
-                error = NO_SPEECH
+            if not has_text and not error and (note.get("duration_s") or 0) >= NO_SPEECH_AFTER_S:
+                # Recorded, with no words to show for it: the page would
+                # otherwise say "Nothing recorded on this note yet".
+                error = NO_WORDS if self.has_audio(note_id) else \
+                    NO_SPEECH if settings.get("keep_audio", True) else ""
             self.store.update_note(note_id, status="ready", error=error)
             self._retry_done(note_id)
 
