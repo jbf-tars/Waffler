@@ -99,7 +99,7 @@ def test_an_empty_answer_for_speech_twice_is_not_taken_as_nothing_said(cloud):
 def test_with_one_provider_the_retry_is_the_model_on_this_computer_when_it_is_there(cloud, monkeypatch):
     monkeypatch.setattr(mt, "_local_model_ready", lambda: True)
     answers = Answers(empty_for=("groq",))
-    segs = mt._transcribe(speech(12.0), {}, answers, True, [], providers=["groq"])
+    segs = mt._transcribe(speech(12.0), {}, answers, True, providers=["groq"])
     assert [s["text"] for s in segs] == ["Words were said here."]
     assert answers.asked == ["groq", "local"]
 
@@ -107,7 +107,7 @@ def test_with_one_provider_the_retry_is_the_model_on_this_computer_when_it_is_th
 def test_with_one_provider_and_no_model_here_the_same_service_is_asked_once_more(cloud):
     answers = Answers()
     with pytest.raises(mt.TranscribeError) as e:
-        mt._transcribe(speech(12.0), {}, answers, True, [], providers=["groq"])
+        mt._transcribe(speech(12.0), {}, answers, True, providers=["groq"])
     assert e.value.kind == "empty"
     assert answers.asked == ["groq", "groq"]
 

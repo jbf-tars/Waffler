@@ -27,6 +27,13 @@ Share your meetings with your team, and never find a recording empty later.
   recording and the microphone gives no sound at all, or could not be opened,
   a message says so at once. It used to be only a colour on the meeting bar
   and a line on the Meetings page.
+- **Meetings lose fewer words.** The list of your own words went along with a
+  meeting's audio as a hint, and sometimes made a stretch of clear speech
+  come back with nothing. It no longer goes; names are put right afterwards,
+  as before. A stretch that comes back empty is also asked again in a
+  different way, not with the same request.
+- **A call with only the other people in it says so.** When a call ends and
+  none of your own words were heard, Waffler tells you then.
 - **A call added to an older meeting is found by its own date.** With "Add
   more", your AI now finds the call on the day it was recorded, and as your
   latest meeting.

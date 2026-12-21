@@ -1,5 +1,6 @@
-"""Meetings use the same Vocabulary as dictation: the speech prompt, the
-"sounds like" corrections, and the words the notes writer is told of. An empty
+"""Meetings use the same Vocabulary as dictation: the "sounds like"
+corrections and the words the notes writer is told of, but never a speech
+prompt: the list made the model lose speech (transcribe.NO_HINT). An empty
 Vocabulary changes nothing. Read through transcribe_whisper.load_vocab, so a
 test can replace the list."""
 import json
@@ -52,18 +53,12 @@ def local(monkeypatch, _isolated_data_dir):
 
 # ── transcription ────────────────────────────────────────────────────────────
 
-def test_local_model_gets_the_dictation_prompt(local, words):
-    mt.transcribe(_speech(), {"language": "en"})
-    assert local["seen"] == [tw.vocab_prompt_hint(words["list"])] == ["Copilot Studio, agent, Waffler"]
-
-
-def test_local_prompt_is_ranked_and_cut_like_dictation(local, words, monkeypatch):
+def test_no_way_of_writing_a_meeting_down_is_sent_the_vocabulary(local, words):
+    """As a prompt the list made the model answer real speech with nothing
+    (21 Dec 2026: 10 of 36 chunks, against 4 without it)."""
     words["list"] = [f"Name{i:03d}" for i in range(200)]
-    monkeypatch.setattr(tw, "_vocab_usage_source", lambda: {"Name150": 9})
     mt.transcribe(_speech(), {"language": "en"})
-    prompt = local["seen"][0]
-    assert prompt == tw.vocab_prompt_hint(words["list"])
-    assert prompt.startswith("Name150") and len(prompt) <= 700
+    assert local["seen"] == [None]
 
 
 def test_empty_vocabulary_sends_no_prompt_and_changes_nothing(local, words):
@@ -101,20 +96,33 @@ def _cloud_prompts(monkeypatch, provider_key):
     return got
 
 
-def test_openai_gets_the_prompt(monkeypatch, words, _isolated_data_dir):
-    got = _cloud_prompts(monkeypatch, "OPENAI_API_KEY")
-    mt.transcribe(_speech(), {"language": "en"})
-    assert got == [("whisper-1", "Copilot Studio, agent, Waffler")]
+def test_openai_and_groq_get_no_prompt(monkeypatch, words, _isolated_data_dir):
+    monkeypatch.setenv("WAFFLER_WHISPER_PROMPT", "1")            # dictation's switch, not a meeting's
+    heard_by = []
+    for service in ("OPENAI", "GROQ"):
+        got = _cloud_prompts(monkeypatch, f"{service}_API_KEY")
+        mt.transcribe(_speech(), {"language": "en"})
+        heard_by += got
+    assert heard_by == [("whisper-1", ""), ("whisper-large-v3", "")]
 
 
-def test_groq_gets_none_as_in_dictation_unless_the_switch_is_set(monkeypatch, words, _isolated_data_dir):
-    got = _cloud_prompts(monkeypatch, "GROQ_API_KEY")
-    mt.transcribe(_speech(), {"language": "en"})
-    assert got == [("whisper-large-v3", "")]
-    monkeypatch.setenv("WAFFLER_WHISPER_PROMPT", "1")
-    got.clear()
-    mt.transcribe(_speech(), {"language": "en"})
-    assert got == [("whisper-large-v3", "Copilot Studio, agent, Waffler")]
+def test_the_second_try_is_not_the_first_one_again(monkeypatch, words, _isolated_data_dir):
+    """Speech answered with nothing is asked again with all of its audio, the
+    silence too: the same request again would get the same answer."""
+    monkeypatch.setenv("NATTER_NO_KEYRING", "1")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test_not_a_real_key")
+    monkeypatch.setattr(mt, "_local_model_ready", lambda: False)
+    monkeypatch.setattr(mt, "_heard_nothing", lambda raw, segs, audio: not segs)
+    sent = []
+
+    def cloud(audio, api_key, base_url, model, language):
+        sent.append(len(audio))
+        return [] if len(sent) == 1 else [{"start": 8.5, "end": 9.5, "text": "Now it has them."}]
+    monkeypatch.setattr(mt, "_call_openai_compatible", cloud)
+    audio = np.concatenate([_speech(3.0), np.zeros(RATE * 5, dtype=np.float32), _speech(3.0)])
+    assert [s["text"] for s in mt.transcribe(audio, {"language": "en"})] == ["Now it has them."]
+    assert len(sent) == 2 and sent[0] < sent[1] == len(audio)
 
 
 def test_the_cloud_call_sends_the_prompt_to_the_provider(monkeypatch):
@@ -133,7 +141,7 @@ def test_the_cloud_call_sends_the_prompt_to_the_provider(monkeypatch):
     assert "prompt" not in sent
 
 
-def test_plus_gets_the_words_and_none_when_empty(monkeypatch, words):
+def test_plus_is_sent_no_words(monkeypatch, words):
     asked = []
 
     class Acct:
@@ -147,10 +155,7 @@ def test_plus_gets_the_words_and_none_when_empty(monkeypatch, words):
     monkeypatch.setattr(mt, "uses_plus", lambda: True)
     monkeypatch.setattr(mt, "fallback_way", lambda s=None: "")
     mt.transcribe(_speech(), {"language": "en"})
-    words["list"] = []
-    mt.transcribe(_speech(), {"language": "en"})
-    assert asked[0]["words"] == ["Copilot Studio", "agent", "Waffler"]
-    assert "words" not in asked[1]
+    assert len(asked) == 1 and "words" not in asked[0]
 
 
 # ── corrections ──────────────────────────────────────────────────────────────

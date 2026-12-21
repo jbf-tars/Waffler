@@ -2,10 +2,10 @@
 
 Dictation and meetings share one list: it is read by the same loader
 (`transcribe_whisper.load_vocab`, looked up at call time so a test can replace
-it), ranked by the same function (`vocab_rank.prompt_words`, through
-`transcribe_whisper.vocab_prompt_hint`), and "sounds like" spellings are
-applied by the same matcher (`apply_vocab_corrections`). An empty Vocabulary
-changes nothing anywhere: no prompt, no correction, no added words in a
+it), ranked by the same function (`vocab_rank.prompt_words`), and "sounds
+like" spellings are applied by the same matcher (`apply_vocab_corrections`).
+It is never sent with a meeting's audio (transcribe.py, NO_HINT). An empty
+Vocabulary changes nothing anywhere: no correction, no added words in a
 writer's instructions. Nothing here raises.
 """
 from __future__ import annotations
@@ -27,22 +27,6 @@ def words() -> list[str]:
         return list(_tw.load_vocab() or [])
     except Exception:  # noqa: BLE001
         return []
-
-
-def prompt(vocab: list[str], provider: str) -> str:
-    """The speech-to-text prompt for `provider` ("local", "openai", "groq"),
-    as dictation gives it: the ranked list for the model on this computer and
-    OpenAI; none for Groq unless WAFFLER_WHISPER_PROMPT=1 (a word list derailed
-    long clips there), then the plain list, as dictation does."""
-    if not vocab:
-        return ""
-    try:
-        if provider == "groq":
-            import os
-            return _tw.vocab_to_prompt(vocab) if os.environ.get("WAFFLER_WHISPER_PROMPT") == "1" else ""
-        return _tw.vocab_prompt_hint(vocab)
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def correct(segments: list[dict], vocab: list[str]) -> list[dict]:

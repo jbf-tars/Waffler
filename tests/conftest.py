@@ -152,8 +152,9 @@ def _plus_not_resting():
     import sys
     for name in ("meetings.transcribe", "src.meetings.transcribe"):
         mod = sys.modules.get(name)
-        if mod is not None:
-            mod._rest_until.clear()
+        resting = getattr(mod, "_rest_until", None)   # None: a thread is importing it this moment
+        if resting is not None:
+            resting.clear()
     yield
 
 

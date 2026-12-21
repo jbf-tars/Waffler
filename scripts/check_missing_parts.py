@@ -7,7 +7,7 @@ what each way of asking gets back. Counts only: never a word that was said.
   python scripts/check_missing_parts.py                 every meeting with parts set aside
   python scripts/check_missing_parts.py --note 5a400541 one meeting (the start of its id)
   python scripts/check_missing_parts.py --ask           also ask the transcriber this computer
-                                                        already uses, four ways (a few pence of
+                                                        already uses, three ways (a few pence of
                                                         a key at most; on this computer only when
                                                         that is the setting)
   python scripts/check_missing_parts.py --any 8         no part set aside: the first 8 chunks
@@ -31,6 +31,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]        # src/ first, as the app ha
 from src.meetings import audioproc  # noqa: E402
 from src.meetings import transcribe as T  # noqa: E402
 from src.meetings import vocab as V  # noqa: E402
+import transcribe_whisper as tw  # noqa: E402
 from src.meetings.paths import data_dir, safe_note_id  # noqa: E402
 
 
@@ -78,10 +79,10 @@ def look(f: Path, settings: dict, ask: bool, way: str) -> dict:
     if not ask or way == "none":
         return row
     language = T.languages.resolve(settings.get("language")) or ""
-    hint = V.prompt(V.words(), way)
+    hint = tw.vocab_prompt_hint(V.words())
     row["hint_letters"] = len(hint or "")
-    for name, h, whole in (("as_now", hint, False), ("no_hint", "", False),
-                           ("whole", hint, True), ("whole_no_hint", "", True)):
+    for name, h, whole in (("as_now", "", False), ("second_try", "", True),
+                           ("old_hint", hint, False)):
         try:
             raw = _ask(way, audio, language, settings, h, whole)
             kept = T.clean_segments(raw, audio)

@@ -98,7 +98,7 @@ def test_a_provider_that_answered_with_no_words_is_named_beside_the_one_that_wro
 def test_a_provider_that_answered_with_no_words_is_named_beside_the_model_here(monkeypatch):
     monkeypatch.setattr(mt, "_local_model_ready", lambda: True)
     answers = Answers(empty_for=("groq",))
-    segs = mt._transcribe(speech(12.0), {}, answers, True, [], providers=["groq"])
+    segs = mt._transcribe(speech(12.0), {}, answers, True, providers=["groq"])
     assert [s["text"] for s in segs] == [WORDS]
     assert answers.asked == ["groq", "local"]
     assert heard() == ["groq", "local"]
@@ -110,7 +110,7 @@ def test_the_same_service_asked_once_more_is_named_once():
     def second_time(audio, provider, model, language):
         calls["n"] += 1
         return [] if calls["n"] == 1 else [{"start": 0.3, "end": 11.0, "text": WORDS}]
-    segs = mt._transcribe(speech(12.0), {}, second_time, True, [], providers=["groq"])
+    segs = mt._transcribe(speech(12.0), {}, second_time, True, providers=["groq"])
     assert [s["text"] for s in segs] == [WORDS] and calls["n"] == 2
     assert heard() == ["groq"]
 

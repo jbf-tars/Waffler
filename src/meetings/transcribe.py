@@ -391,6 +391,22 @@ PACK_PAD_S = 0.3
 PACK_JOIN_S = 1.0
 
 
+# NO_HINT: the Vocabulary is not sent with a meeting's audio, by any way. As a
+# Whisper prompt the word list makes it lose speech: measured 21 Dec 2026 on
+# 36 chunks of real meetings with someone clearly speaking (whisper-1, 36
+# words, scripts/check_missing_parts.py), 10 came back with no words with the
+# list and 4 without it, 3,712 letters against 4,318, for one more Vocabulary
+# word spelled right. Groq had shown the same (transcribe_whisper._transcribe_groq).
+# And the second try sent the same list, so it lost the same words. Names are
+# put right afterwards (_vocab.correct) and in the notes (_vocab.writer_note).
+
+
+def _whole(audio: np.ndarray) -> tuple[np.ndarray, list]:
+    """All of the audio, as _voiced_only answers: a second try is another
+    request than the first, which came back with no words."""
+    return audio, [(0.0, 0.0, len(audio) / RATE)]
+
+
 def _voiced_only(audio: np.ndarray) -> tuple[np.ndarray, list]:
     """(the audio to send, spans [(where it is in what is sent, where it was
     said, its length)] in seconds, for unpacked). Audio with no voice, or
@@ -646,7 +662,7 @@ def part_seconds(settings: dict | None = None) -> float:
 
 
 def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = False,
-                     vocab: list | None = None, raw_out: list | None = None) -> list[dict]:
+                     raw_out: list | None = None) -> list[dict]:
     """One part of a meeting, written down by the account service (POST
     /api/plus/transcribe). No key is read and no model here is asked. Too
     many in a minute: it waits as long as the service says, twice at most
@@ -658,7 +674,7 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
     acct = _account()
     flac = to_flac(audio)
     for attempt in range(3):
-        answer = acct.transcribe(flac, language=language, **({"words": vocab} if vocab else {}))
+        answer = acct.transcribe(flac, language=language)       # no Vocabulary: NO_HINT
         reason = answer.get("reason")
         waits = reason == "too_many" or (reason == "plus_burst" and not can_fall_back)
         if answer.get("ok") or not waits or attempt == 2:
@@ -698,7 +714,7 @@ def local_ready(settings: dict | None = None) -> bool:
 
 
 def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
-                      vocab: list | None = None, raw_out: list | None = None) -> list[dict]:
+                      raw_out: list | None = None, whole: bool = False) -> list[dict]:
     """On this machine only, with the model dictation uses (src/local_stt.py).
     A failure here is never retried in the cloud: the user chose on-device so
     that the audio stays on the device. The audio is kept, so the transcript
@@ -712,11 +728,10 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
         return segs
     try:
         # background: a dictation that arrives while a meeting is being
-        # written down goes first. Only the voiced part goes (_voiced_only).
-        hint = _vocab.prompt(vocab or [], "local")
-        sent, spans = _voiced_only(audio)
-        raw = _times_back(local_stt.transcribe_segments(sent, language or None, background=True,
-                                                        **({"prompt": hint} if hint else {})), spans)
+        # written down goes first. Only the voiced part goes (_voiced_only),
+        # except on a second try (`whole`). No Vocabulary hint (NO_HINT).
+        sent, spans = _whole(audio) if whole else _voiced_only(audio)
+        raw = _times_back(local_stt.transcribe_segments(sent, language or None, background=True), spans)
     except local_stt.LocalSTTError as e:
         kind = "no_local" if e.kind in ("unavailable", "not_downloaded") else "other"
         raise TranscribeError(str(e), kind) from e
@@ -738,11 +753,11 @@ def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
     Vocabulary is read now, so a new transcription or a re-transcribe uses the
     list as it is today; lines already stored are never rewritten."""
     vocab = _vocab.words()
-    return _vocab.correct(_transcribe(audio, settings, backend, fall_back, vocab), vocab)
+    return _vocab.correct(_transcribe(audio, settings, backend, fall_back), vocab)
 
 
 def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bool,
-                vocab: list, providers: list | None = None) -> list[dict]:
+                providers: list | None = None) -> list[dict]:
     """16 kHz mono float32 → [{start_s, end_s, text}] (times within the chunk).
 
     Returns [] without calling anyone when the chunk holds no voice.
@@ -775,17 +790,17 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
         if not (plus_resting("transcribe") and way):
             try:
                 raw: list = []
-                segs = _transcribe_plus(audio, language, can_fall_back=bool(way), vocab=vocab, raw_out=raw)
+                segs = _transcribe_plus(audio, language, can_fall_back=bool(way), raw_out=raw)
                 if not _heard_nothing(raw, segs, audio):
                     return segs
                 _log("[meetings] Waffler Plus answered with no words for speech: asked once more")
                 if way == "local":
                     return _no_words_again(audio, lambda r: _transcribe_local(
-                        audio, settings, language, backend, vocab, raw_out=r))
+                        audio, settings, language, backend, raw_out=r, whole=True))
                 if way == "key":
-                    return _by_key(audio, settings, backend, language, vocab, providers, again=False)
+                    return _by_key(audio, settings, backend, language, providers, again=False)
                 return _no_words_again(audio, lambda r: _transcribe_plus(
-                    audio, language, can_fall_back=False, vocab=vocab, raw_out=r))
+                    audio, language, can_fall_back=False, raw_out=r))
             except TranscribeError as e:
                 way = fallback_way(settings)
                 if e.kind != "plus_down" or not fall_back or not way:
@@ -793,10 +808,10 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
                 _log(f"[meetings] Waffler Plus failed on its side: written down with "
                      f"{'the model on this computer' if way == 'local' else 'your key'}")
         if way == "local":
-            return _local(audio, settings, language, backend, vocab)
+            return _local(audio, settings, language, backend)
     if uses_local(settings):
-        return _local(audio, settings, language, backend, vocab)
-    return _by_key(audio, settings, backend, language, vocab, providers)
+        return _local(audio, settings, language, backend)
+    return _by_key(audio, settings, backend, language, providers)
 
 
 def _no_words_again(audio: np.ndarray, ask) -> list[dict]:
@@ -809,31 +824,30 @@ def _no_words_again(audio: np.ndarray, ask) -> list[dict]:
     return segs
 
 
-def _local(audio: np.ndarray, settings: dict, language: str, backend, vocab: list) -> list[dict]:
-    """The model on this computer, and once more on it (without the
-    Vocabulary's hint, which can lead it astray) when it answers speech
-    with no words. Never the cloud."""
+def _local(audio: np.ndarray, settings: dict, language: str, backend) -> list[dict]:
+    """The model on this computer, and once more on it (all of the audio
+    this time, silence included) when it answers speech with no words.
+    Never the cloud."""
     raw: list = []
-    segs = _transcribe_local(audio, settings, language, backend, vocab, raw_out=raw)
+    segs = _transcribe_local(audio, settings, language, backend, raw_out=raw)
     if not _heard_nothing(raw, segs, audio):
         return segs
     _log("[meetings] the model on this computer answered speech with no words: asked once more")
-    return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, None, raw_out=r))
+    return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, raw_out=r, whole=True))
 
 
-def _ask_provider(provider: str, audio: np.ndarray, settings: dict, backend, language: str, vocab: list):
+def _ask_provider(provider: str, audio: np.ndarray, settings: dict, backend, language: str, whole: bool = False):
     """One provider's raw answer, with its own tries: a rate limit waits and
-    asks again (twice), a dropped connection once. Raises what it last met."""
+    asks again (twice), a dropped connection once. Raises what it last met.
+    `whole`: a second try, sent with its silences (_voiced_only is not used)."""
     model = (settings.get("transcribe_model") or "whisper-large-v3") if provider == "groq" else "whisper-1"
     for attempt in range(3):
         try:
             if backend is not None:
                 return backend(audio, provider, model, language)
-            hint = _vocab.prompt(vocab, provider)
-            sent, spans = _voiced_only(audio)          # only the voiced part goes
-            return _times_back(_call_openai_compatible(
-                sent, keys.get_key(provider), GROQ_BASE_URL if provider == "groq" else None, model, language,
-                *((hint,) if hint else ())), spans)
+            sent, spans = _whole(audio) if whole else _voiced_only(audio)     # only the voiced part goes
+            return _times_back(_call_openai_compatible(                       # no Vocabulary hint: NO_HINT
+                sent, keys.get_key(provider), GROQ_BASE_URL if provider == "groq" else None, model, language), spans)
         except Exception as e:      # noqa: BLE001 - classified by the caller, never logged with a key
             kind = _classify(e)
             if kind == "rate" and attempt < 2:
@@ -852,7 +866,7 @@ def _failure(e: Exception | None) -> TranscribeError:
                            status if isinstance(status, int) else None)
 
 
-def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: list,
+def _by_key(audio: np.ndarray, settings: dict, backend, language: str,
             providers: list | None = None, again: bool = True) -> list[dict]:
     """The person's key: their provider first, the other one if it fails.
     An answer with no words for speech goes to the other provider; with no
@@ -869,7 +883,7 @@ def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: li
     empty: list[str] = []                     # providers that answered speech with no words
     for provider in order:
         try:
-            raw = _ask_provider(provider, audio, settings, backend, language, vocab)
+            raw = _ask_provider(provider, audio, settings, backend, language)
         except Exception as e:  # noqa: BLE001
             last = e
             continue
@@ -889,11 +903,11 @@ def _by_key(audio: np.ndarray, settings: dict, backend, language: str, vocab: li
         raise TranscribeError(EMPTY_ANSWER, "empty")
     _log("[meetings] an answer with no words for speech: asked once more")
     if _local_model_ready():
-        return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, vocab, raw_out=r))
+        return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, raw_out=r, whole=True))
 
     def same_again(r):
         try:
-            raw = _ask_provider(empty[0], audio, settings, backend, language, vocab)
+            raw = _ask_provider(empty[0], audio, settings, backend, language, whole=True)
         except Exception as e:  # noqa: BLE001
             raise _failure(e) from e
         r.extend(raw or [])
