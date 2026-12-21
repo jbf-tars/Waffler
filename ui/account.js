@@ -143,7 +143,10 @@
     $('acctIn').hidden = view !== 'in';
     if (view === 'out') {
       say('acctNotice', s.notice);
-      if (was === 'in') { link = ''; connector = null; closeAsk(); closeDelete(); say('acctWelcome', ''); if (settingsFlow) settingsFlow.reset(); }
+      if (was === 'in') {
+        link = ''; connector = null; closeAsk(); closeDelete(); say('acctWelcome', ''); if (settingsFlow) settingsFlow.reset();
+        if (window.loadTeam) window.loadTeam(false);     // team.js: nothing about a team while signed out
+      }
     }
     if (view === 'in') {
       $('acctWho').textContent = s.email || 'Signed in';
@@ -344,6 +347,7 @@
     connector = null; drawClaude();
     const [devices, claude] = await Promise.all([call('account_devices'), call('account_connector')]);
     if (L.accountView(status) !== 'in') return;
+    if (window.loadTeam) window.loadTeam(true);          // team.js: the team, if the service has teams
     if (devices.ok) drawDevices(devices.devices); else refused(devices);
     if (devices.reason === 'signed_out') return;
     connector = claude; drawClaude();

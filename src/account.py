@@ -389,6 +389,8 @@ def _refusal(status: int, body, headers, *, signed: bool, what: str,
         return AccountError(FAILED)
     if what in ("checkout", "portal"):                # buying or managing Waffler Plus (_billing_refusal)
         return _billing_refusal(status, body, headers, token)
+    if what == "team":                                # team spaces (_team_refusal)
+        return _team_refusal(status, body, headers)
     if status == 402:
         if code == "month_used":
             return AccountError(PLUS_MONTH_USED, "month_used")
@@ -1308,6 +1310,217 @@ def manage() -> dict:
     cancel): the service makes a billing portal page and the person's browser
     is opened on it. As checkout."""
     return _billing_post("/account/billing/portal", "portal")
+
+
+# ── team spaces (the service's docs/TEAMS.md) ───────────────────────────────
+# A team is one shared space a few people read and add to. The service keeps
+# it; these ask it what the team is, and change it, for Settings, Account
+# (ui/team.js). Its meetings sync with this computer as a second round
+# (src/meetings_ctl.py, src/meetings/team_space.py).
+
+NO_TEAM = "You are not in a team any more."
+TEAMS_NOT_YET = "Teams aren't available on your account's service yet."
+TEAM_NAME_MAX = 80
+_TEAM_ID = re.compile(r"[0-9a-f]{32}")
+_USER_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
+
+
+def _team_refusal(status: int, body, headers) -> AccountError:
+    """A team route's refusal (a 401 is handled by _refusal). The service
+    says why in a sentence (`detail`) and a word (`code`); 409 is "not in
+    this state", never a 403. A 404 with no word is a service from before
+    teams."""
+    code = _word(body)
+    said = _detail(body)
+    if status == 429:
+        return AccountError(_wait_sentence(headers), "too_many")
+    if status == 404 and code == "no_team":
+        return AccountError(said or NO_TEAM, "no_team")
+    if status == 404 and not code:
+        return AccountError(TEAMS_NOT_YET, "no_teams")
+    if status == 403 and code == "account_disabled":
+        return AccountError(DISABLED, "disabled")
+    if status >= 500:
+        return AccountError(BUSY, "busy")
+    return AccountError(said or FAILED, code if re.fullmatch(r"[a-z_]{1,40}", code or "") else "refused")
+
+
+def _plain(value, longest: int) -> str:
+    """Text the service sent, as one short line ("" for anything else)."""
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text[:longest] if text.isprintable() else ""
+
+
+def _team_view(answer: dict) -> dict:
+    """GET /api/team's answer as the page uses it: {"ok", "team", "invites"}.
+    `team` is None for someone in no team. Names and addresses are the
+    service's, as text; ids are checked before they are ever sent back."""
+    raw = answer.get("team") if isinstance(answer.get("team"), dict) else None
+    team = None
+    if raw and isinstance(raw.get("id"), str) and _TEAM_ID.fullmatch(raw["id"]):
+        you = raw.get("you") if isinstance(raw.get("you"), dict) else {}
+        members = []
+        for m in raw.get("members") if isinstance(raw.get("members"), list) else []:
+            if isinstance(m, dict) and isinstance(m.get("user_id"), str) and _USER_ID.fullmatch(m["user_id"]):
+                members.append({"user_id": m["user_id"], "name": _plain(m.get("name"), 80) or "Someone",
+                                "email": _plain(m.get("email"), 254),
+                                "role": "owner" if m.get("role") == "owner" else "member",
+                                "you": m.get("you") is True})
+        invited = [{"email": _plain(i.get("email"), 254)} for i in
+                   (raw.get("invited") if isinstance(raw.get("invited"), list) else [])
+                   if isinstance(i, dict) and _plain(i.get("email"), 254)]
+        most = raw.get("max_members")
+        team = {"id": raw["id"], "name": _plain(raw.get("name"), TEAM_NAME_MAX) or "Your team",
+                "role": "owner" if raw.get("role") == "owner" else "member",
+                "you": {"user_id": you["user_id"] if isinstance(you.get("user_id"), str)
+                        and _USER_ID.fullmatch(you["user_id"]) else "",
+                        "name": _plain(you.get("name"), 80),
+                        "new_recordings": "team" if you.get("new_recordings") == "team" else "me"},
+                "members": members[:50], "invited": invited[:50],
+                "max_members": most if isinstance(most, int) and not isinstance(most, bool) and 0 < most <= 100 else 10}
+    invites = []
+    for i in answer.get("invites") if isinstance(answer.get("invites"), list) else []:
+        if isinstance(i, dict) and isinstance(i.get("team_id"), str) and _TEAM_ID.fullmatch(i["team_id"]):
+            invites.append({"team_id": i["team_id"], "team_name": _plain(i.get("team_name"), TEAM_NAME_MAX) or "A team",
+                            "invited_by": _plain(i.get("invited_by"), 80)})
+    return {"ok": True, "team": team, "invites": invites[:20]}
+
+
+def _team(method: str, path: str, body=None) -> dict:
+    return _request(method, path, body=body, what="team")
+
+
+def _team_name(name) -> str:
+    name = _plain(name, TEAM_NAME_MAX + 1)
+    if not name:
+        raise AccountError("Give the team a name.", "bad_name")
+    if len(name) > TEAM_NAME_MAX:
+        raise AccountError(f"A team's name is at most {TEAM_NAME_MAX} characters.", "bad_name")
+    return name
+
+
+@_answers
+def team_get() -> dict:
+    """The person's team and the invitations waiting for them (_team_view)."""
+    return _team_view(_team("GET", "/api/team"))
+
+
+@_answers
+def team_create(name, your_name="") -> dict:
+    """Start a team, with the person as its owner."""
+    body = {"name": _team_name(name)}
+    if _plain(your_name, 80):
+        body["your_name"] = _plain(your_name, 80)
+    return _team_view(_team("POST", "/api/team", body))
+
+
+@_answers
+def team_rename(name) -> dict:
+    """The owner gives the team a new name."""
+    return _team_view(_team("PATCH", "/api/team", {"name": _team_name(name)}))
+
+
+@_answers
+def team_delete(confirm="") -> dict:
+    """The owner deletes the team and everything in it, for everyone. Only
+    with the word DELETE, which the person typed; without it the service
+    says what would go (409 confirm_required), and that is the answer."""
+    if not (isinstance(confirm, str) and confirm.strip().upper() == "DELETE"):
+        raise AccountError(TYPE_DELETE, "unconfirmed")
+    answer = _team("DELETE", "/api/team", {"confirm": "DELETE"})
+    if answer.get("deleted") is not True:
+        raise AccountError(FAILED)
+    return {"ok": True, "team": None, "invites": [], "deleted": True}
+
+
+@_answers
+def team_invite(email) -> dict:
+    """The owner invites someone by their address. No email is sent: the
+    person sees it in Waffler when they sign in with that address."""
+    email = email.strip().lower() if isinstance(email, str) else ""
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 254:
+        raise AccountError(BAD_EMAIL, "bad_email")
+    return _team_view(_team("POST", "/api/team/invites", {"email": email}))
+
+
+@_answers
+def team_cancel_invite(email) -> dict:
+    """The owner takes back an invitation still waiting."""
+    from urllib.parse import quote
+    email = email.strip().lower() if isinstance(email, str) else ""
+    if not email or len(email) > 254:
+        raise AccountError(BAD_EMAIL, "bad_email")
+    return _team_view(_team("DELETE", "/api/team/invites?email=" + quote(email, safe="@")))
+
+
+@_answers
+def team_join(team_id, your_name="") -> dict:
+    """Accept an invitation waiting for the signed-in address."""
+    if not isinstance(team_id, str) or not _TEAM_ID.fullmatch(team_id):
+        raise AccountError(FAILED, "refused")
+    body = {"team_id": team_id}
+    if _plain(your_name, 80):
+        body["your_name"] = _plain(your_name, 80)
+    return _team_view(_team("POST", "/api/team/join", body))
+
+
+@_answers
+def team_decline(team_id) -> dict:
+    """Say no to an invitation. Answers the team as it is afterwards."""
+    if not isinstance(team_id, str) or not _TEAM_ID.fullmatch(team_id):
+        raise AccountError(FAILED, "refused")
+    _team("POST", "/api/team/decline", {"team_id": team_id})
+    return team_get()
+
+
+@_answers
+def team_set(new_recordings=None, name=None) -> dict:
+    """The person's own part in the team: "New recordings go to" ("me" or
+    "team"), kept by the service so all their devices share it, and the name
+    the team knows them by."""
+    body = {}
+    if new_recordings is not None:
+        if new_recordings not in ("me", "team"):
+            raise AccountError(FAILED, "bad_value")
+        body["new_recordings"] = new_recordings
+    if name is not None:
+        if not _plain(name, 80):
+            raise AccountError("Type your name.", "bad_name")
+        body["name"] = _plain(name, 80)
+    if not body:
+        raise AccountError(FAILED, "refused")
+    return _team_view(_team("PUT", "/api/team/me", body))
+
+
+@_answers
+def team_remove(user_id) -> dict:
+    """The owner takes someone out of the team."""
+    if not isinstance(user_id, str) or not _USER_ID.fullmatch(user_id):
+        raise AccountError(FAILED, "refused")
+    return _team_view(_team("DELETE", f"/api/team/members/{user_id}"))
+
+
+@_answers
+def team_leave() -> dict:
+    """Leave the team. What it holds stays with it."""
+    answer = _team("POST", "/api/team/leave")
+    if answer.get("left") is not True:
+        raise AccountError(FAILED)
+    return {"ok": True, "team": None, "invites": [], "left": True}
+
+
+@_answers
+def team_move(note_id, into_team: bool = True) -> dict:
+    """Move one of the person's meetings into the team ("add"), or one they
+    added back out ("take-back"). The service copies it under a new id and
+    deletes it from where it was: {"ok", "id" (the new one), "from"}."""
+    if not isinstance(note_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", note_id):
+        raise AccountError(FAILED, "refused")
+    answer = _team("POST", f"/api/team/meetings/{note_id}/{'add' if into_team else 'take-back'}")
+    new = answer.get("id")
+    if not isinstance(new, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", new) or new == note_id:
+        raise AccountError(FAILED)
+    return {"ok": True, "id": new, "from": note_id, "space": "team" if into_team else "own"}
 
 
 # ── sync (src/meetings/sync.py does the work) ───────────────────────────────

@@ -538,7 +538,11 @@ def _sweep(force: bool = False, since_iso: str | None = None) -> int:
                         if not note or note.get("deleted"):
                             gone.add(("meeting", s["id"]))
             utc_since = _local_dt(since).astimezone().isoformat()
+            me = _team_me(store)
             for n in store.list_notes(limit=MAX_SWEEP_MEETINGS, from_date=_utc(utc_since)):
+                # A team meeting someone else added: its "Me" is them, so its promises are not this person's.
+                if n.get("space") == "team" and not (me and n.get("added_by_id") == me):
+                    continue
                 if n.get("segment_count") and n.get("status") == "ready":
                     found += _scan_meeting(store, n["id"])
         except Exception as e:  # noqa: BLE001
@@ -547,6 +551,18 @@ def _sweep(force: bool = False, since_iso: str | None = None) -> int:
     if gone:
         _changed(gone=len(gone))
     return found
+
+
+def _team_me(store) -> str:
+    """The person's own id in their team (src/meetings/team_space.py), or ""."""
+    try:
+        try:
+            from src.meetings import team_space
+        except ImportError:
+            from meetings import team_space
+        return (team_space.current(store) or {}).get("me_id", "")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _utc(iso: str) -> str:

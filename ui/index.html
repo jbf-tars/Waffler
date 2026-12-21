@@ -269,6 +269,15 @@
               </div>
             </div>
 
+            <!-- The team (team.js; Api.account_team; src/account.py team_*):
+                 shown only when the account's service has teams. -->
+            <div id="acctTeamPart" hidden>
+              <h2 class="sh2" id="acctTeamTitle">Team</h2>
+              <div class="sheet" id="acctTeam" role="group" aria-labelledby="acctTeamTitle"></div>
+              <p class="s-note" id="acctTeamNote"></p>
+              <p class="s-error" id="acctTeamError" role="alert" hidden></p>
+            </div>
+
             <h2 class="sh2">Devices</h2>
             <div class="sheet" id="acctDevices" role="list" aria-label="Devices signed in to your account"></div>
 
@@ -338,6 +347,7 @@
                 <li>The Claude link is a secret. Anyone who has it can read every meeting in your account, so paste it only into Claude.</li>
                 <li>When you sign out, your meetings and dictations stay on this computer. They stop syncing until you sign in again.</li>
                 <li>Delete my account removes the account and everything stored in it, for good. Meetings already on this computer stay.</li>
+                <li>A team is one shared space for a few people. Its meetings sync to everyone in it, beside their own, and anyone in it can read, change and add to them. Leaving takes the team's meetings off this computer; the ones you added stay with the team.</li>
               </ul>
             </div>
           </div>
@@ -2221,6 +2231,7 @@
 <script src="decoder.js"></script>
 <script src="claude.js"></script>
 <script src="account.js"></script>
+<script src="team.js"></script>
 <script src="tryit.js"></script>
 <script src="loose_ends.js"></script>
 <script src="preflight.js"></script>

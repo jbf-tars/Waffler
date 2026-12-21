@@ -193,10 +193,12 @@
       const clk = paused ? m.so_far_s : m.so_far_s + since;
       const mid = quiet ? '<span class="mt-away-note">not heard from for ' + Math.max(1, Math.round((m.quiet_s + since) / 60)) + ' min</span>'
         : '<span class="mt-away-clock">' + clock(clk) + '</span>' + (paused ? '<span class="mt-away-note">Paused</span>' : '');
-      const act = m.stop_asked ? '<span class="mt-away-note">Asked ' + esc(liveName(m)) + ' to stop…</span>'
+      // A teammate's recording (team spaces): their name, and no Stop: only they can stop it.
+      const act = m.by ? '' : m.stop_asked ? '<span class="mt-away-note">Asked ' + esc(liveName(m)) + ' to stop…</span>'
         : '<button type="button" class="btn btn-sec btn-sm" data-live-stop="' + esc(m.id) + '">Stop</button>';
+      const who = m.by ? 'Recording now: ' + esc(m.by) : 'Recording now on ' + esc(liveName(m));
       return '<div class="mt-away-row' + (paused ? ' is-paused' : '') + (quiet ? ' is-quiet' : '') + '"><span class="mt-away-dot" aria-hidden="true"></span>'
-        + '<span class="mt-away-t"><strong>Recording now on ' + esc(liveName(m)) + '</strong>' + (m.title ? ' · ' + esc(m.title) : '') + '</span>'
+        + '<span class="mt-away-t"><strong>' + who + '</strong>' + (m.title ? ' · ' + esc(m.title) : '') + '</span>'
         + mid + act + '</div>';
     }).join('');
   }
@@ -214,7 +216,7 @@
     if (!on && livePoll) { window.clearInterval(livePoll); window.clearInterval(liveTimer); livePoll = liveTimer = null; }
   }
   async function liveStop(id) {
-    const m = liveRows.find((x) => x.id === id), a = api(); if (!m || !a) return;
+    const m = liveRows.find((x) => x.id === id), a = api(); if (!m || !a || m.by) return;
     if (!window.confirm('Stop the recording on ' + liveName(m) + '? This ends the meeting being recorded there.')) return;
     try {
       const r = await a.meetings_live_stop(id);

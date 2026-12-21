@@ -152,6 +152,17 @@ def _live_info(settings: dict) -> dict:
         return {"local": False, "provider": "", "cost": "", "plus": False}
 
 
+def _team_info(store) -> dict | None:
+    """The team for the page: {"name", "me", "new_recordings"}, or None."""
+    try:
+        team = _engine("team_space").current(store)
+    except Exception:  # noqa: BLE001
+        return None
+    if not team:
+        return None
+    return {"name": team["name"], "me": team["me_name"], "new_recordings": team["new_recordings"]}
+
+
 def _seconds(query: dict, name: str):
     """A time in the query, as seconds, or None."""
     try:
@@ -218,6 +229,8 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         # Where it went: who heard it, who wrote the notes, whether the audio
         # is here, whether it went to the account (route.py). Only facts kept.
         note["route"] = _engine("route").for_page(store, note, note["has_audio"], _account_scope())
+        # Team spaces: whose space it is in, and who added a team meeting (team_space.py).
+        _engine("team_space").for_page(note, _engine("team_space").current(store))
         return note
 
     def state() -> dict:
@@ -257,7 +270,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 "system_audio_supported": SystemSource.supported(), "waffler_keys_available": False,
                 "data_dir": "", "templates": _engine("note_templates").listing(store)["templates"],
                 "default_template": _engine("note_templates").default_id(store),
-                "folders": store.folders(), "state": state(),
+                "folders": store.folders(""), "state": state(),
                 # Which voiceprint tells speakers apart and recognises people
                 # (voices.py), and the voice model's download (fetched only
                 # once "Recognise people by voice" is on: voice_download.py).
@@ -270,7 +283,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
                 # Live words (live.py): what can write them here, for the
                 # page's line and Settings: the model on this computer, or the
                 # person's provider with the cost of using it.
-                "live": _live_info(settings)}
+                "live": _live_info(settings),
+                # Team spaces (team_space.py): the person's team, for the list's
+                # All / Mine / Team and a meeting's "Move to <team>". None: no team.
+                "team": _team_info(store)}
     if seg == ["state"] and method == "GET":
         return state()
     if seg == ["settings"] and method == "PUT":
@@ -331,8 +347,16 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
     # ── notes ───────────────────────────────────────────────────────────────
     if seg == ["notes"]:
         if method == "GET":
-            notes = store.list_notes(query=query.get("q", ""), folder_id=query.get("folder") or None)
+            try:                                       # All (nothing), Mine or Team
+                space = _engine("store").space_of(query.get("space") or None)
+            except ValueError:
+                raise _Reply(400, "That isn't a space.") from None
+            notes = store.list_notes(query=query.get("q", ""), folder_id=query.get("folder") or None, space=space)
             notes = _with_people(store, notes, query.get("person") or "")
+            ts = _engine("team_space")
+            team = ts.current(store)
+            for note in notes:
+                ts.for_page(note, team)
             parts = svc.recorder.progress              # the same "Part 2 of 5" Home shows
             for note in notes:
                 if note["id"] in parts and note.get("status") == "processing":
@@ -349,6 +373,9 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         if method == "PATCH":
             before = note_or_404(note_id)
             fields = {k: body[k] for k in _NOTE_FIELDS if body.get(k) is not None}
+            if fields.get("folder_id") is not None and not any(
+                    f["id"] == fields["folder_id"] for f in store.folders(before.get("space") or "")):
+                raise _Reply(400, "A folder holds meetings of its own space: this one can't go in it.")
             if body.get("clear_folder"):
                 fields["folder_id"] = None
             if "title" in fields:
@@ -368,6 +395,16 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             ctl.delete(note_id)
             _engine("links").forget_orphans(store)
             return {"ok": True}
+    if len(seg) == 3 and seg[0] == "notes" and seg[2] in ("move-to-team", "take-back") and method == "POST":
+        # Team spaces: the service moves it under a new id (meetings_ctl.move_meeting).
+        note_or_404(seg[1])
+        moved = ctl.move_meeting(seg[1], seg[2] == "move-to-team")
+        if not moved.get("ok"):
+            raise _Reply(409, moved.get("error") or "That didn't work. Try again.")
+        try:
+            return full(moved["id"])
+        except _Reply:
+            return {"id": moved["id"], "moved": True}      # not here yet: the next sync brings it
     if seg == ["people"] and method == "GET":
         return _engine("people").everyone(store)
     if seg and seg[0] == "known-people":
@@ -467,8 +504,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         # A new meeting gets the template picked for it, or the one for new meetings.
         template_id = body.get("template_id") or (None if note_id else _engine("note_templates").default_id(store))
         getattr(ctl, "before_recording", lambda: None)()    # a running check before a meeting gives way
+        space, by, by_id = ("", "", "") if note_id else _engine("team_space").recording_space(store)
         try:
-            note = svc.start_recording(note_id, template_id)
+            note = svc.start_recording(note_id, template_id,
+                                       **({"space": space, "added_by": by, "added_by_id": by_id} if space else {}))
         except KeyError:
             raise _Reply(404, "That note no longer exists.") from None
         except RuntimeError as e:
@@ -543,7 +582,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
         return sp.listing(store)
 
     # ── folders and templates ───────────────────────────────────────────────
-    if seg and seg[0] == "folders":
+    if seg and seg[0] == "folders":                      # the person's own folders (a team's stay the team's)
         if method == "POST" and len(seg) == 1:
             store.save_folder(str(body.get("name") or ""))
         elif method == "PUT" and len(seg) == 2:
@@ -552,7 +591,7 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             store.delete_folder(seg[1])
         elif not (method == "GET" and len(seg) == 1):
             raise _Reply(404, "Not found.")
-        return store.folders()
+        return store.folders("")
     if seg and seg[0] == "templates":
         nt = _engine("note_templates")
         if seg == ["templates", "default"] and method == "PUT":

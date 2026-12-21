@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import line_edits, route, speakers
-from .paths import data_dir, remove_audio
+from .paths import data_dir, remove_audio, safe_note_id
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS notes (
@@ -187,6 +187,31 @@ TOMBSTONE = {"title": "", "title_locked": 0, "my_notes": "", "summary": "", "tem
              "folder_id": None, "status": "ready", "error": "", "duration_s": 0}
 
 
+# Team spaces (team_space.py): a meeting or folder is the person's own ("")
+# or their team's ("team"). Sync says which space in the address and never
+# sends these columns.
+OWN, TEAM = "", "team"
+LOCAL_ONLY = ("space", "added_by", "added_by_id")
+
+
+def space_of(word) -> str | None:
+    """The column's value for a space asked for by name: "" (own), "team",
+    or None for both (nothing asked)."""
+    if word is None:
+        return None
+    word = str(word).strip().lower()
+    if word in ("", "own", "mine", "me", "my"):
+        return OWN
+    if word == TEAM:
+        return TEAM
+    raise ValueError("space must be mine or team")
+
+
+def _bare(row) -> dict:
+    """A row as sync sends it: without the columns this computer keeps to itself."""
+    return {k: v for k, v in dict(row).items() if k not in LOCAL_ONLY}
+
+
 def tombstone(note) -> dict:
     """A deleted note as sync sends it: no words, no sessions, no lines."""
     return {"id": note["id"], **TOMBSTONE, "created_at": note["created_at"],
@@ -207,6 +232,7 @@ IMPORT_BAD_DATE = "bad_date"
 IMPORT_NO_ID = "no_id"
 IMPORT_NO_FOLDER = "no_folder"
 IMPORT_TOO_LONG = "too_long"
+IMPORT_OTHER_SPACE = "other_space"    # the same meeting is already in the other space
 
 
 def import_id(source: str, external_id: str) -> str:
@@ -363,9 +389,18 @@ class Store:
     # (import_changes). `edited_at` on a line: when its words were corrected
     # by hand (line_edits.py). `speaker`: who said a line (speakers.py), ""
     # for none: Me/Them.
+    # `space` (team spaces, team_space.py): "" for the person's own meetings
+    # and folders, "team" for their team's; `added_by` and `added_by_id` say
+    # who added a team meeting. All three are this computer's to keep: they
+    # are never sent by sync (LOCAL_ONLY), which says the space in the
+    # address instead.
     COLUMNS = (("notes", "transcript_rev", "TEXT NOT NULL DEFAULT ''"),
                ("segments", "edited_at", "TEXT NOT NULL DEFAULT ''"),
-               ("segments", "speaker", "TEXT NOT NULL DEFAULT ''"))
+               ("segments", "speaker", "TEXT NOT NULL DEFAULT ''"),
+               ("notes", "space", "TEXT NOT NULL DEFAULT ''"),
+               ("notes", "added_by", "TEXT NOT NULL DEFAULT ''"),
+               ("notes", "added_by_id", "TEXT NOT NULL DEFAULT ''"),
+               ("folders", "space", "TEXT NOT NULL DEFAULT ''"))
 
     def _columns(self, table: str) -> set:
         return {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
@@ -433,11 +468,18 @@ class Store:
                             (note_id, r["title"], r["my_notes"], r["summary"]))
 
     def create_note(self, title: str = "", template_id: str = "general",
-                    folder_id: str | None = None, note_id: str | None = None) -> dict:
+                    folder_id: str | None = None, note_id: str | None = None,
+                    space: str = OWN, added_by: str = "", added_by_id: str = "") -> dict:
+        """A new note in the person's own space, or (`space` "team") in their
+        team's, added by `added_by` (a name) whose account is `added_by_id`.
+        Made in its space in one write, so no sync round sees it elsewhere."""
         nid, ts = note_id or new_id(), now_iso()
+        if space != TEAM:
+            space, added_by, added_by_id = OWN, "", ""
         with self._write:
-            self.db.execute("INSERT INTO notes(id,title,template_id,folder_id,created_at,updated_at) "
-                            "VALUES(?,?,?,?,?,?)", (nid, title, template_id, folder_id, ts, ts))
+            self.db.execute("INSERT INTO notes(id,title,template_id,folder_id,created_at,updated_at,"
+                            "space,added_by,added_by_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                            (nid, title, template_id, folder_id, ts, ts, space, added_by or "", added_by_id or ""))
             self._reindex(nid)
         return self.get_note(nid)
 
@@ -599,8 +641,14 @@ class Store:
         return note
 
     def list_notes(self, query: str = "", folder_id: str | None = None, limit: int = 200,
-                   from_date: str | None = None, to_date: str | None = None) -> list[dict]:
+                   from_date: str | None = None, to_date: str | None = None,
+                   space: str | None = None) -> list[dict]:
+        """The newest notes first. `space`: "" (own) or "team" for one space
+        only (space_of), None for both."""
         where, args = ["n.deleted=0"], []
+        if space is not None:
+            where.append("n.space=?")
+            args.append(space)
         if folder_id:
             where.append("n.folder_id=?")
             args.append(folder_id)
@@ -617,7 +665,7 @@ class Store:
             args += [fts, fts]
         rows = self.db.execute(
             "SELECT n.id,n.title,n.status,n.folder_id,n.template_id,n.duration_s,n.created_at,"
-            "n.updated_at,substr(n.summary,1,240) AS preview,"
+            "n.updated_at,n.space,n.added_by,n.added_by_id,substr(n.summary,1,240) AS preview,"
             "(SELECT count(*) FROM segments s WHERE s.note_id=n.id) AS segment_count "
             f"FROM notes n WHERE {' AND '.join(where)} ORDER BY n.created_at DESC LIMIT ?",
             (*args, limit)).fetchall()
@@ -863,14 +911,18 @@ class Store:
         return "\n".join(lines)
 
     def search_segments(self, query: str, note_ids: list[str] | None = None,
-                        limit: int = 20) -> list[dict]:
+                        limit: int = 20, space: str | None = None) -> list[dict]:
         fts = _fts_query(query)
         if not fts:
             return []
-        sql = ("SELECT s.id,s.note_id,s.source,s.start_s,s.end_s,s.text,n.title,n.created_at "
+        sql = ("SELECT s.id,s.note_id,s.source,s.start_s,s.end_s,s.text,n.title,n.created_at,"
+               "n.space,n.added_by,n.added_by_id "
                "FROM segments_fts f JOIN segments s ON s.id=f.segment_id "
                "JOIN notes n ON n.id=s.note_id WHERE segments_fts MATCH ? AND n.deleted=0")
         args: list = [fts]
+        if space is not None:
+            sql += " AND n.space=?"
+            args.append(space)
         if note_ids:
             sql += f" AND s.note_id IN ({','.join('?' * len(note_ids))})"
             args += note_ids
@@ -891,17 +943,27 @@ class Store:
             self.db.execute("DELETE FROM uploads WHERE id=?", (upload_id,))
 
     # ── folders and templates ───────────────────────────────────────────────
-    def folders(self) -> list[dict]:
-        return [dict(r) for r in self.db.execute(
+    def folders(self, space: str | None = None) -> list[dict]:
+        """The folders, by name. `space`: "" (own) or "team" for one space's
+        only, None for both (each then says its `space`)."""
+        where, args = "f.deleted=0", ()
+        if space is not None:
+            where, args = "f.deleted=0 AND f.space=?", (space,)
+        rows = [dict(r) for r in self.db.execute(
             "SELECT f.id,f.name,(SELECT count(*) FROM notes n WHERE n.folder_id=f.id AND n.deleted=0)"
-            " AS note_count FROM folders f WHERE f.deleted=0 ORDER BY f.name COLLATE NOCASE")]
+            f" AS note_count, f.space FROM folders f WHERE {where} ORDER BY f.name COLLATE NOCASE", args)]
+        if space is not None:
+            for r in rows:
+                r.pop("space")
+        return rows
 
-    def save_folder(self, name: str, folder_id: str | None = None) -> dict:
+    def save_folder(self, name: str, folder_id: str | None = None, space: str = OWN) -> dict:
+        """Make a folder in `space`, or rename one (it stays in its space)."""
         fid = folder_id or new_id()
         with self._write:
-            self.db.execute("INSERT INTO folders(id,name,updated_at) VALUES(?,?,?) ON CONFLICT(id) "
+            self.db.execute("INSERT INTO folders(id,name,updated_at,space) VALUES(?,?,?,?) ON CONFLICT(id) "
                             "DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
-                            (fid, name.strip() or "Untitled", now_iso()))
+                            (fid, name.strip() or "Untitled", now_iso(), TEAM if space == TEAM else OWN))
         return {"id": fid, "name": name}
 
     def delete_folder(self, folder_id: str) -> None:
@@ -911,28 +973,29 @@ class Store:
             for r in self.db.execute("SELECT id FROM notes WHERE folder_id=?", (folder_id,)).fetchall():
                 self.update_note(r["id"], folder_id=None)
 
-    def folder_named(self, name: str, limit: int = MAX_FOLDERS) -> dict | None:
-        """The folder with this name, whatever its capitals; made if there is
-        none. None when the name is empty or there are already `limit`
-        folders. `made` says which happened."""
+    def folder_named(self, name: str, limit: int = MAX_FOLDERS, *, space: str = OWN) -> dict | None:
+        """The folder with this name in `space`, whatever its capitals; made
+        if there is none. None when the name is empty or there are already
+        `limit` folders. `made` says which happened."""
         name = " ".join(str(name or "").split())
         if not name:
             return None
         with self._write:
-            folders = self.folders()
+            folders = self.folders(space)
             same = next((f for f in folders if f["name"].casefold() == name.casefold()), None)
             if same:
                 return {**same, "made": False}
             if len(folders) >= limit:
                 return None
-            made = self.save_folder(name)
+            made = self.save_folder(name, space=space)
         return {"id": made["id"], "name": name, "note_count": 0, "made": True}
 
     # ── a meeting from another app ──────────────────────────────────────────
     def import_external(self, source: str, external_id: str, *, title: str, meeting_at: str,
                         summary: str = "", my_notes: str = "", lines: list[dict] | None = None,
                         part: int = 1, duration_s: float | None = None, folder_id: str | None = None,
-                        folder_name: str | None = None, whole_parts_only: bool = False) -> dict:
+                        folder_name: str | None = None, whole_parts_only: bool = False,
+                        space: str = OWN, added_by: str = "", added_by_id: str = "") -> dict:
         """Bring in one meeting from another notes app, as an ordinary meeting.
         "Import from Granola" and the Claude link's import_meeting both end
         here, and the account service's import_meeting follows the same rules,
@@ -980,17 +1043,21 @@ class Store:
                              "text": text, "start_s": line.get("start_s")})
 
         nid = import_id(source, external_id)
+        space = TEAM if space == TEAM else OWN
         with self._write:
-            if folder_id is not None and not any(f["id"] == folder_id for f in self.folders()):
+            if folder_id is not None and not any(f["id"] == folder_id for f in self.folders(space)):
                 return {"ok": False, "reason": IMPORT_NO_FOLDER, "id": nid}
             note = self.get_note(nid)
             if note is not None and note["deleted"]:
                 return {"ok": False, "reason": IMPORT_DELETED, "id": nid}
+            if note is not None and (note.get("space") or OWN) != space:
+                return {"ok": False, "reason": IMPORT_OTHER_SPACE, "id": nid}
             if folder_id is None and folder_name:
-                folder_id = (self.folder_named(folder_name) or {}).get("id")
+                folder_id = (self.folder_named(folder_name, space=space) or {}).get("id")
             created = note is None
             if created:
-                self.create_note(title=title, folder_id=folder_id, note_id=nid)
+                self.create_note(title=title, folder_id=folder_id, note_id=nid, space=space,
+                                 added_by=added_by, added_by_id=added_by_id)
                 self.db.execute("UPDATE notes SET created_at=?, title_locked=1 WHERE id=?", (when_iso, nid))
             fields: dict = {}
             if part == 1:
@@ -1063,16 +1130,19 @@ class Store:
                             (now_iso(), template_id))
 
     # ── sync ────────────────────────────────────────────────────────────────
-    def export_changes(self, since: str = "") -> dict:
-        """Everything changed after `since` (an ISO time), for sync. A deleted
-        note goes as its tombstone and nothing else, whatever the row holds."""
+    def export_changes(self, since: str = "", space: str = OWN) -> dict:
+        """Everything in `space` changed after `since` (an ISO time), for
+        sync: the person's own space unless "team" is asked for, which has no
+        templates of its own here. A deleted note goes as its tombstone and
+        nothing else, whatever the row holds."""
+        space = TEAM if space == TEAM else OWN
         notes = []
-        for r in self.db.execute("SELECT * FROM notes WHERE updated_at>? ORDER BY updated_at",
-                                 (since,)).fetchall():
+        for r in self.db.execute("SELECT * FROM notes WHERE updated_at>? AND space=? ORDER BY updated_at",
+                                 (since, space)).fetchall():
             if r["deleted"]:
                 notes.append(tombstone(r))
                 continue
-            n = dict(r)
+            n = _bare(r)
             n["sessions"] = [dict(s) for s in self.db.execute(
                 "SELECT * FROM sessions WHERE note_id=?", (n["id"],))]
             n["segments"] = [dict(s) for s in self.db.execute(
@@ -1080,15 +1150,21 @@ class Store:
             n["dropped_lines"] = line_edits.dropped(self, n["id"])     # lines deleted: never brought back
             n["speakers"] = speakers.export_rows(self, n["id"])
             notes.append(n)
-        folders = [dict(r) for r in self.db.execute(
-            "SELECT * FROM folders WHERE updated_at>?", (since,))]
-        templates = [dict(r) for r in self.db.execute(
+        folders = [_bare(r) for r in self.db.execute(
+            "SELECT * FROM folders WHERE updated_at>? AND space=?", (since, space))]
+        templates = [] if space == TEAM else [dict(r) for r in self.db.execute(
             "SELECT * FROM templates WHERE builtin=0 AND updated_at>?", (since,))]
         return {"notes": notes, "folders": folders, "templates": templates, "now": now_iso()}
 
-    def import_changes(self, changes: dict) -> dict:
+    def import_changes(self, changes: dict, space: str = OWN) -> dict:
         """Merge another device's changes: a note's fields from whichever side
         edited it last, its segments and sessions from both.
+
+        `space` is the space they came from: the person's own unless "team".
+        A note or folder new here is kept in that space; one this computer
+        holds in the other space is left alone (a meeting is in one space
+        only, and a move gives it a new id). A team's note says who added it
+        (`added_by`: {"id", "name"}). The team's templates are not taken.
 
         A note deleted somewhere else arrives marked `deleted`. If that is
         the last word on it (it is newer than this computer's copy, and the
@@ -1098,10 +1174,16 @@ class Store:
         deleted note's transcript. A note that is a tombstone here takes no
         transcript either, unless a newer edit elsewhere brings it back."""
         applied = 0
+        space = TEAM if space == TEAM else OWN
         with self._write:
             for n in changes.get("notes", []):
-                mine = self.db.execute("SELECT updated_at,status,error,deleted,duration_s,transcript_rev "
+                mine = self.db.execute("SELECT updated_at,status,error,deleted,duration_s,transcript_rev,space "
                                        "FROM notes WHERE id=?", (n["id"],)).fetchone()
+                if mine is not None and mine["space"] != space:
+                    continue                           # the other space's: never touched from this one
+                by = n.get("added_by") if space == TEAM and isinstance(n.get("added_by"), dict) else {}
+                by_name = by.get("name") if isinstance(by.get("name"), str) else ""
+                by_id = by.get("id") if isinstance(by.get("id"), str) else ""
                 cols = ["title", "title_locked", "my_notes", "summary", "template_id", "folder_id",
                         "status", "error", "duration_s", "created_at", "updated_at", "deleted"]
                 gone = bool(n.get("deleted"))
@@ -1114,8 +1196,9 @@ class Store:
                 taken = False
                 if mine is None:
                     self.db.execute(
-                        f"INSERT INTO notes(id,{','.join(cols)}) VALUES(?{',?' * len(cols)})",
-                        (n["id"], *[vals[c] for c in cols]))
+                        f"INSERT INTO notes(id,{','.join(cols)},space,added_by,added_by_id) "
+                        f"VALUES(?{',?' * len(cols)},?,?,?)",
+                        (n["id"], *[vals[c] for c in cols], space, by_name[:200], by_id[:64]))
                     taken = True
                 elif n["updated_at"] > mine["updated_at"] and mine["status"] != "recording":
                     if not gone:
@@ -1127,6 +1210,9 @@ class Store:
                     self.db.execute(f"UPDATE notes SET {','.join(c + '=?' for c in cols)} WHERE id=?",
                                     (*[vals[c] for c in cols], n["id"]))
                     taken = True
+                if space == TEAM and by_name and not gone:     # who added it, as the team now names them
+                    self.db.execute("UPDATE notes SET added_by=?, added_by_id=? WHERE id=?",
+                                    (by_name[:200], by_id[:64], n["id"]))
                 applied += taken
                 if gone and taken and mine is not None and not mine["deleted"]:
                     self._empty(n["id"])               # (a tombstone, or a note never held, has nothing to remove)
@@ -1161,11 +1247,12 @@ class Store:
                 self._reindex(n["id"])
             for f in changes.get("folders", []):
                 self.db.execute(
-                    "INSERT INTO folders(id,name,updated_at,deleted) VALUES(?,?,?,?) "
+                    "INSERT INTO folders(id,name,updated_at,deleted,space) VALUES(?,?,?,?,?) "
                     "ON CONFLICT(id) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at,"
-                    " deleted=excluded.deleted WHERE excluded.updated_at>folders.updated_at",
-                    (f["id"], f["name"], f["updated_at"], f.get("deleted", 0)))
-            for t in changes.get("templates", []):
+                    " deleted=excluded.deleted WHERE excluded.updated_at>folders.updated_at"
+                    " AND folders.space=excluded.space",
+                    (f["id"], f["name"], f["updated_at"], f.get("deleted", 0), space))
+            for t in (changes.get("templates", []) if space == OWN else []):
                 self.db.execute(
                     "INSERT INTO templates(id,name,prompt,builtin,updated_at,deleted) "
                     "VALUES(?,?,?,0,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
@@ -1173,6 +1260,68 @@ class Store:
                     "WHERE excluded.updated_at>templates.updated_at AND templates.builtin=0",
                     (t["id"], t["name"], t["prompt"], t["updated_at"], t.get("deleted", 0)))
         return {"applied": applied}
+
+    # ── team spaces: forgetting the team's copy, a meeting moved ────────────
+    def _note_tables(self) -> list[str]:
+        """Every table that keeps something of a note by its id."""
+        names = [r["name"] for r in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        return [t for t in names if t != "notes" and "note_id" in self._columns(t)]
+
+    def drop_note(self, note_id: str) -> None:
+        """Remove a note from this computer and leave nothing, not even a
+        tombstone: for a note that is not this computer's to keep (the
+        team's, once the person is no longer in it) or one that moved and
+        lives on under a new id. Nothing is sent anywhere because of it.
+        Call with _write held, or on its own."""
+        with self._write:
+            for table in self._note_tables():
+                self.db.execute(f"DELETE FROM {table} WHERE note_id=?", (note_id,))
+            self.db.execute("DELETE FROM notes WHERE id=?", (note_id,))
+            try:
+                remove_audio(note_id, self.audio_root)
+            except ValueError:
+                pass
+
+    def forget_space(self, space: str, keep=()) -> dict:
+        """Remove everything of `space` ("team") from this computer: its
+        notes, their transcripts and audio, and its folders, with no
+        tombstones (nothing is sent anywhere because of it). The notes in
+        `keep` stay, as the person's own from now on: in no folder, no one
+        named as adding them, and dated now so their own space's sync sends
+        them. {"dropped": n, "kept": n}."""
+        if space != TEAM:
+            raise ValueError("only the team's space is ever forgotten")
+        keep = set(keep or ())
+        with self._write:
+            ids = [r["id"] for r in self.db.execute("SELECT id FROM notes WHERE space=?", (space,)).fetchall()]
+            dropped = kept = 0
+            for nid in ids:
+                if nid in keep:
+                    self.db.execute("UPDATE notes SET space='', added_by='', added_by_id='', folder_id=NULL, "
+                                    "updated_at=? WHERE id=?", (self._touched(nid), nid))
+                    kept += 1
+                else:
+                    self.drop_note(nid)
+                    dropped += 1
+            self.db.execute("DELETE FROM folders WHERE space=?", (space,))
+        if dropped:
+            self._settle()
+            self._empty_log()
+        return {"dropped": dropped, "kept": kept}
+
+    def move_audio(self, from_id: str, to_id: str) -> bool:
+        """A meeting moved to the other space under a new id: its audio on
+        this computer goes with it. True when there was audio to move."""
+        try:
+            old = self.audio_root / safe_note_id(from_id)
+            new = self.audio_root / safe_note_id(to_id)
+        except ValueError:
+            return False
+        if not old.is_dir() or new.exists():
+            return False
+        old.rename(new)
+        return True
 
     # ── retries (this computer's own work, never synced) ─────────────────────
     def _working_on(self, note_id: str, status: str) -> bool:

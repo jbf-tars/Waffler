@@ -18,6 +18,14 @@ is trusted to hold the meetings, not to be right. A row with an id that is
 not an id, a time more than a day in the future (it would win every merge
 from then on), or a text field larger than any real one is skipped and
 counted, never applied; an answer larger than any real page stops the round.
+
+Team spaces (the service's docs/TEAMS.md): a person in a team runs this round
+twice, once for their own space as always and once with `space="team"`, which
+puts `space=team` on both requests, keeps cursors of its own, and sends and
+takes only the notes and folders this computer keeps as the team's. A pull
+that names a different team from the one these cursors were for raises
+SyncError (code TEAM_CHANGED) before anything of it is applied: the caller
+forgets the old team's copy and starts again from nothing.
 """
 from __future__ import annotations
 
@@ -42,6 +50,7 @@ MAX_PAGE_ROWS = 5_000             # notes, folders and templates in one answer (
 MAX_PAGE_BYTES = 512 * 1024 * 1024
 PAGE_TOO_LARGE = "page_too_large"  # SyncError.code when an answer is over those two
 KINDS = ("notes", "folders", "templates")
+TEAM_CHANGED = "team_changed"      # SyncError.code: the pull is another team's than the cursors'
 
 
 class SyncError(Exception):
@@ -124,6 +133,18 @@ def _note_ok(n, latest: datetime) -> bool:
     return True
 
 
+def _by_checked(n: dict) -> dict:
+    """A team note's `added_by` ({"id", "name"}) as it may be kept: one that
+    is not that shape is dropped (the note itself is still taken)."""
+    by = n.get("added_by")
+    if by is None:
+        return n
+    if isinstance(by, dict) and isinstance(by.get("name"), str) and 0 < len(by["name"]) <= 200 \
+            and isinstance(by.get("id", ""), str) and len(by.get("id", "")) <= 64:
+        return n
+    return {**n, "added_by": None}
+
+
 def _rev_checked(n: dict, latest: datetime) -> dict:
     """A note's transcript_rev (when its transcript was last made again) as
     it may be used: one that cannot be read, or is more than a day ahead (a
@@ -153,7 +174,7 @@ def valid_rows(remote, size: int = 0, now: datetime | None = None) -> tuple[dict
     if size > MAX_PAGE_BYTES or sum(len(v) for v in rows.values()) > MAX_PAGE_ROWS:
         raise SyncError("The other side sent more than fits in one answer.", code=PAGE_TOO_LARGE)
     latest = (now or datetime.now(timezone.utc)) + MAX_AHEAD
-    clean = {"notes": [_rev_checked(n, latest) for n in rows["notes"] if _note_ok(n, latest)],
+    clean = {"notes": [_by_checked(_rev_checked(n, latest)) for n in rows["notes"] if _note_ok(n, latest)],
              "folders": [f for f in rows["folders"] if _named_ok(f, latest)],
              "templates": [t for t in rows["templates"] if _named_ok(t, latest, "prompt")]}
     return clean, sum(len(rows[k]) - len(clean[k]) for k in KINDS)
@@ -199,21 +220,24 @@ def batches(local: dict, limit: int = PUSH_BYTES) -> list[tuple[dict, str]]:
     return cut
 
 
-def _push(client, headers: dict, batch: dict) -> None:
+def _push(client, headers: dict, batch: dict, params: dict | None = None) -> None:
     """One push. If the other side says it is too large and there is more
     than one note in it, it is sent as two halves."""
-    r = client.post("/api/sync/push", json=batch, headers=headers)
+    if params:
+        r = client.post("/api/sync/push", json=batch, headers=headers, params=params)
+    else:
+        r = client.post("/api/sync/push", json=batch, headers=headers)
     if r.status_code == 413 and len(batch["notes"]) > 1:
         half = len(batch["notes"]) // 2
-        _push(client, headers, {**batch, "notes": batch["notes"][:half]})
-        _push(client, headers, {"notes": batch["notes"][half:], "folders": [], "templates": []})
+        _push(client, headers, {**batch, "notes": batch["notes"][:half]}, params)
+        _push(client, headers, {"notes": batch["notes"][half:], "folders": [], "templates": []}, params)
         return
     r.raise_for_status()
 
 
 def sync_with_hub(store: Store, client=None, token: str | None = None, *, url: str | None = None,
                   cursors_key: str = "sync_cursors", scope: str = "",
-                  push_bytes: int = PUSH_BYTES) -> dict:
+                  push_bytes: int = PUSH_BYTES, space: str = "") -> dict:
     """`client` is an httpx.Client-like object (tests pass one bound to an app).
 
     `token` is what the hub is shown: by default the hub token kept in the
@@ -222,7 +246,10 @@ def sync_with_hub(store: Store, client=None, token: str | None = None, *, url: s
     protocol is otherwise the same.
 
     An account keeps its own cursors (`cursors_key`), apart from a hub's, and
-    names itself in `scope`: cursors left by another account are not used."""
+    names itself in `scope`: cursors left by another account are not used.
+
+    `space="team"`: the same round for the person's team (see the top of
+    this file), with its own `cursors_key`; the answer then says `team_id`."""
     settings = store.settings()
     url = (url or settings.get("hub_url") or "").rstrip("/")
     token = token or keys.get_key("hub")
@@ -237,31 +264,40 @@ def sync_with_hub(store: Store, client=None, token: str | None = None, *, url: s
     if scope and cursors.get("scope") != scope:
         cursors = {}                                  # another account's cursors mean nothing here
     pulled_to, pushed_to = cursors.get("pulled", ""), cursors.get("pushed", "")
+    team = space == "team"
+    team_id = cursors.get("team_id", "") if team else ""
+    extra = {"space": "team"} if team else {}
 
     def remember() -> None:
         # Stored outside DEFAULT_SETTINGS filtering: this is internal state.
         store.set_settings({cursors_key: {"pulled": pulled_to, "pushed": pushed_to,
-                                          **({"scope": scope} if scope else {})}})
+                                          **({"scope": scope} if scope else {}),
+                                          **({"team_id": team_id} if team and team_id else {})}})
     pulled = pushed = skipped = 0
     try:
         local, taken = None, ""
         for _ in range(MAX_PAGES):
-            r = client.get("/api/sync/changes", params={"since": pulled_to}, headers=headers)
+            r = client.get("/api/sync/changes", params={"since": pulled_to, **extra}, headers=headers)
             r.raise_for_status()
             remote = r.json()
             rows, bad = valid_rows(remote, len(getattr(r, "content", b"") or b""))
+            if team:
+                said = remote.get("team_id") if isinstance(remote.get("team_id"), str) else ""
+                if said and team_id and said != team_id:
+                    raise SyncError("You are in a different team now.", code=TEAM_CHANGED)
+                team_id = said or team_id
             skipped += bad                            # never applied; the count goes to the log
             if local is None:                         # before importing: only our own edits
                 taken = _just_before(now_iso())       # read first: an edit made meanwhile is sent twice, not missed
-                local = store.export_changes(pushed_to)
-            pulled += store.import_changes(rows)["applied"]
+                local = store.export_changes(pushed_to, space=space)
+            pulled += store.import_changes(rows, space=space)["applied"]
             stuck = remote.get("now", pulled_to) == pulled_to
             pulled_to = remote.get("now", pulled_to)
             remember()
             if not remote.get("more") or stuck:       # a hub never says `more`
                 break
         for batch, sent_up_to in batches(local, push_bytes):
-            _push(client, headers, batch)
+            _push(client, headers, batch, extra or None)
             pushed += len(batch["notes"])
             if sent_up_to and sent_up_to < taken:     # this far is safely there, whatever happens next
                 pushed_to = sent_up_to
@@ -283,6 +319,8 @@ def sync_with_hub(store: Store, client=None, token: str | None = None, *, url: s
                     code = body[key]
         if status == 401:
             raise SyncError("The hub refused the token.", status, detail, code) from None
+        if status == 404 and code == "no_team":           # no longer in a team: the caller forgets its copy
+            raise SyncError(detail or "You are no longer in a team.", status, detail, code) from None
         if status in (400, 402, 403, 413) and detail:   # a hosted account says why in a plain sentence
             raise SyncError(detail, status, detail, code) from None
         raise SyncError(f"Couldn't reach the hub ({type(e).__name__}).", status, detail, code) from None
@@ -290,4 +328,7 @@ def sync_with_hub(store: Store, client=None, token: str | None = None, *, url: s
         if made:
             with contextlib.suppress(Exception):
                 client.close()
-    return {"pulled": pulled, "pushed": pushed, "skipped": skipped}
+    out = {"pulled": pulled, "pushed": pushed, "skipped": skipped}
+    if team:
+        out["team_id"] = team_id
+    return out

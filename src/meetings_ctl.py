@@ -13,6 +13,12 @@ minutes. The engine's own sync does the work (its sync_soon and
 start_auto_sync); `_account_round` is what it runs. Sync is always on a
 thread of its own, so a recording or a dictation never waits on it, and a
 round that fails is logged in a word and tried again at the next one.
+
+In a team (src/meetings/team_space.py), each round is two: the person's own
+space as always, then the team's, with cursors of its own. What the team is
+is asked of the service every few minutes (TEAM_EVERY_S) and whenever the
+person changes it in Settings, Account. When the service says the person is
+no longer in the team, the team's copy on this computer is forgotten.
 """
 from __future__ import annotations
 
@@ -32,6 +38,9 @@ WATCH_EVERY_S = 1.5                           # how often a meeting being worked
 MEETING_RECORDING = "a meeting is being recorded"      # busy(): why an update or restart waits
 MEETING_WRITING = "a meeting is being written up"
 SHUTDOWN_SAVE_S = 10.0                        # quitting: how long stopping a meeting (its last audio to disk) may take
+TEAM_EVERY_S = 300.0                          # how often the service is asked what the person's team is
+NOT_IN_TEAM = "You are not in a team."
+MOVE_BUSY = "Wait until this meeting is finished, then move it."
 
 
 def _account():
@@ -121,6 +130,8 @@ class MeetingsController:
         self._toggled_at = 0.0
         self._live_stop = None            # ends the loop that sends a recording's words (live_push.py)
         self._live_others = None          # recordings on the account's other devices (live_others.py)
+        self._team_asked = -TEAM_EVERY_S  # when the service was last asked what the team is (monotonic)
+        self._team_scope = ""             # ... and for which account
 
     # ── the engine ──────────────────────────────────────────────────────────
     def _svc(self):
@@ -153,9 +164,11 @@ class MeetingsController:
         try:
             push = _engine("live_push")
             # A "stop" from another device of the account is this app's own Stop.
-            pusher = push.LivePusher(svc.store, svc.state, self._live_send, log=self._log, stop=self.stop)
+            pusher = push.LivePusher(svc.store, svc.state, self._live_send, log=self._log, stop=self.stop,
+                                     on_no_team=self.forget_team)
+            ts = _engine("team_space")
             others = _engine("live_others").LiveOthers(svc.state, self._live_send, device=push.device_name,
-                                                       log=self._log)
+                                                       log=self._log, team=lambda: ts.current(svc.store))
         except Exception as e:  # noqa: BLE001
             self._log(f"[live] not started: {type(e).__name__}")
             return
@@ -267,6 +280,8 @@ class MeetingsController:
                                              cursors_key=ACCOUNT_CURSORS, scope=cred["scope"])
                 finally:
                     client.close()
+                team_out = self._team_round(store, acct, cred, sync)
+                out = {k: out.get(k, 0) + team_out.get(k, 0) for k in ("pulled", "pushed", "skipped")}
                 at = _engine("store").now_iso()
                 store.set_settings({ACCOUNT_LAST_SYNCED: {"scope": cred["scope"], "at": at}})
                 done = {"last_synced_at": at}
@@ -290,6 +305,152 @@ class MeetingsController:
                 self._log(f"[account] sync failed: {type(e).__name__}")
         finally:
             self._set_sync(syncing=False, error=error, **done)
+
+    # ── the team's space (src/meetings/team_space.py) ───────────────────────
+    def _team_round(self, store, acct, cred, sync) -> dict:
+        """The team's half of a round: what the team is (asked when due), then
+        its sync. {"pulled", "pushed", "skipped"}; nothing in no team. A
+        refusal that is not about the team raises, as the own round's do."""
+        ts = _engine("team_space")
+        saved = store.settings().get(ts.KEY)
+        if isinstance(saved, dict) and saved.get("scope") not in (None, "", cred["scope"]):
+            self._forget_team(store, "another account's team")
+        team = self._team_check(store, cred)
+        for _ in range(2):
+            if not team:
+                return {}
+            client = acct.http_client(cred["server"], acct.SYNC_TIMEOUT_S)
+            try:
+                return sync.sync_with_hub(store, client=client, token=cred["token"], cursors_key=ts.CURSORS,
+                                          scope=f"{cred['scope']}#{team['id']}", space="team")
+            except sync.SyncError as e:
+                if e.status == 404 and e.code == "no_team":
+                    self._forget_team(store, "no longer in the team")
+                    return {}
+                if e.code != sync.TEAM_CHANGED:
+                    raise
+                self._forget_team(store, "in another team now")
+                team = self._team_check(store, cred, force=True)
+            finally:
+                client.close()
+        return {}
+
+    def _team_check(self, store, cred, force: bool = False) -> dict | None:
+        """The team as this computer knows it, asked of the service first
+        when it has not been for TEAM_EVERY_S (or for this account)."""
+        ts = _engine("team_space")
+        now = time.monotonic()
+        if force or self._team_scope != cred["scope"] or now - self._team_asked >= TEAM_EVERY_S:
+            self._team_asked, self._team_scope = now, cred["scope"]
+            got = _account().team_get()
+            if got.get("ok"):
+                self._take_team(store, got.get("team"), cred["scope"])
+            elif got.get("reason") in ("no_teams", "no_team"):
+                self._take_team(store, None, cred["scope"])
+        return ts.current(store)
+
+    def _take_team(self, store, team, scope: str) -> None:
+        """What the service said the team is: kept, and the team's copy here
+        forgotten when the person is in no team now or in another one."""
+        ts = _engine("team_space")
+        old, new = ts.current(store), ts.from_service(team)
+        if old and (new is None or new["id"] != old["id"]):
+            self._forget_team(store, "no longer in the team" if new is None else "in another team now")
+        if new is None and old is None:
+            if store.settings().get(ts.KEY) is not None:
+                ts.remember(store, None)
+            return
+        if new is not None:
+            ts.remember(store, {**new, "scope": scope})
+            if old is None or old != {k: new[k] for k in old}:
+                self._on_change()
+
+    def _forget_team(self, store, why: str) -> None:
+        ts = _engine("team_space")
+        had = ts.current(store) is not None
+        done = ts.forget(store)
+        if had or done["dropped"] or done["kept"]:
+            self._log(f"[team] the team's copy here was forgotten ({why}): {done['dropped']} gone, "
+                      f"{done['kept']} kept as your own")
+            self._on_change()
+
+    def forget_team(self) -> None:
+        """Forget the team's copy on this computer (the person left it, was
+        taken out of it, or deleted their account). Never raises."""
+        try:
+            if self._service is not None:
+                self._forget_team(self._service.store, "no longer in the team")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[team] not forgotten: {type(e).__name__}")
+
+    def team_changed(self, team) -> None:
+        """Settings, Account changed the team (made, joined, renamed, left,
+        "New recordings go to"): `team` is the service's answer's `team`.
+        Kept at once; the caller has the meetings sync soon (sync_soon).
+        Never raises."""
+        try:
+            svc = self._svc()
+            cred = _account().sync_credentials()
+            self._take_team(svc.store, team, cred["scope"] if cred else "")
+            self._team_asked, self._team_scope = time.monotonic(), cred["scope"] if cred else ""
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[team] not taken: {type(e).__name__}")
+
+    def sync_soon(self) -> None:
+        """A round soon, in the background, when signed in. Never raises."""
+        try:
+            if self._service is not None and _account().sync_credentials():
+                self._service.sync_soon()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def team(self) -> dict | None:
+        """The team as this computer knows it (team_space.current), or None."""
+        try:
+            return _engine("team_space").current(self._svc().store)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def move_meeting(self, note_id: str, into_team: bool) -> dict:
+        """Move one of the person's meetings into the team, or take one they
+        added back out. The service copies it under a new id and leaves a
+        deletion where it was (docs/TEAMS.md); here what this computer has of
+        it goes up first, its audio goes with it to the new id, and the new
+        one is brought down. {"ok", "id"} or {"ok": False, "error"}."""
+        svc = self._svc()
+        store, ts = svc.store, _engine("team_space")
+        team = ts.current(store)
+        if not team:
+            return {"ok": False, "error": NOT_IN_TEAM}
+        note = store.get_note(note_id) if isinstance(note_id, str) else None
+        if not note or note["deleted"]:
+            return {"ok": False, "error": "That meeting no longer exists."}
+        if (note.get("space") == "team") == bool(into_team):
+            return {"ok": False, "error": "It is there already."}
+        if not into_team and not (team["me_id"] and note.get("added_by_id") == team["me_id"]):
+            return {"ok": False, "error": "Only the person who added a meeting can take it back."}
+        st = svc.state() or {}
+        if note.get("status") in ("recording", "processing") or (st.get("recording") and st.get("note_id") == note_id):
+            return {"ok": False, "error": MOVE_BUSY}
+        acct = _account()
+        if not acct.sync_credentials():
+            return {"ok": False, "error": acct.NOT_SIGNED_IN}
+        if not svc.sync_now():                         # what this computer has of it, there first
+            return {"ok": False, "error": SYNC_BUSY}
+        if self.sync_state()["error"]:
+            return {"ok": False, "error": self.sync_state()["error"]}
+        moved = acct.team_move(note_id, bool(into_team))
+        if not moved.get("ok"):
+            if moved.get("reason") == "no_team":
+                self._forget_team(store, "no longer in the team")
+            return {"ok": False, "error": moved.get("error") or acct.FAILED}
+        new = moved["id"]
+        store.move_audio(note_id, new)
+        store.drop_note(note_id)                       # it lives on as `new`; the service left a deletion
+        self._log(f"[team] meeting moved {'into the team' if into_team else 'back to your own'}")
+        svc.sync_now()                                 # brings the new one here
+        self._on_change()
+        return {"ok": True, "id": new}
 
     def start_sync(self, every_s: float = SYNC_EVERY_S) -> None:
         """Signed in: sync now and every couple of minutes from here on.
@@ -413,18 +574,21 @@ class MeetingsController:
                 from src.meetings import note_templates
             except ImportError:
                 from meetings import note_templates
+            # In a team, "New recordings go to" may say the team's space.
+            space, by, by_id = _engine("team_space").recording_space(svc.store)
+            into = {"space": space, "added_by": by, "added_by_id": by_id} if space else {}
             if ai_app:
                 try:
                     from src.meetings import ai_chat
                 except ImportError:
                     from meetings import ai_chat
-                note = svc.start_recording(template_id=ai_chat.TEMPLATE_ID)
+                note = svc.start_recording(template_id=ai_chat.TEMPLATE_ID, **into)
                 try:
                     ai_chat.begin(svc.store, note["id"], ai_app)
                 except Exception as e:  # noqa: BLE001 - the recording goes on as a plain meeting
                     self._log(f"[meetings] AI chat not named: {type(e).__name__}")
             else:
-                note = svc.start_recording(template_id=note_templates.default_id(svc.store))
+                note = svc.start_recording(template_id=note_templates.default_id(svc.store), **into)
         except Exception as e:  # noqa: BLE001 — a plain sentence for the person, the type for the log
             self._log(f"[meetings] start failed: {type(e).__name__}: {e}")
             return {"ok": False, "error": str(e) or "The recording couldn't start.", **self.state()}

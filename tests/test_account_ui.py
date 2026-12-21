@@ -82,7 +82,7 @@ def test_the_section_follows_the_settings_look():
     assert "—" not in sec and "–" not in sec
     ids = re.findall(r'id="(\w+)"', sec)
     assert len(ids) == len(set(ids))
-    page = read("account.js")
+    page = read("account.js") + read("team.js")       # (the Team part is team.js's)
     named = set(re.findall(r'(?:for|aria-describedby|aria-labelledby|aria-controls)="(\w+)"', sec))
     # The sign-in fields are reached by their ending: the same flow runs here
     # ('acct' + 'Email') and on setup's last screen ('obAcct' + 'Email').

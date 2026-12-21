@@ -533,8 +533,11 @@ class Service:
         self._retry_loop.start()
 
     # ── recording ───────────────────────────────────────────────────────────
-    def start_recording(self, note_id: str | None = None, template_id: str | None = None) -> dict:
-        """Start a new note, or resume an existing one (new audio continues its transcript)."""
+    def start_recording(self, note_id: str | None = None, template_id: str | None = None,
+                        space: str = "", added_by: str = "", added_by_id: str = "") -> dict:
+        """Start a new note, or resume an existing one (new audio continues its transcript).
+        A new note is made in `space` ("team": the person's team, added by
+        `added_by`), and stays there; one resumed stays where it is."""
         if self.recorder.state()["recording"]:
             raise RuntimeError("Already recording.")
         if note_id:
@@ -542,7 +545,8 @@ class Service:
             if not note or note["deleted"]:
                 raise KeyError(note_id)
         else:
-            note = self.store.create_note(template_id=template_id or "general")
+            note = self.store.create_note(template_id=template_id or "general", space=space,
+                                          added_by=added_by, added_by_id=added_by_id)
         try:
             self.recorder.start(note["id"])
         except Exception:

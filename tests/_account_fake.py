@@ -34,6 +34,14 @@ Billing is opt-in, so that every other test meets a service from before it:
 and `POST /account/billing/checkout` and `/account/billing/portal` answer the
 payment provider's page for it (`checkout_url`, `portal_url`), or one of
 `billing_refusals`.
+
+Team spaces (the service's docs/TEAMS.md) are opt-in too: `has_teams = True`
+answers /api/team and its routes, `space=team` on sync (the team's own rows,
+with `added_by` on each note, and 404 `no_team` for someone in no team),
+moves between the spaces (new ids, a tombstone left behind), and
+`POST /api/live/{id}` (kept in `live_posts`) and `GET /api/live?space=team`
+(`team_live`). Without it, every /api/team route is 404 "Not found." as on a
+service from before teams.
 """
 from __future__ import annotations
 
@@ -139,6 +147,14 @@ class FakeAccountServer:
         self.vocab: dict[str, dict] = {}         # user id -> {"rev", "entries": {key: entry}}
         self.vocab_status: int | None = None
         self.vocab_puts: list[dict] = []         # each PUT's body
+        # Team spaces
+        self.has_teams = False
+        self.teams: dict[str, dict] = {}         # team id -> {"id", "name", "owner", "created_at"}
+        self.members: dict[str, dict] = {}       # user id -> {"team_id", "role", "name", "new_recordings", "joined_at", "email"}
+        self.invites: dict[tuple, dict] = {}     # (team id, email) -> {"invited_by", "created_at"}
+        self.added: dict[str, dict] = {}         # team id -> {note id: {"id", "name"}}
+        self.live_posts: list[dict] = []         # POST /api/live/{id}: {"user", "id", "body", "query"}
+        self.team_live: list[dict] = []          # what GET /api/live?space=team lists
 
     def give_plus(self, email: str, until: str | None = None) -> None:
         """What the owner does by hand: this account has Plus (until `until`)."""
@@ -236,6 +252,203 @@ class FakeAccountServer:
 
     def calls(self, method: str, path: str) -> list[Seen]:
         return [r for r in self.requests if r.method == method and r.path == path]
+
+    # ── team spaces ─────────────────────────────────────────────────────────
+    def team_of(self, user: str) -> dict | None:
+        m = self.members.get(user)
+        return self.teams.get(m["team_id"]) if m else None
+
+    def team_key(self, team_id: str) -> str:
+        """The team's rows live beside the users', under this key."""
+        return "team:" + team_id
+
+    def team_notes(self, team_id: str) -> dict:
+        return {key[1]: row for key, (_, row) in self.rows.get(self.team_key(team_id), {}).items()
+                if key[0] == "notes"}
+
+    def make_team(self, email: str, name: str, your_name: str = "") -> str:
+        """What POST /api/team does, for a test to set up directly."""
+        user = self.users[email]
+        tid = secrets.token_hex(16)
+        self.teams[tid] = {"id": tid, "name": name, "owner": user, "created_at": _now()}
+        self.members[user] = {"team_id": tid, "role": "owner", "name": your_name or email.split("@")[0],
+                              "new_recordings": "me", "joined_at": _now(), "email": email}
+        return tid
+
+    def add_member(self, team_id: str, email: str, your_name: str = "") -> None:
+        user = self.users[email]
+        self.members[user] = {"team_id": team_id, "role": "member", "name": your_name or email.split("@")[0],
+                              "new_recordings": "me", "joined_at": _now(), "email": email}
+        self.invites.pop((team_id, email), None)
+
+    def _team_view(self, user: str, email: str) -> dict:
+        team = self.team_of(user)
+        invites = [{"team_id": tid, "team_name": self.teams[tid]["name"],
+                    "invited_by": next((m["name"] for u, m in self.members.items()
+                                        if u == v["invited_by"]), ""), "invited_at": v["created_at"]}
+                   for (tid, e), v in self.invites.items() if e == email and tid in self.teams]
+        if team is None:
+            return {"team": None, "invites": invites}
+        me = self.members[user]
+        members = [{"user_id": u, "name": m["name"], "email": m["email"], "role": m["role"],
+                    "joined_at": m["joined_at"], "you": u == user}
+                   for u, m in self.members.items() if m["team_id"] == team["id"]]
+        invited = [{"email": e, "invited_at": v["created_at"]} for (tid, e), v in self.invites.items()
+                   if tid == team["id"]]
+        return {"team": {"id": team["id"], "name": team["name"], "role": me["role"],
+                         "created_at": team["created_at"],
+                         "you": {"user_id": user, "name": me["name"], "new_recordings": me["new_recordings"]},
+                         "members": members, "invited": invited, "max_members": 10},
+                "invites": invites}
+
+    def _no_team(self) -> httpx.Response:
+        return self._json(404, {"code": "no_team", "detail": "You are not in a team."})
+
+    def _sync_owner(self, user: str, request: httpx.Request):
+        """Whose rows a sync request is for: (key, team or None), or a refusal."""
+        space = request.url.params.get("space", "")
+        if space in ("", "own", "mine", "me"):
+            return user, None
+        if space != "team":
+            return self._refuse(400, "space must be own or team."), None
+        team = self.team_of(user) if self.has_teams else None
+        if team is None:
+            return self._no_team(), None
+        return self.team_key(team["id"]), team
+
+    def _live_elsewhere(self, user: str, team: dict | None, ids) -> list:
+        """Notes live in the person's other space (a meeting is in one space only)."""
+        mine_team = self.team_of(user) if self.has_teams else None
+        if mine_team is None:
+            return []
+        other = self.rows.get(user if team is not None else self.team_key(mine_team["id"]), {})
+        return sorted(i for i in ids if ("notes", i) in other and not other[("notes", i)][1].get("deleted"))
+
+    def _move(self, user: str, note_id: str, into_team: bool) -> httpx.Response:
+        team = self.team_of(user)
+        if team is None:
+            return self._no_team()
+        src, dst = (user, self.team_key(team["id"])) if into_team else (self.team_key(team["id"]), user)
+        have = self.rows.get(src, {}).get(("notes", note_id))
+        if have is None or have[1].get("deleted"):
+            return self._refuse(404, "That meeting isn't there.")
+        if not into_team:
+            by = self.added.get(team["id"], {}).get(note_id) or {}
+            if by.get("id") != user:
+                return self._json(409, {"code": "not_added_by_you",
+                                        "detail": "Only the person who added a meeting can take it back out."})
+        if have[1].get("status") in ("recording", "processing"):
+            return self._json(409, {"code": "busy", "detail": "Wait until it is ready."})
+        new = secrets.token_hex(16)
+        row = json.loads(json.dumps(have[1]))
+        row["id"] = new
+        moment = datetime.now(timezone.utc).isoformat(timespec="milliseconds")   # as the service stamps a move
+        row["updated_at"] = moment
+        row["sessions"] = [{**x, "id": secrets.token_hex(16), "note_id": new} for x in row.get("sessions", [])]
+        row["segments"] = [{**x, "id": secrets.token_hex(16), "note_id": new} for x in row.get("segments", [])]
+        row["folder_id"] = None
+        row.pop("added_by", None)
+        self._put(dst, "notes", row)
+        gone = {"id": note_id, "title": "", "title_locked": 0, "my_notes": "", "summary": "",
+                "template_id": "general", "folder_id": None, "status": "ready", "error": "", "duration_s": 0,
+                "created_at": have[1]["created_at"], "updated_at": moment, "deleted": 1,
+                "sessions": [], "segments": []}
+        self._put(src, "notes", gone)
+        if into_team:
+            self.added.setdefault(team["id"], {})[new] = {"id": user, "name": self.members[user]["name"]}
+        return self._json(200, {"id": new, "from": note_id, "space": "team" if into_team else "own"})
+
+    def _put(self, key: str, kind: str, row: dict) -> None:
+        self.seq[key] = self.seq.get(key, 0) + 1
+        self.rows.setdefault(key, {})[(kind, row["id"])] = (self.seq[key], row)
+
+    def _teams_route(self, method: str, path: str, body: dict, user: str, email: str, request):
+        """The /api/team routes, or None for a path that is not one."""
+        team = self.team_of(user)
+        view = lambda: self._json(200, self._team_view(user, email))   # noqa: E731
+        if path == "/api/team":
+            if method == "GET":
+                return view()
+            if method == "POST":
+                if team is not None:
+                    return self._json(409, {"code": "already_in_team", "detail": "You are in a team already."})
+                name = " ".join(str(body.get("name") or "").split())
+                if not name:
+                    return self._json(400, {"code": "bad_name", "detail": "Give the team a name."})
+                self.make_team(email, name, str(body.get("your_name") or ""))
+                return view()
+            if team is None:
+                return self._no_team()
+            if self.members[user]["role"] != "owner":
+                return self._json(409, {"code": "owner_only", "detail": "Only the team's owner can do that."})
+            if method == "PATCH":
+                team["name"] = " ".join(str(body.get("name") or "").split()) or team["name"]
+                return view()
+            if method == "DELETE":
+                if body.get("confirm") != "DELETE":
+                    return self._json(409, {"code": "confirm_required", "meetings": len(self.team_notes(team["id"])),
+                                            "members": 1, "detail": "This deletes the team for everyone."})
+                for u in [u for u, m in self.members.items() if m["team_id"] == team["id"]]:
+                    del self.members[u]
+                del self.teams[team["id"]]
+                return self._json(200, {"deleted": True})
+        if path == "/api/team/invites":
+            if team is None:
+                return self._no_team()
+            if self.members[user]["role"] != "owner":
+                return self._json(409, {"code": "owner_only", "detail": "Only the team's owner can invite."})
+            if method == "POST":
+                address = str(body.get("email") or "").strip().lower()
+                if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
+                    return self._json(400, {"code": "bad_email", "detail": "That is not an email address."})
+                self.invites[(team["id"], address)] = {"invited_by": user, "created_at": _now()}
+                return view()
+            if method == "DELETE":
+                if self.invites.pop((team["id"], request.url.params.get("email", "")), None) is None:
+                    return self._refuse(404, "No invitation is waiting for that address.")
+                return view()
+        if path == "/api/team/join" and method == "POST":
+            tid = str(body.get("team_id") or "")
+            if (tid, email) not in self.invites:
+                return self._json(404, {"code": "no_invite", "detail": "That invitation isn't there any more."})
+            if team is not None:
+                return self._json(409, {"code": "already_in_team", "detail": "You are in a team already."})
+            self.add_member(tid, email, str(body.get("your_name") or ""))
+            return view()
+        if path == "/api/team/decline" and method == "POST":
+            self.invites.pop((str(body.get("team_id") or ""), email), None)
+            return self._json(200, {"ok": True})
+        if path == "/api/team/me" and method == "PUT":
+            if team is None:
+                return self._no_team()
+            if "new_recordings" in body:
+                if body["new_recordings"] not in ("me", "team"):
+                    return self._json(400, {"code": "bad_value", "detail": "new_recordings is me or team."})
+                self.members[user]["new_recordings"] = body["new_recordings"]
+            if "name" in body:
+                self.members[user]["name"] = str(body["name"])
+            return view()
+        m = re.fullmatch(r"/api/team/members/([0-9a-f]+)", path)
+        if m and method == "DELETE":
+            if team is None:
+                return self._no_team()
+            if self.members[user]["role"] != "owner":
+                return self._json(409, {"code": "owner_only", "detail": "Only the team's owner can remove someone."})
+            if m.group(1) not in self.members or self.members[m.group(1)]["team_id"] != team["id"]:
+                return self._json(404, {"code": "not_member", "detail": "They aren't in the team."})
+            del self.members[m.group(1)]
+            return view()
+        if path == "/api/team/leave" and method == "POST":
+            if team is None:
+                return self._no_team()
+            if sum(1 for x in self.members.values() if x["team_id"] == team["id"]) == 1:
+                return self._json(409, {"code": "last_member", "detail": "You are the only one in the team: delete it instead."})
+            del self.members[user]
+            return self._json(200, {"left": True})
+        m = re.fullmatch(r"/api/team/meetings/([A-Za-z0-9_-]+)/(add|take-back)", path)
+        if m and method == "POST":
+            return self._move(user, m.group(1), m.group(2) == "add")
+        return None
 
     # ── the routes ──────────────────────────────────────────────────────────
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -446,12 +659,45 @@ class FakeAccountServer:
                 self.connectors.pop(user, None)
                 return self._json(200, {"exists": False, "created_at": None, "last_used_at": None})
 
+        if path.startswith("/api/team"):
+            if not self.has_teams:
+                return self._refuse(404, "Not Found")
+            answer = self._teams_route(method, path, body, user, session["email"], request)
+            if answer is not None:
+                return answer
+
+        if path.startswith("/api/live") and self.has_teams:
+            m = re.fullmatch(r"/api/live/([0-9a-f]{32})", path)
+            if m and method == "POST":
+                if body.get("space") == "team" and self.team_of(user) is None:
+                    return self._no_team()
+                self.live_posts.append({"user": user, "id": m.group(1), "body": body})
+                return self._json(200, {"ok": True, "words": True, "lines": len(body.get("lines") or []),
+                                        **({"space": "team"} if body.get("space") == "team" else {})})
+            if path == "/api/live" and method == "GET":
+                if request.url.params.get("space") == "team":
+                    if self.team_of(user) is None:
+                        return self._no_team()
+                    return self._json(200, {"meetings": [dict(x, mine=(x.get("by") or {}).get("id") == user)
+                                                         for x in self.team_live], "space": "team"})
+                return self._json(200, {"meetings": []})
+
         if path == "/api/sync/changes" and method == "GET":
             if self.hold is not None:
                 self.hold.wait(10)
             if self.sync_too_many:
                 return self._refuse(429, "Too many requests.", headers={"Retry-After": "30"})
-            return self._json(200, self._changes(user, request.url.params.get("since", "")))
+            owner, team = self._sync_owner(user, request) if self.has_teams else (user, None)
+            if isinstance(owner, httpx.Response):
+                return owner
+            out = self._changes(owner, request.url.params.get("since", ""))
+            if team is not None:
+                names = {u: m["name"] for u, m in self.members.items()}
+                for n in out["notes"]:
+                    by = self.added.get(team["id"], {}).get(n["id"])
+                    n["added_by"] = {"id": by["id"], "name": names.get(by["id"], by["name"])} if by else None
+                out["space"], out["team_id"] = "team", team["id"]
+            return self._json(200, out)
 
         if path == "/api/sync/push" and method == "POST":
             if self.sync_too_many:
@@ -467,9 +713,25 @@ class FakeAccountServer:
             if self.over_allowance:
                 return self._refuse(402, "Your account's storage is full. Delete some notes to make room.",
                                     "storage_cap")
+            owner, team = self._sync_owner(user, request) if self.has_teams else (user, None)
+            if isinstance(owner, httpx.Response):
+                return owner
             self.pushes += 1
             self.accepted_sizes.append(len(request.content))
-            return self._json(200, {"applied": self._merge(user, body)})
+            skipped = self._live_elsewhere(user, team, [n["id"] for n in body.get("notes", []) if not n.get("deleted")])
+            if skipped:
+                body = {**body, "notes": [n for n in body.get("notes", []) if n["id"] not in skipped]}
+            if team is not None:
+                held = {k[1] for k in self.rows.get(owner, {}) if k[0] == "notes"}
+                for n in body.get("notes", []):
+                    if n["id"] not in held:
+                        self.added.setdefault(team["id"], {})[n["id"]] = {"id": user, "name": self.members[user]["name"]}
+            done = {"applied": self._merge(owner, body)}
+            if team is not None:
+                done["space"] = "team"
+            if skipped:
+                done["skipped"] = skipped
+            return self._json(200, done)
 
         if path == "/api/vocab" and method in ("GET", "PUT"):
             if self.vocab_status is not None:

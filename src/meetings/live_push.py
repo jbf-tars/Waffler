@@ -34,6 +34,13 @@ same meeting is still the one recording; the DELETE `finished` follows.
 Only new or changed lines are sent. The service answers how many lines it
 holds: fewer than were sent (it restarted) and every line goes again.
 
+A meeting being recorded into the person's team (team_space.py) says so:
+every round carries `"space": "team"`, so the whole team sees "Recording now:
+<name>". The service answering 404 `no_team` means the person is no longer in
+the team: `on_no_team` is called (the controller forgets the team's copy, and
+the meeting being recorded becomes the person's own), and the next round goes
+without the space.
+
 `LivePusher.tick()` does one round and never raises; `run()` calls it every
 `every_s` on a thread of its own, so a recording never waits on it.
 """
@@ -94,9 +101,10 @@ class LivePusher:
     it could not be sent; None when this computer is not signed in."""
 
     def __init__(self, store, state, send, clock=time.monotonic, log=lambda msg: None,
-                 stop=None, device=None):
+                 stop=None, device=None, on_no_team=None):
         self.store, self.state, self.send, self.clock, self.log = store, state, send, clock, log
         self.stop = stop                      # the controller's Stop, for "stop" from another device
+        self.on_no_team = on_no_team          # the service says the person is in no team now
         self.device = _clean_name(device) if device else None   # None: device_name(), when first needed
         self._stop_for: str | None = None     # a meeting the account asked to stop
         self._present: set[str] = set()       # meetings the account was told are recording (with words or without)
@@ -160,8 +168,11 @@ class LivePusher:
     def _presence(self, note: dict, st: dict) -> dict:
         if self.device is None:
             self.device = device_name()
-        return {"source": "desktop", "device": self.device, "started_at": note.get("created_at"),
-                "state": "recording", "elapsed_s": min(float(st.get("note_elapsed_s") or 0), 48 * 3600.0)}
+        out = {"source": "desktop", "device": self.device, "started_at": note.get("created_at"),
+               "state": "recording", "elapsed_s": min(float(st.get("note_elapsed_s") or 0), 48 * 3600.0)}
+        if note.get("space") == "team":
+            out["space"] = "team"             # live for the whole team
+        return out
 
     def _answered(self, mid: str, data) -> None:
         if isinstance(data, dict) and data.get("stop") is True:
@@ -235,7 +246,15 @@ class LivePusher:
 
     def _refused(self, mid: str, live, status: int, data, wait) -> None:
         code = data.get("code") if isinstance(data, dict) else None
-        if status == 409 and code == "no_connector":
+        if status == 404 and code == "no_team":
+            self._live.pop(mid, None)
+            self.log("[live] the service says you are no longer in the team")
+            if self.on_no_team is not None:
+                try:
+                    self.on_no_team()                  # the meeting becomes the person's own; next round says so
+                except Exception:  # noqa: BLE001
+                    pass
+        elif status == 409 and code == "no_connector":
             self._words_after = self.clock() + NO_CONNECTOR_WAIT_S   # an older service: presence only is refused too, quietly
             self._live.pop(mid, None)
         elif status == 413 and live is not None:

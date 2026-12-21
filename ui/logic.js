@@ -3678,6 +3678,71 @@
     return null;
   }
 
+  // ── Team spaces (ui/team.js; Api.account_team) ──────────────────────────
+  // What the Team part of Settings, Account shows, from the last answer about
+  // the team ({ok, team, invites} or a refusal): 'hidden' when the account's
+  // service has no teams yet (nothing about teams is shown at all), 'error'
+  // when it could not be asked, 'none' for someone in no team, 'team' for
+  // someone in one. Names come from the service and are set as text.
+  function teamView(answer) {
+    if (!answer) return { state: 'loading' };
+    if (!answer.ok) {
+      if (answer.reason === 'no_teams' || answer.reason === 'unavailable' || answer.reason === 'signed_out') return { state: 'hidden' };
+      return { state: 'error', text: answer.error || 'That didn’t work. Try again.' };
+    }
+    const invites = Array.isArray(answer.invites) ? answer.invites : [];
+    const t = answer.team;
+    if (!t) return { state: 'none', invites };
+    const owner = t.role === 'owner';
+    const members = Array.isArray(t.members) ? t.members : [];
+    const invited = Array.isArray(t.invited) ? t.invited : [];
+    const room = (t.max_members || 10) - members.length - invited.length;
+    return {
+      state: 'team', name: t.name, owner, members, invited,
+      line: teamMembersLine(members.length, invited.length),
+      canInvite: owner && room > 0,
+      full: owner && room <= 0,
+      newRecordings: t.you && t.you.new_recordings === 'team' ? 'team' : 'me',
+      alone: members.length <= 1,
+    };
+  }
+
+  function teamMembersLine(people, waiting) {
+    const p = people === 1 ? '1 person' : people + ' people';
+    return p + (waiting ? ', ' + (waiting === 1 ? '1 invitation waiting' : waiting + ' invitations waiting') : '') + '.';
+  }
+
+  // A member's second line: their address, and what they are.
+  function teamMemberLine(m) {
+    const role = m.role === 'owner' ? 'Owner' : '';
+    return [role, m.email].filter(Boolean).join(' · ');
+  }
+
+  // "New recordings go to": its two choices, the team by its name.
+  function teamRecordingChoices(name) {
+    return [{ value: 'me', label: 'Me' }, { value: 'team', label: name || 'My team' }];
+  }
+
+  // What is asked once before something about the team is undone.
+  function teamConfirm(kind, name, team) {
+    if (kind === 'remove') {
+      return { title: 'Remove ' + (name || 'them') + ' from ' + (team || 'the team') + '?',
+               desc: 'They stop seeing the team’s meetings at once. Meetings they added stay with the team.',
+               yes: 'Remove', no: 'Keep them' };
+    }
+    if (kind === 'leave') {
+      return { title: 'Leave ' + (team || 'the team') + '?',
+               desc: 'Its meetings leave this computer. Meetings you added stay with the team.',
+               yes: 'Leave', no: 'Stay' };
+    }
+    if (kind === 'delete') {
+      return { title: 'Delete ' + (team || 'the team') + '?',
+               desc: 'Its meetings are deleted for good, for everyone in it. Your own meetings are not touched. This can’t be undone.',
+               yes: 'Delete the team', no: 'Keep it' };
+    }
+    return null;
+  }
+
   // The Claude row: what it says and which buttons it offers. `link` is the
   // link made a moment ago, which the window holds only until it is closed;
   // the service shows a link once, so an older one can only be replaced.
@@ -3842,6 +3907,7 @@
     accountView, accountDigits, accountCode, accountCodeReady, accountCodeLabel, accountCodeExample, accountBadCode, accountAgo, accountSyncLine, accountDeviceLine, accountClaudeView,
     ACCOUNT_RESEND_S, accountCodeLine, accountResendView, accountSignedInLine,
     accountSetupOffered, accountOfferView, accountDeleteStep, accountDeleteReady, accountConfirm,
+    teamView, teamMembersLine, teamMemberLine, teamRecordingChoices, teamConfirm,
     blockStrayDrops, granolaView, granolaEntryPlace, GRANOLA_WAIT_MS,
     maskKey, withSavedKey, keyEmptyLine, decoderView,
   };

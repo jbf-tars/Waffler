@@ -1303,7 +1303,7 @@ def _account_call(what: str, *args, sync: bool = False) -> dict:
         out = getattr(_account_mod(), what)(*args)
         if not out.get("ok"):
             _log_to_file(f"[account] {what}: refused ({out.get('reason') or 'failed'})")
-        elif what not in ("status", "devices", "connector"):
+        elif what not in ("status", "devices", "connector", "team_get"):
             _log_to_file(f"[account] {what}: ok")
         if sync and out.get("ok"):
             out["sync"] = _account_sync_state()
@@ -1599,6 +1599,8 @@ class Api:
                 if _meetings is not None:
                     _meetings.account_signed_out()
                 out["sync"] = _account_sync_state()
+                if _meetings is not None and hasattr(_meetings, "forget_team"):
+                    _meetings.forget_team()        # the account left its team as it went
         except Exception as e:  # noqa: BLE001
             _log_to_file(f"[account] delete_account: {type(e).__name__}")
         return out
@@ -1641,6 +1643,43 @@ class Api:
         cancel): the browser opens on the payment provider's page for it. As
         account_checkout."""
         return _account_call("manage")
+
+    # Team spaces (src/account.py team_*; the page is ui/team.js). Every
+    # action answers {"ok", "team", "invites"} (or a refusal): `team` is None
+    # for someone in no team. What the service says the team is, is passed to
+    # the meetings (src/meetings_ctl.py team_changed), which keep its meetings
+    # beside the person's own and forget them when the person leaves.
+    _TEAM_ACTIONS = {"get": "team_get", "create": "team_create", "rename": "team_rename",
+                     "delete": "team_delete", "invite": "team_invite", "cancel_invite": "team_cancel_invite",
+                     "join": "team_join", "decline": "team_decline", "set": "team_set",
+                     "remove": "team_remove", "leave": "team_leave"}
+
+    def account_team(self, action: str = "get", args=None) -> dict:
+        """One team action from Settings, Account: "get", "create" {name,
+        your_name}, "rename" {name}, "delete" {confirm}, "invite" {email},
+        "cancel_invite" {email}, "join" {team_id, your_name}, "decline"
+        {team_id}, "set" {new_recordings, name}, "remove" {user_id}, "leave".
+        Never raises; the log gets the action and the outcome as words."""
+        what = self._TEAM_ACTIONS.get(str(action or ""))
+        if not what:
+            return {"ok": False, "error": "That didn't work. Try again.", "reason": "failed"}
+        args = args if isinstance(args, dict) else {}
+        keys = {"team_create": ("name", "your_name"), "team_rename": ("name",), "team_delete": ("confirm",),
+                "team_invite": ("email",), "team_cancel_invite": ("email",), "team_join": ("team_id", "your_name"),
+                "team_decline": ("team_id",), "team_set": ("new_recordings", "name"),
+                "team_remove": ("user_id",)}.get(what, ())
+        out = _account_call(what, *[args.get(k) for k in keys])
+        try:
+            if out.get("ok") and "team" in out:
+                meetings = _get_meetings()
+                meetings.team_changed(out["team"])
+                if what != "team_get":
+                    meetings.sync_soon()
+            elif out.get("reason") == "no_team" and _meetings is not None:
+                _meetings.forget_team()
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[account] team not passed on: {type(e).__name__}")
+        return out
 
     def account_sync_now(self) -> dict:
         """Sync the meetings with the account now, and wait for it:

@@ -37,6 +37,7 @@ ALLOWED = frozenset({
     "account_start",
     "account_status",
     "account_sync_now",
+    "account_team",
     "account_verify",
     "answer_everyday_sound",
     "answer_vocab_review",
