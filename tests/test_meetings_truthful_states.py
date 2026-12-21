@@ -163,7 +163,7 @@ def test_a_dead_microphone_is_said_out_loud_once_a_recording(monkeypatch):
     def run(seconds):
         for _ in range(seconds):
             now[0] += 1
-            ctl.bar_hearing()
+            ctl._say_deaf_mic(ctl.hearing())
     run(10)
     assert not said
     run(10)
@@ -178,6 +178,30 @@ def test_a_dead_microphone_is_said_out_loud_once_a_recording(monkeypatch):
     svc.n, svc.sources = 3, ["system"]
     run(1)
     assert len(said) == 2, "one that never opened is said at once"
+
+
+def test_the_microphone_is_watched_without_the_meeting_bar(monkeypatch):
+    """The bar is on the Mac only: on Windows starting the recording is enough."""
+    import meetings.hearing as hearing
+    import meetings.recorder as recorder
+    import meetings_ctl
+    isolate(monkeypatch)
+    monkeypatch.setattr(hearing, "DEAD_MIC_S", 1.0)
+    monkeypatch.setattr(hearing, "_shared", hearing.Hearing())
+    monkeypatch.setattr(meetings_ctl, "MIC_LOOK_S", 0.1)
+    monkeypatch.setattr(meetings_ctl, "_engine", lambda name: {"hearing": hearing, "recorder": recorder}[name])
+    svc = Service(store=Store(), source_factory=lambda s: [Silent("mic", per_pull=0.2)], transcribe_backend=_backend())
+    ctl = meetings_ctl.MeetingsController()
+    said = []
+    ctl._service, ctl.on_deaf_mic = svc, lambda: said.append(1)
+    svc.start_recording()
+    try:
+        ctl.after_recording_start()
+        assert wait_for(lambda: said, timeout=10)
+        assert said == [1]
+    finally:
+        svc.stop_recording()
+    assert wait_for(lambda: not ctl._mic_watch.is_alive(), timeout=10), "the watch ends with the recording"
 
 
 def test_a_microphone_dead_from_the_start_is_shown_within_seconds():

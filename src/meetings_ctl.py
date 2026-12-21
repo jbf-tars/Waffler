@@ -112,12 +112,16 @@ def dictations_material(history: list, question: str, limit_chars: int = 16000) 
             + "\n".join(chosen))
 
 
+MIC_LOOK_S = 1.0                # how often a recording's microphone is looked at (hearing.GAP_S is the longest gap)
+
+
 class MeetingsController:
     def __init__(self, log=lambda msg: None, on_change=lambda: None,
                  on_account_change=lambda: None):
         self._log = log
         self._on_change = on_change        # called when the list or the recording state changes
         self.on_deaf_mic = None            # called once in a recording whose microphone gives nothing (meeting_assist.attach)
+        self._mic_watch = None             # the thread that looks at the microphone while a meeting records
         self._deaf_said = None             # the recording it was said for
         self.on_no_words = None            # called when a meeting finished here has no words (meeting_assist.attach)
         self._on_account_change = on_account_change   # sync started, ended, or the account signed this computer out
@@ -511,15 +515,32 @@ class MeetingsController:
             return {}
 
     def bar_hearing(self) -> dict:
-        """The meeting bar's two meters and their states (hearing.bar). The
-        bar's clock asks several times a second while a meeting records, so a
-        microphone that gives nothing is noticed here."""
+        """The meeting bar's two meters and their states (hearing.bar)."""
         try:
-            heard = self.hearing()
-            self._say_deaf_mic(heard)
-            return _engine("hearing").bar(heard)
+            return _engine("hearing").bar(self.hearing())
         except Exception:  # noqa: BLE001
             return {}
+
+    def _listen_for_mic(self) -> None:
+        """While a meeting records, look at its microphone once a second, on
+        every computer (the meeting bar is on the Mac only). One at a time."""
+        with self._lock:
+            if self._mic_watch is not None and self._mic_watch.is_alive():
+                return
+
+            def run():
+                while True:
+                    try:
+                        heard = self.hearing()
+                        if not heard:
+                            return                      # finished
+                        self._say_deaf_mic(heard)
+                    except Exception as e:  # noqa: BLE001 - never at the recording's cost
+                        self._log(f"[meetings] microphone watch: {type(e).__name__}")
+                        return
+                    time.sleep(MIC_LOOK_S)
+            self._mic_watch = threading.Thread(target=run, daemon=True, name="meetings-mic-watch")
+            self._mic_watch.start()
 
     def _say_deaf_mic(self, heard: dict) -> None:
         """A microphone that could not be opened, or has given no sound at all
@@ -568,12 +589,15 @@ class MeetingsController:
                 except Exception:  # noqa: BLE001
                     pass
 
-    @staticmethod
-    def after_recording_start() -> None:
+    def after_recording_start(self) -> None:
         """The meeting's start is over, started or not: from now on whether
         it records says whether a check may start (src/preflight.py
         meeting_start_over), so a start that failed never holds a check
-        back. Never raises."""
+        back. Its microphone is looked at from here on. Never raises."""
+        try:
+            self._listen_for_mic()
+        except Exception:  # noqa: BLE001 - a recording never fails for this
+            pass
         for name in ("preflight", "src.preflight"):
             mod = sys.modules.get(name)
             if mod is not None:
