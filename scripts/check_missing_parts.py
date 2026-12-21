@@ -5,7 +5,7 @@ and says, for each: how much of it sounds like a voice, and, with --ask,
 what each way of asking gets back. Counts only: never a word that was said.
 
   python scripts/check_missing_parts.py                 every meeting with parts set aside
-  python scripts/check_missing_parts.py --note 5a400541 one meeting (the start of its id)
+  python scripts/check_missing_parts.py --note 0123abcd one meeting (the start of its id)
   python scripts/check_missing_parts.py --ask           also ask the transcriber this computer
                                                         already uses, three ways (a few pence of
                                                         a key at most; on this computer only when
