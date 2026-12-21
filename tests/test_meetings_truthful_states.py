@@ -138,6 +138,34 @@ def test_a_meeting_that_ends_with_no_words_is_said_at_once():
     assert [n["error"] for n in said] == [NO_SPEECH, NO_WORDS]
 
 
+def test_a_meeting_with_only_the_others_in_it_says_so():
+    import types
+    import meetings_ctl
+    store = Store()
+    ctl = meetings_ctl.MeetingsController()
+    ctl._service = types.SimpleNamespace(store=store)
+    said = []
+    ctl.on_no_voice = lambda note: said.append(note["id"])
+
+    def meeting(*lines):
+        note = store.create_note()
+        sessions = max(n for n, *_ in lines)
+        for n in range(1, sessions + 1):
+            store.start_session(note["id"])
+            store.add_segments(note["id"], [{"source": s, "start_s": a, "end_s": b, "text": "Words.", "session_n": n}
+                                            for k, s, a, b in lines if k == n])
+        ctl._say_no_words(store.get_note(note["id"]))
+        return note["id"]
+    theirs = meeting((1, "system", 0, 50), (1, "system", 50, 100))
+    assert said == [theirs]
+    meeting((1, "system", 0, 100), (1, "mic", 100, 101))
+    meeting((1, "system", 0, 20))
+    meeting((1, "mic", 0, 100))
+    assert said == [theirs], "you were heard, or the others hardly spoke"
+    added = meeting((1, "mic", 0, 100), (2, "system", 100, 200))
+    assert said == [theirs, added], "the part just recorded is what counts"
+
+
 def test_a_dead_microphone_is_said_out_loud_once_a_recording(monkeypatch):
     """17 Dec 2026: nothing from the microphone for a whole meeting, shown only as a colour on the bar."""
     import meetings.hearing as hearing

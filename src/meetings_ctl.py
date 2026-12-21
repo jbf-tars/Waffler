@@ -115,6 +115,9 @@ def dictations_material(history: list, question: str, limit_chars: int = 16000) 
 MIC_LOOK_S = 1.0                # how often a recording's microphone is looked at (hearing.GAP_S is the longest gap)
 
 
+ONLY_OTHERS_S = 60.0            # the others spoke at least this long before a voice that is missing is worth saying
+
+
 class MeetingsController:
     def __init__(self, log=lambda msg: None, on_change=lambda: None,
                  on_account_change=lambda: None):
@@ -123,6 +126,7 @@ class MeetingsController:
         self.on_deaf_mic = None            # called once in a recording whose microphone gives nothing (meeting_assist.attach)
         self._mic_watch = None             # the thread that looks at the microphone while a meeting records
         self._deaf_said = None             # the recording it was said for
+        self.on_no_voice = None            # called when a meeting finished here has only the others' words (the same)
         self.on_no_words = None            # called when a meeting finished here has no words (meeting_assist.attach)
         self._on_account_change = on_account_change   # sync started, ended, or the account signed this computer out
         self._sync = {"syncing": False, "last_synced_at": "", "error": ""}
@@ -701,6 +705,18 @@ class MeetingsController:
         finally:
             self._toggle_lock.release()
 
+    def _only_the_others(self, note_id: str) -> bool:
+        """Did the last recording of this meeting hear a real conversation
+        through the computer, and not one word through the microphone? A
+        microphone that gives only a faint hiss looks alive to every other
+        check (hearing.py), and the meeting has words, so nothing was said."""
+        db = self._service.store.db
+        n = db.execute("SELECT max(n) FROM sessions WHERE note_id=?", (note_id,)).fetchone()[0]
+        got = {r[0]: (r[1], r[2] or 0.0) for r in db.execute(
+            "SELECT source,count(*),sum(end_s-start_s) FROM segments WHERE note_id=? AND session_n=? GROUP BY source",
+            (note_id, n))}
+        return "mic" not in got and got.get("system", (0, 0.0))[1] >= ONLY_OTHERS_S
+
     def _say_no_words(self, note: dict | None) -> None:
         """A meeting that ended with no words is said at once, wherever the
         person is, never left to be found empty later. Never raises."""
@@ -709,6 +725,9 @@ class MeetingsController:
             if note and self.on_no_words and note.get("error") in (service.NO_SPEECH, service.NO_WORDS):
                 self._log(f"[meetings] no words in the recording ({note['id']})")
                 self.on_no_words(note)
+            elif note and self.on_no_voice and not note.get("error") and self._only_the_others(note["id"]):
+                self._log(f"[meetings] nothing from the microphone was written down ({note['id']})")
+                self.on_no_voice(note)
         except Exception as e:  # noqa: BLE001
             self._log(f"[meetings] no-words message: {type(e).__name__}")
 

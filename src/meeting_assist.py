@@ -558,6 +558,9 @@ def attach(controller, pipeline, read_settings, log=lambda msg: None, start: boo
         "meeting_deaf_mic", "Waffler can't hear your microphone",
         "This meeting is recording without your voice. Check you're not muted and the right microphone is chosen.",
         None, 20)
+    controller.on_no_voice = lambda note: show(
+        "meeting_no_voice", "Only the others were heard",
+        "Your voice isn't in that meeting. If you spoke, check your microphone before the next one.", None, 20)
     controller.on_no_words = lambda note: show(
         "meeting_no_words", "No words in that recording",
         "Check your microphone. Any audio is kept in Meetings.", None, 20)
