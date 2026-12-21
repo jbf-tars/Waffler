@@ -554,6 +554,10 @@ def attach(controller, pipeline, read_settings, log=lambda msg: None, start: boo
         except Exception:  # noqa: BLE001
             pass
 
+    controller.on_deaf_mic = lambda: show(
+        "meeting_deaf_mic", "Waffler can't hear your microphone",
+        "This meeting is recording without your voice. Check you're not muted and the right microphone is chosen.",
+        None, 20)
     controller.on_no_words = lambda note: show(
         "meeting_no_words", "No words in that recording",
         "Check your microphone. Any audio is kept in Meetings.", None, 20)

@@ -50,7 +50,7 @@ class Hearing:
 
     def read(self, state: dict | None, settings: dict | None = None, system_supported: bool = True) -> dict:
         """{"mic": {...}, "system": {...}} for this moment of the recording, each
-        {"state", "level", "quiet_s", "heard_s"}; {} when nothing records."""
+        {"state", "level", "quiet_s", "heard_s", "never"}; {} when nothing records."""
         state = state or {}
         if not state.get("recording"):
             with self._lock:
@@ -97,7 +97,8 @@ class Hearing:
                     what = "ok"
                 heard = self._heard_at.get(side)
                 out[side] = {"state": what, "level": round(level, 3), "quiet_s": round(quiet_s, 1),
-                             "heard_s": None if heard is None else round(now - heard, 1)}
+                             "heard_s": None if heard is None else round(now - heard, 1),
+                             "never": side not in self._gave_sound}     # no sound at all since it began
             return out
 
 

@@ -214,6 +214,8 @@ _REGISTRY = (
     Kind("meeting_chat_offer", INFO, hold_s=20),
     Kind("meeting_reminder", INFO, hold_s=60),
     Kind("meeting_finish_offer", INFO, hold_s=60),
+    # A meeting is recording and its microphone gives nothing (src/meetings_ctl.py), once a recording.
+    Kind("meeting_deaf_mic", ERROR, hold_s=20),
     # A meeting ended with no words in it (src/meetings_ctl.py): said at once.
     Kind("meeting_no_words", ERROR, hold_s=20),
     # Let them know (src/meeting_notice.py): "Tell them you're recording?"

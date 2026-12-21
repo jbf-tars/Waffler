@@ -138,6 +138,48 @@ def test_a_meeting_that_ends_with_no_words_is_said_at_once():
     assert [n["error"] for n in said] == [NO_SPEECH, NO_WORDS]
 
 
+def test_a_dead_microphone_is_said_out_loud_once_a_recording(monkeypatch):
+    """17 Dec 2026: nothing from the microphone for a whole meeting, shown only as a colour on the bar."""
+    import meetings.hearing as hearing
+    import meetings_ctl
+    now = [100.0]
+    monkeypatch.setattr(hearing, "_shared", hearing.Hearing(clock=lambda: now[0]))
+    monkeypatch.setattr(meetings_ctl, "_engine", lambda name: {"hearing": hearing}[name])
+
+    class Svc:
+        level, n, sources = 0.0, 1, ["mic", "system"]
+
+        class store:
+            settings = staticmethod(dict)
+
+        def state(self):
+            return {"recording": True, "note_id": "n", "session_n": self.n, "sources": self.sources,
+                    "levels": {"mic": self.level, "system": 0.5}}
+    logged, said = [], []
+    ctl = meetings_ctl.MeetingsController(log=logged.append)
+    ctl._service = svc = Svc()
+    ctl.on_deaf_mic = lambda: said.append(now[0])
+
+    def run(seconds):
+        for _ in range(seconds):
+            now[0] += 1
+            ctl.bar_hearing()
+    run(10)
+    assert not said
+    run(10)
+    assert len(said) == 1 and said[0] <= 117 and any("microphone" in line for line in logged)
+    run(120)
+    assert len(said) == 1, "once a recording"
+    svc.n, svc.level = 2, 0.5
+    run(30)
+    svc.level = 0.0
+    run(120)
+    assert len(said) == 1, "one that worked and went quiet is someone muted"
+    svc.n, svc.sources = 3, ["system"]
+    run(1)
+    assert len(said) == 2, "one that never opened is said at once"
+
+
 def test_a_microphone_dead_from_the_start_is_shown_within_seconds():
     from meetings.hearing import Hearing
     now = [100.0]

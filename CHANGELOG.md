@@ -23,9 +23,13 @@ Share your meetings with your team, and never find a recording empty later.
 - **A recording that ends with no words says so at once.** It used to be
   saved as "Untitled" with nothing to explain it. Waffler now tells you when
   it ends, says why on the meeting, and keeps any audio so you can try again.
-- **A dead microphone is shown within 15 seconds.** A microphone that has
-  given no sound at all since the recording began is marked on the meeting
-  bar after 15 seconds instead of a minute.
+- **A dead microphone tells you within 15 seconds.** When a meeting is
+  recording and the microphone gives no sound at all, or could not be opened,
+  a message says so at once. It used to be only a colour on the meeting bar
+  and a line on the Meetings page.
+- **A call added to an older meeting is found by its own date.** With "Add
+  more", your AI now finds the call on the day it was recorded, and as your
+  latest meeting.
 
 ## [4.2.0] - 2026-12-17
 

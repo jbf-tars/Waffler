@@ -117,6 +117,8 @@ class MeetingsController:
                  on_account_change=lambda: None):
         self._log = log
         self._on_change = on_change        # called when the list or the recording state changes
+        self.on_deaf_mic = None            # called once in a recording whose microphone gives nothing (meeting_assist.attach)
+        self._deaf_said = None             # the recording it was said for
         self.on_no_words = None            # called when a meeting finished here has no words (meeting_assist.attach)
         self._on_account_change = on_account_change   # sync started, ended, or the account signed this computer out
         self._sync = {"syncing": False, "last_synced_at": "", "error": ""}
@@ -509,11 +511,33 @@ class MeetingsController:
             return {}
 
     def bar_hearing(self) -> dict:
-        """The meeting bar's two meters and their states (hearing.bar)."""
+        """The meeting bar's two meters and their states (hearing.bar). The
+        bar's clock asks several times a second while a meeting records, so a
+        microphone that gives nothing is noticed here."""
         try:
-            return _engine("hearing").bar(self.hearing())
+            heard = self.hearing()
+            self._say_deaf_mic(heard)
+            return _engine("hearing").bar(heard)
         except Exception:  # noqa: BLE001
             return {}
+
+    def _say_deaf_mic(self, heard: dict) -> None:
+        """A microphone that could not be opened, or has given no sound at all
+        since the recording began (hearing.DEAD_MIC_S), is said out loud, once
+        a recording: a colour on the bar and a line on the Meetings page were
+        missed for a whole meeting (17 Dec 2026). One that worked and then
+        went quiet is left to the bar: that is mostly someone muted."""
+        mic = (heard or {}).get("mic") or {}
+        if not (mic.get("state") == "missing" or (mic.get("state") == "quiet" and mic.get("never"))):
+            return
+        s = self._service.state() or {}
+        key = (s.get("note_id"), s.get("session_n"))
+        if key == self._deaf_said:
+            return
+        self._deaf_said = key
+        self._log(f"[meetings] the microphone gives no sound: {mic.get('state')} ({key[0]})")
+        if self.on_deaf_mic:
+            self.on_deaf_mic()
 
     def _engine_or_reason(self):
         """(the engine, "") or (None, a plain sentence saying why it could
