@@ -87,7 +87,7 @@ def test_the_setup_step_says_what_an_account_gives_and_how_to_skip_it():
     offer = step[step.index('data-when="offer"'):]
     # One sentence says what it gives; "Optional" above it and Not now beside
     # the main button say it can be skipped.
-    assert '<p class="ob-lede ob-acct-list" data-when="offer">Your meetings on every device, and in Claude.</p>' in step
+    assert '<p class="ob-lede ob-acct-list" data-when="offer">Your meetings on every device, and in the AI app you use.</p>' in step
     assert "<li>" not in offer[:offer.index("obAcctNo")]
     yes = re.search(r'<button type="button" class="btn (btn-\w+) btn-lg ob-acct-btn" id="obAcctYes"[^>]*>'
                     r"Create account or sign in</button>", step)
@@ -322,12 +322,13 @@ def test_each_confirmation_says_what_will_happen():
                       "yes": "Remove", "no": "Keep it"}
     new = js("L.accountConfirm('new')")
     assert new == {"title": "Make a new link?",
-                   "desc": "The link Claude uses now stops working at once. Paste the new one into Claude "
-                           "to carry on.",
+                   "desc": "The old link stops working at once. Paste the new one into each AI app "
+                           "that used it to carry on.",
                    "yes": "Make a new link", "no": "Keep this link"}
     off = js("L.accountConfirm('off')")
-    assert off == {"title": "Turn off the Claude link?",
-                   "desc": "Claude can no longer read your meetings. You can make a new link any time.",
+    assert off == {"title": "Turn off the link?",
+                   "desc": "No AI app can read your meetings through it any more. "
+                           "You can make a new link any time.",
                    "yes": "Turn off", "no": "Keep it on"}
     assert js("L.accountConfirm('remove', '')")["title"] == "Remove this device?"
     assert js("L.accountConfirm('nonsense')") is None

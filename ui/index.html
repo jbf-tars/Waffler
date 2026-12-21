@@ -281,10 +281,10 @@
             <h2 class="sh2">Devices</h2>
             <div class="sheet" id="acctDevices" role="list" aria-label="Devices signed in to your account"></div>
 
-            <h2 class="sh2">Claude</h2>
+            <h2 class="sh2">AI apps</h2>
             <div class="sheet">
               <div class="row">
-                <div class="row-main"><div class="row-t">Claude</div><div class="row-d" id="acctClaudeState" role="status">Checking.</div></div>
+                <div class="row-main"><div class="row-t">Private link</div><div class="row-d" id="acctClaudeState" role="status">Checking.</div></div>
                 <button type="button" class="btn btn-pri btn-sm" id="acctClaudeCreate" aria-describedby="acctClaudeNote" hidden>Create link</button>
                 <button type="button" class="btn btn-pri btn-sm" id="acctClaudeCopy" aria-describedby="acctClaudeNote" hidden>Copy</button>
                 <button type="button" class="btn btn-sec btn-sm" id="acctClaudeNew" aria-describedby="acctClaudeNote" hidden>New link</button>
@@ -298,7 +298,7 @@
                 <button type="button" class="btn btn-danger btn-sm" id="acctClaudeYes"></button>
               </div>
             </div>
-            <p class="s-note" id="acctClaudeNote">Keep the link secret, and paste it only into Claude.</p>
+            <p class="s-note" id="acctClaudeNote">Keep the link secret, and paste it only into an AI app you trust.</p>
 
             <h2 class="sh2">Sign out or delete</h2>
             <div class="sheet">
@@ -344,7 +344,7 @@
               <ul class="sc-rule-list">
                 <li>One free account keeps your meetings in step on every device you sign in on. Your dictations stay on this computer.</li>
                 <li>New here? Your email creates your free account. Already have one? It signs you in. There is no password: we email you a code.</li>
-                <li>The Claude link is a secret. Anyone who has it can read every meeting in your account, so paste it only into Claude.</li>
+                <li>The link for AI apps is a secret. Anyone who has it can read every meeting in your account, so paste it only into an app you trust.</li>
                 <li>When you sign out, your meetings and dictations stay on this computer. They stop syncing until you sign in again.</li>
                 <li>Delete my account removes the account and everything stored in it, for good. Meetings already on this computer stay.</li>
                 <li>A team is one shared space for a few people. Its meetings sync to everyone in it, beside their own, and anyone in it can read, change and add to them. Leaving takes the team's meetings off this computer; the ones you added stay with the team.</li>
@@ -2125,7 +2125,7 @@
         <h1 class="ob-title" id="obTitleAccountCode" tabindex="-1" data-when="code">Enter the code</h1>
         <h1 class="ob-title" id="obTitleAccountDone" tabindex="-1" data-when="done">You're in</h1>
 
-        <p class="ob-lede ob-acct-list" data-when="offer">Your meetings on every device, and in Claude.</p>
+        <p class="ob-lede ob-acct-list" data-when="offer">Your meetings on every device, and in the AI app you use.</p>
         <div class="ob-acct-actions" data-when="offer">
           <button type="button" class="btn btn-pri btn-lg ob-acct-btn" id="obAcctYes" data-onclick="wizAccountStart()">Create account or sign in</button>
           <button type="button" class="btn btn-sec btn-lg ob-acct-btn" id="obAcctNo" data-onclick="wizAccountSkip()">Not now</button>
@@ -2163,7 +2163,7 @@
             <div class="ob-flow">
               <div class="ob-fcard"><span class="ob-fmark" data-waffle="logo" data-size="34"></span><div><b>This computer</b><span class="ob-fd">Your meetings, as they are now</span></div></div>
               <div class="ob-flink"><span class="ob-flab">kept in step</span><span class="ob-nows">Your account</span><span class="ob-flab2">only if you want it</span></div>
-              <div class="ob-fcard"><span class="itile"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg></span><div><b>Your other devices, and Claude</b><span class="ob-fd">The same meetings, wherever you sign in</span></div></div>
+              <div class="ob-fcard"><span class="itile"><svg class="ic" aria-hidden="true"><use href="#i-monitor"/></svg></span><div><b>Your other devices, and your AI app</b><span class="ob-fd">The same meetings, wherever you sign in</span></div></div>
             </div>
           </div>
         </div>

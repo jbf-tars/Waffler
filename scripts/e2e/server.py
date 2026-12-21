@@ -370,6 +370,11 @@ def _assist(q: dict) -> dict:
     return {"shown": ASSIST["shown"], "state": CTL.state(), "watch": repr(a.watch._rec), "now": ASSIST["now"]}
 
 
+def CTL_ACCOUNT():
+    from src import meetings_ctl
+    return meetings_ctl._account()
+
+
 def _clock(t0: float | None = None, speed: float = 1.0) -> dict:
     c = {"t0": time.time() if t0 is None else t0, "speed": speed}
     (RUN / "control" / "clock.json").write_text(json.dumps(c))
@@ -425,6 +430,11 @@ class Handler(SimpleHTTPRequestHandler):
             return _assist(q)
         if what == "sync":                           # "Sync now" (needs WAFFLER_ACCOUNT_SERVER and account.json)
             return CTL.sync_now()
+        if what == "team":                           # Settings, Account: the app's own team calls (src/account.py)
+            ans = getattr(CTL_ACCOUNT(), "team_" + q.pop("do"))(**q)
+            if ans.get("ok"):
+                CTL.team_changed(ans.get("team"))
+            return ans
         if what == "retries":
             return {"retries": SVC.store.retries()}
         if what == "info":

@@ -463,7 +463,7 @@
     if (!r.ok) { refused(r); return; }
     link = ''; connector = r;
     drawClaude();
-    showToast('Turned off. Claude can no longer read your account.', 'success', 4000);
+    showToast('Turned off. No AI app can read your account through it any more.', 'success', 4000);
     $('acctClaudeCreate').focus();
   }
 
@@ -472,7 +472,7 @@
     try {
       if (a && a.copy_item) { if ((await a.copy_item(link)) === false) throw new Error('not copied'); }
       else await navigator.clipboard.writeText(link);
-      showToast('Copied. Paste it into Claude and nowhere else.', 'success', 4000);
+      showToast('Copied. Paste it into your AI app and nowhere else.', 'success', 4000);
     } catch (e) { showToast('That could not be copied.', 'error'); }
   }
 
@@ -592,7 +592,7 @@
     }
     $('acctSignOut').addEventListener('click', () => busy($('acctSignOut'), signOut));
     $('acctSyncNow').addEventListener('click', () => busy($('acctSyncNow'), syncNow));
-    $('acctClaudeCreate').addEventListener('click', () => busy($('acctClaudeCreate'), () => makeLink('account_connector_create', 'Link made. Copy it into Claude.')));
+    $('acctClaudeCreate').addEventListener('click', () => busy($('acctClaudeCreate'), () => makeLink('account_connector_create', 'Link made. Copy it into your AI app.')));
     $('acctClaudeNew').addEventListener('click', () => askClaude('new'));
     $('acctClaudeOff').addEventListener('click', () => askClaude('off'));
     $('acctClaudeNo').addEventListener('click', () => closeAsk(true));

@@ -144,11 +144,11 @@ def test_signed_in_shows_who_sync_devices_claude_and_sign_out():
                          ("acctSignOut", "Sign out")):
         assert re.search(rf'<button type="button" class="btn btn-\w+ btn-sm" id="{ident}"[^>]*>{label}</button>',
                          inn), ident
-    assert '<p class="s-note" id="acctClaudeNote">Keep the link secret, and paste it only into Claude.</p>' in inn
+    assert '<p class="s-note" id="acctClaudeNote">Keep the link secret, and paste it only into an AI app you trust.</p>' in inn
     # Why, in full, is under "How it works".
     how = inn[inn.index('id="acctHow"'):]
-    assert ("The Claude link is a secret. Anyone who has it can read every meeting in your account, so paste "
-            "it only into Claude.") in how
+    assert ("The link for AI apps is a secret. Anyone who has it can read every meeting in your account, so "
+            "paste it only into an app you trust.") in how
     assert '<p class="s-error" id="acctInError" role="alert" hidden></p>' in inn
 
 

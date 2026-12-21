@@ -3667,12 +3667,12 @@
     }
     if (kind === 'new') {
       return { title: 'Make a new link?',
-               desc: 'The link Claude uses now stops working at once. Paste the new one into Claude to carry on.',
+               desc: 'The old link stops working at once. Paste the new one into each AI app that used it to carry on.',
                yes: 'Make a new link', no: 'Keep this link' };
     }
     if (kind === 'off') {
-      return { title: 'Turn off the Claude link?',
-               desc: 'Claude can no longer read your meetings. You can make a new link any time.',
+      return { title: 'Turn off the link?',
+               desc: 'No AI app can read your meetings through it any more. You can make a new link any time.',
                yes: 'Turn off', no: 'Keep it on' };
     }
     return null;
@@ -3750,9 +3750,9 @@
     const c = connector;
     if (!c) return { text: 'Checking.', buttons: [] };
     if (!c.ok) return { text: c.error || 'That didn’t work. Try again.', buttons: [] };
-    if (!c.exists) return { text: 'Off. Create a private link and Claude can read your meetings from any device.', buttons: ['create'] };
-    if (link) return { text: 'Your link is ready. Copy it, then in Claude open Settings, Connectors, and add it as a custom connector.', buttons: ['copy', 'new', 'off'] };
-    return { text: 'On. Claude reads your meetings through the link you made. To copy it again, make a new link; the old one stops working.', buttons: ['new', 'off'] };
+    if (!c.exists) return { text: 'Off. Create a private link and the AI app you use can read your meetings from any device.', buttons: ['create'] };
+    if (link) return { text: 'Your link is ready. Copy it, then add it as a custom connector in your AI app. In Claude that is in Settings, Connectors.', buttons: ['copy', 'new', 'off'] };
+    return { text: 'On. Your AI apps read your meetings through the link you made. To copy it again, make a new link; the old one stops working.', buttons: ['new', 'off'] };
   }
 
   // Import from Granola (granola.js): what the sheet says for where the
