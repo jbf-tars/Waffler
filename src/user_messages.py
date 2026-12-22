@@ -299,6 +299,16 @@ def failover_message(provider: str, used: str, kind: str = "unreachable"):
             f"{problem}, so Waffler used {other} instead. A VPN is often the reason.")
 
 
+def key_refused_message(provider: str, used: str):
+    """(heading, body) when ``provider`` no longer accepts the person's key
+    and ``used`` did the work. Said once a week for each provider."""
+    who = _PROVIDER_NAMES.get(str(provider).lower(), "Your provider")
+    other = _PROVIDER_NAMES.get(str(used).lower(), "another service")
+    return (f"{who} key refused",
+            f"{who} doesn't accept your key any more, so Waffler used {other} instead. "
+            f"Add a new key in Settings.")
+
+
 def limit_reached_message(error_text: str):
     """(heading, body) when a dictation stopped because a provider's limit
     was reached (a 429, or "RATE_LIMIT|<limit>|<wait>|<detail>")."""

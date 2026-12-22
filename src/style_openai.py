@@ -1028,7 +1028,7 @@ Transcript: {transcript}"""
 
         failures: list[tuple[str, str]] = []  # (provider, error_str)
         # (provider, kind) of the failures that were this network's doing
-        # (a block, or no connection). If another provider then answers, the
+        # (a block, or no connection) or a refused key. If another provider then answers, the
         # fact goes in the usage for the pipeline to say after the paste.
         net_failed: list[tuple[str, str]] = []
 
@@ -1036,7 +1036,7 @@ Transcript: {transcript}"""
             self._log_provider_failure(label, e)
             failures.append((label, str(e)))
             kind = self._note_net_failure(name, e, started).kind
-            if kind in _nh.NETWORK_KINDS:
+            if kind in _nh.TAKEN_OVER_KINDS:
                 net_failed.append((name, kind))
 
         # Try each configured provider in the user's chosen order. Each entry

@@ -105,6 +105,7 @@ SHOTS = [
     ("your-call", pl.pill_for("info", "Still working on it", "Groq is slow to answer.", OFFER)),
     ("problem", pl.pill_for("warn", "Connection failed", "Check your internet or VPN.")),
     ("problem-button", pl.pill_for("warn", "Access denied", "API key may be invalid.")),
+    ("key-refused", pl.pill_for("warn", *um.key_refused_message("groq", "openai"))),
     ("tip", pl.pill_for("info", *um.hold_hint_message("fn"),
                         [{"label": "Got it", "action": "tip_dismiss:hold_hint"}], 10)),
     ("tip-button", pl.pill_for("info", *um.MIC_LID_CLOSED,

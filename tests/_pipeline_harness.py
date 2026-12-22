@@ -533,6 +533,7 @@ def make_pipeline(data_dir: Path, *, transcriber=None, styler=None, clipboard=No
         _platform=types.SimpleNamespace(system=lambda: "Windows"),
         cleanup_skipped_message=user_messages.cleanup_skipped_message,
         limit_reached_message=user_messages.limit_reached_message,
+        key_refused_message=user_messages.key_refused_message,
         _recent_audio=recent_audio, _cleanup_pause=cleanup_pause, _privacy=privacy_data,
         _snippets=snippets, _style_layer=style_layer, _languages=languages, _spelling=spelling,
         _set_cleanup_pause=page.pauses.append,

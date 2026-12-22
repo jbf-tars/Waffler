@@ -3303,6 +3303,7 @@ class WhisperTranscriber:
         plan = candidates + probes
         last_err = None
         net_failed = []     # (provider, kind) where this network was the reason
+        taken_over = []     # those, and the ones that refused the key
         for i, prov in enumerate(plan):
             probe = i >= len(candidates)
             nxt = plan[i + 1] if i + 1 < len(plan) else None
@@ -3318,11 +3319,13 @@ class WhisperTranscriber:
             ok, value, failure = self._try_cloud(
                 prov, audio_bytes, retry=retry, fallback=fallback, sole=sole, next_prov=nxt)
             if ok:
-                self._record_failovers(net_failed, prov)
+                self._record_failovers(taken_over, prov)
                 return value
             last_err = value
             if failure.kind in _nh.NETWORK_KINDS:
                 net_failed.append((prov, failure.kind))
+            if failure.kind in _nh.TAKEN_OVER_KINDS:
+                taken_over.append((prov, failure.kind))
 
         # Nothing in the order worked. Re-raise the last real error, or fall
         # back to whatever single backend was configured at init.
@@ -3533,8 +3536,8 @@ class WhisperTranscriber:
             _wlog(f"[net] could not clear {prov}'s failures ({type(e).__name__})")
 
     def _record_failovers(self, failed: list, used: str) -> None:
-        """``used`` answered after the providers in ``failed`` ((name, kind),
-        the network being the reason) could not. Kept on the transcriber for
+        """``used`` answered after the providers in ``failed`` ((name, kind):
+        the network was the reason, or the key was refused) could not. Kept on the transcriber for
         the pipeline to say so once the words are pasted (``last_failovers``,
         like ``_last_cloud_provider``): never a toast on the hot path."""
         if not failed:

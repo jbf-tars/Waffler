@@ -130,6 +130,8 @@ def test_errors_and_info_keep_the_behaviour_the_old_code_had():
                # A provider that could not be reached from this network, said once per
                # provider per half hour (src/net_health.py, tests/test_vpn_failover_notice.py).
                "failover_groq", "failover_openai", "failover_cerebras",
+               # A key the provider no longer accepts, once a week for each (tests/test_refused_key.py).
+               "key_refused_groq", "key_refused_openai", "key_refused_cerebras",
                # An earlier dictation kept in the Journal because a newer one started:
                # dictating in quick bursts would otherwise stack one per burst
                # (tests/test_trust_superseded_is_told.py).

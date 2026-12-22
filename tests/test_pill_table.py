@@ -195,6 +195,8 @@ ROWS = [
     ("access_denied", ("warn", "Access denied", "API key may be invalid, or your VPN server's IP is "
                        "blocked. Try a different VPN server.", None, None),
      PROBLEM, "Key refused", "Settings", pill.KEYS_ACTION, None, None),
+    ("key_refused", _row("warn", um.key_refused_message("groq", "openai")),
+     PROBLEM, "Groq key refused", "Settings", pill.KEYS_ACTION, None, None),
     ("couldnt_rewrite", _row("warn", um.transform_failed_message(""), None, 6),
      PROBLEM, "Couldn’t do that", None, None, 6.0, None),
     ("couldnt_rewrite_model", _row("warn", um.transform_failed_message("MODEL_UNAVAILABLE: x"), None, 6),
@@ -362,7 +364,7 @@ def test_the_long_sentence_is_kept_as_the_description(row):
 
 
 def test_the_board_is_all_here():
-    """The board has 12 Done, 4 Working, 4 Your call, 26 Problem and 3 Tip rows.
+    """The board has 12 Done, 4 Working, 4 Your call, 27 Problem and 3 Tip rows.
     Rows that stand for several old messages have one line here for each."""
     by_kind = {}
     for row in ROWS:
@@ -383,7 +385,7 @@ def test_the_board_is_all_here():
         ("Can’t hear your shortcut", "Allow"), ("Copied. Press Cmd+V", None),
         ("Saved, not pasted", "Open"), ("Not sent. Saved", "Open"), ("Took too long. Saved", None),
         ("Pasted as said", None), ("Pasted as said", "Add key"), ("Limit reached", None),
-        ("No connection", None), ("Key refused", "Settings"), ("Couldn’t do that", None),
+        ("No connection", None), ("Key refused", "Settings"), ("Groq key refused", "Settings"), ("Couldn’t do that", None),
         ("Didn’t catch that", None), ("Left as it was", None), ("Select some text first", None),
         ("Too much at once", None), ("Can’t read that here", None), ("Nothing to paste yet", None),
         ("Couldn’t record", "Mic"), ("Something went wrong. Saved", None)}

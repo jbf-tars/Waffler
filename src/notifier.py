@@ -165,6 +165,12 @@ _REGISTRY = (
     Kind("failover_groq", INFO, min_gap_s=30 * 60, hold_s=8),
     Kind("failover_openai", INFO, min_gap_s=30 * 60, hold_s=8),
     Kind("failover_cerebras", INFO, min_gap_s=30 * 60, hold_s=8),
+    # A provider no longer accepts the key and another one did the work: said
+    # after the paste, once a week for each provider (src/net_health.py
+    # REFUSED_KEY_KINDS). Only a new key puts it right.
+    Kind("key_refused_groq", INFO, min_gap_s=7 * 24 * _HOUR, hold_s=None),
+    Kind("key_refused_openai", INFO, min_gap_s=7 * 24 * _HOUR, hold_s=None),
+    Kind("key_refused_cerebras", INFO, min_gap_s=7 * 24 * _HOUR, hold_s=None),
     # After a dictation.
     Kind("cancelled_kept", ERROR),
     Kind("history_not_saved", ERROR),

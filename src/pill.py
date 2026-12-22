@@ -379,6 +379,8 @@ TABLE = (
     _Row("Limit reached", PROBLEM, "Limit reached"),
     _Row("Connection failed", PROBLEM, "No connection"),
     _Row("Access denied", PROBLEM, "Key refused", "Settings", KEYS_ACTION),
+    _Row(re.compile(r"^(?:Groq|OpenAI|Cerebras) key refused$"), PROBLEM,
+         lambda m, body: m.group(0), "Settings", KEYS_ACTION),
     _Row("Couldn't rewrite", PROBLEM, "Couldn’t do that"),
     _Row("Couldn't run that", PROBLEM, "Couldn’t do that"),
     _Row("Took too long", PROBLEM, "Couldn’t do that"),

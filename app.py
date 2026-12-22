@@ -268,6 +268,7 @@ from user_messages import (
     hold_hint_message,
     key_check_error,
     last_transcript_title,
+    key_refused_message,
     limit_reached_message,
     paste_timed_out_message,
     update_check_error,
@@ -10159,13 +10160,19 @@ class WafflerPipeline:
         pop-up ("Used OpenAI instead"); it is not a pop-up any more: it just
         happens, and one line in the log says so. The transcriber and the
         styler only RECORD it (``last_failovers``, the clean-up's
-        ``failovers``). Never raises."""
+        ``failovers``). A key that is no longer accepted is said, once a week:
+        it stays broken until the person puts a new one in. Never raises."""
         try:
             events = list((asr_info or {}).get("last_failovers") or ())
             events += list((gpt_usage or {}).get("failovers") or ())
             for event in _net_health.notice_candidates(events):
                 _log_to_file(f"[net] {event['provider']} {event['kind']}: {event['used']} used "
                              f"for the {event['stage']} (no message: it just happens)")
+            for event in _net_health.refused_keys(events):
+                if self._toast_allowed(_net_health.REFUSED_KEY_KINDS[event["provider"]]):
+                    heading, body = key_refused_message(event["provider"], event["used"])
+                    self.overlay.show_toast(style="warn", heading=heading, body=body)
+                    break
         except Exception as _e:
             _log_to_file(f"[net] note skipped ({type(_e).__name__})")
 

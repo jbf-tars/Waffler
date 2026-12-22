@@ -202,9 +202,13 @@ SLOW = "slow"                # the provider took the request and did not answer 
 SERVER = "server"            # HTTP 5xx or 408
 OTHER = "other"
 
-# The kinds that mean "this network is why", and so are worth telling the
-# person about when another provider had to take over.
+# The kinds that mean "this network is why". Another provider does the work
+# and nothing is said: it passes by itself.
 NETWORK_KINDS = (BLOCKED, UNREACHABLE)
+# The kinds recorded when another provider did the work: the network's, and a
+# key the provider no longer accepts. That one never passes by itself, so the
+# person is told (refused_keys).
+TAKEN_OVER_KINDS = NETWORK_KINDS + (KEY,)
 
 _CONNECT_LEVEL_TIMEOUTS = {"ConnectTimeout", "WriteTimeout", "PoolTimeout"}
 _UNREACHABLE_NAMES = {
@@ -321,6 +325,28 @@ def failover_dict(provider: str, used: str, kind: str, stage: str) -> dict:
     """A plain record (JSON-safe) that ``used`` did the work because
     ``provider`` could not be reached or refused this network."""
     return {"provider": provider, "used": used, "kind": kind, "stage": stage}
+
+
+# A key that is no longer accepted: once a week for each provider, until the
+# person puts a new one in (src/notifier.py). In December 2026 the owner's
+# Groq key had been refused 108 times, every dictation went to the other
+# provider at its price, and only app.log said so.
+REFUSED_KEY_KINDS = {
+    "groq": "key_refused_groq",
+    "openai": "key_refused_openai",
+    "cerebras": "key_refused_cerebras",
+}
+
+
+def refused_keys(events) -> list:
+    """The records of one dictation in which a provider refused the key and
+    another did the work: one for each provider, in the order they happened."""
+    out = {}
+    for e in events or ():
+        if (isinstance(e, dict) and e.get("kind") == KEY and e.get("used")
+                and e.get("provider") in REFUSED_KEY_KINDS and e.get("provider") != e.get("used")):
+            out.setdefault(e["provider"], e)
+    return list(out.values())
 
 
 def notice_candidates(events) -> list:
