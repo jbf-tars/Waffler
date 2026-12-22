@@ -142,6 +142,7 @@ class Service:
         self._retry_loop: threading.Thread | None = None
         self._retry_wake = threading.Event()
         self._enhancing: set[str] = set()
+        self._asked_again: set[str] = set()      # "Try again" pressed while its notes were being written
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
         for note_id in interrupted:                # finished in the background, as a recording would be
@@ -654,6 +655,8 @@ class Service:
         # aside is sent again first (only that part), then the notes.
         if wait:
             self._enhance(note_id, again=True)
+            while note_id in self._enhancing and not self._closed.wait(0.02):
+                pass                           # they were being written already: until those are done, and this
         else:
             threading.Thread(target=self._enhance, args=(note_id,), kwargs={"again": True}, daemon=True).start()
         return self.store.get_note(note_id)
@@ -720,11 +723,38 @@ class Service:
     def _enhance(self, note_id: str, written_down: bool = False, again: bool = False) -> None:
         """`written_down`: the transcript has just been made (a recording
         ended, a file came in, it was written down again). `again`: the
-        person asked ("Try again"): the parts set aside are sent again."""
+        person asked ("Try again"): the parts set aside are sent again.
+
+        One at a time for a meeting. A part is said to be missing before the
+        notes of the rest are written, so "Try again" can be pressed while
+        they are: it is done after them, not dropped."""
         with self._lock:
             if note_id in self._enhancing:
+                if again:
+                    self._asked_again.add(note_id)
                 return
             self._enhancing.add(note_id)
+        over = False
+        try:
+            while not over:
+                self._enhance_once(note_id, written_down, again)
+                left = bool(self.store.aside(note_id)) and not self._closed.is_set()
+                with self._lock:
+                    asked = note_id in self._asked_again
+                    self._asked_again.discard(note_id)
+                    if not (asked and left):       # looked at and let go in one step: no press falls between
+                        self._enhancing.discard(note_id)
+                        over = True
+                if not over:
+                    self.store.update_note(note_id, status="processing", error="", touch=False)
+                    written_down, again = False, True
+        finally:
+            if not over:                           # something went wrong: not left as being written for ever
+                with self._lock:
+                    self._enhancing.discard(note_id)
+            self.sync_soon()
+
+    def _enhance_once(self, note_id: str, written_down: bool, again: bool) -> None:
         try:
             if again and self.store.aside(note_id):
                 retry_aside(self.store, note_id)         # just those parts wait again
@@ -781,9 +811,6 @@ class Service:
             self.store.update_note(note_id, status="ready", error=msg)
         finally:
             self.recorder.progress.pop(note_id, None)
-            with self._lock:
-                self._enhancing.discard(note_id)
-            self.sync_soon()
 
     def _suggest_names(self, note_id: str) -> None:
         """Names for "Speaker 1", "Speaker 2" from what was said, by the

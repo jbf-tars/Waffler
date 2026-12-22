@@ -17,8 +17,8 @@
   const api = () => (window.pywebview && window.pywebview.api) || null;
   const L = window.WafflerLogic;
   const FAILED = 'That didn’t work. Try again.';
-  const NOTE = 'Everyone in the team can read, change and add to its meetings, and so can their Claude. '
-    + 'Waffler doesn’t email an invitation: tell them to open Waffler signed in with that address.';
+  const NOTE = 'Everyone in the team can read, change and add to its meetings, and so can their AI. '
+    + 'People you invite join in Waffler, signed in with the address you invited.';
 
   let last = null;        // the last answer about the team
   let open = '';          // a form or question open in the section: 'start', 'rename', or 'ask:<kind>:<id>'
@@ -198,7 +198,7 @@
       address.id = 'acctTeamInvite';
       address.autocomplete = 'email';
       box.append(formRow('Invite by email', address, {
-        label: 'Invite', run: async (value) => took(await call('invite', { email: value }), 'Invited. Tell them to open Waffler.'),
+        label: 'Invite', run: async (value) => { const r = await call('invite', { email: value }); return took(r, L.teamInvited(r)); },
       }));
     } else if (v.full) {
       box.append(row('Invite by email', 'The team is full: 10 people, counting invitations.'));

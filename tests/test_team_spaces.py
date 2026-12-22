@@ -454,6 +454,16 @@ def test_the_page_lists_both_spaces_labelled_and_filters_them(fake, two):
     assert app["team"] == {"name": "Plane Sailing", "me": "James", "new_recordings": "me"}
 
 
+def test_an_invitation_says_whether_the_service_emailed_it(fake, two):
+    james, _akash = two
+    fake.make_team(JAMES, "Plane Sailing", "James")
+    james.use()
+    for service, said in ((None, False), (False, False), (True, True)):
+        fake.emails_invites = service
+        r = account.team_invite("sam@example.com")
+        assert r["ok"] and r["emailed"] is said and r["team"]["invited"] == [{"email": "sam@example.com"}]
+
+
 def test_a_team_meeting_is_deleted_by_who_added_it_or_the_owner(fake, two):
     """The account puts back a meeting deleted by anybody else, so Waffler does not delete it."""
     james, akash = two

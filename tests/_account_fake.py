@@ -152,6 +152,7 @@ class FakeAccountServer:
         self.teams: dict[str, dict] = {}         # team id -> {"id", "name", "owner", "created_at"}
         self.members: dict[str, dict] = {}       # user id -> {"team_id", "role", "name", "new_recordings", "joined_at", "email"}
         self.invites: dict[tuple, dict] = {}     # (team id, email) -> {"invited_by", "created_at"}
+        self.emails_invites: bool | None = None  # what an invitation's answer says of its email (None: nothing)
         self.added: dict[str, dict] = {}         # team id -> {note id: {"id", "name"}}
         self.live_posts: list[dict] = []         # POST /api/live/{id}: {"user", "id", "body", "query"}
         self.team_live: list[dict] = []          # what GET /api/live?space=team lists
@@ -402,7 +403,9 @@ class FakeAccountServer:
                 if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address):
                     return self._json(400, {"code": "bad_email", "detail": "That is not an email address."})
                 self.invites[(team["id"], address)] = {"invited_by": user, "created_at": _now()}
-                return view()
+                if self.emails_invites is None:          # a service from before invitation emails
+                    return view()
+                return self._json(200, {**json.loads(view().content), "emailed": self.emails_invites})
             if method == "DELETE":
                 if self.invites.pop((team["id"], request.url.params.get("email", "")), None) is None:
                     return self._refuse(404, "No invitation is waiting for that address.")

@@ -3723,6 +3723,12 @@
     return [{ value: 'me', label: 'Me' }, { value: 'team', label: name || 'My team' }];
   }
 
+  // What is said once somebody is invited: whether the service emailed them.
+  function teamInvited(answer) {
+    return answer && answer.emailed ? 'Invited. We’ve emailed them how to join.'
+      : 'Invited. Tell them to open Waffler signed in with that address.';
+  }
+
   // What is asked once before something about the team is undone.
   function teamConfirm(kind, name, team) {
     if (kind === 'remove') {
@@ -3907,7 +3913,7 @@
     accountView, accountDigits, accountCode, accountCodeReady, accountCodeLabel, accountCodeExample, accountBadCode, accountAgo, accountSyncLine, accountDeviceLine, accountClaudeView,
     ACCOUNT_RESEND_S, accountCodeLine, accountResendView, accountSignedInLine,
     accountSetupOffered, accountOfferView, accountDeleteStep, accountDeleteReady, accountConfirm,
-    teamView, teamMembersLine, teamMemberLine, teamRecordingChoices, teamConfirm,
+    teamView, teamMembersLine, teamMemberLine, teamRecordingChoices, teamInvited, teamConfirm,
     blockStrayDrops, granolaView, granolaEntryPlace, GRANOLA_WAIT_MS,
     maskKey, withSavedKey, keyEmptyLine, decoderView,
   };

@@ -235,6 +235,36 @@ def test_try_again_sends_only_the_part_that_was_set_aside(cloud):
     assert got["error"] == "" and got["status"] == "ready" and got["summary"]
 
 
+def test_try_again_pressed_while_the_notes_are_being_written_is_not_lost(cloud):
+    """The part is said to be missing before the notes of the rest are written. "Try again"
+    pressed in between was dropped without a word: it waits for those notes, then is done."""
+    store = Store()
+    empty, writing, go_on = {"on": True}, threading.Event(), threading.Event()
+
+    def backend(audio, provider, model, language):
+        if round(len(audio) / RATE) == 21 and empty["on"]:
+            return []
+        return [{"start": 0.3, "end": len(audio) / RATE - 0.3, "text": f"Chunk of {len(audio) / RATE:.0f} s."}]
+
+    def writer(*args, **kwargs):
+        writing.set()
+        assert go_on.wait(20)
+        return _writer(*args, **kwargs)
+    note = _waiting_meeting(store, [21, 20, 22])
+    svc = Service(store=store, transcribe_backend=backend, llm_backend=writer)
+    assert writing.wait(20) and store.get_note(note["id"])["error"] == service.PART_SET_ASIDE
+    empty["on"] = False
+    svc.enhance(note["id"])                             # pressed, and pressed again
+    svc.enhance(note["id"])
+    go_on.set()
+
+    def whole():
+        got = store.get_note(note["id"])
+        return got["status"] == "ready" and not got["error"] and not svc._enhancing and got["summary"]
+    assert wait_for(whole, timeout=20), store.get_note(note["id"])["error"]
+    assert [s["text"] for s in store.segments(note["id"])] == ["Chunk of 21 s.", "Chunk of 20 s.", "Chunk of 22 s."]
+
+
 def test_a_short_sound_with_no_words_back_is_nothing_not_a_part_missing(cloud):
     """The end of a word at the start of a chunk (cut at the other side's
     pause), or a short "mm": a provider can rightly answer nothing. Under

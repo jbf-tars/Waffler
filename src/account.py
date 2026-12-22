@@ -1435,12 +1435,14 @@ def team_delete(confirm="") -> dict:
 
 @_answers
 def team_invite(email) -> dict:
-    """The owner invites someone by their address. No email is sent: the
-    person sees it in Waffler when they sign in with that address."""
+    """The owner invites someone by their address. The person sees it in
+    Waffler when they sign in with that address; "emailed" is True when the
+    service also emailed them to say so (one from before that says nothing)."""
     email = email.strip().lower() if isinstance(email, str) else ""
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 254:
         raise AccountError(BAD_EMAIL, "bad_email")
-    return _team_view(_team("POST", "/api/team/invites", {"email": email}))
+    answer = _team("POST", "/api/team/invites", {"email": email})
+    return {**_team_view(answer), "emailed": answer.get("emailed") is True}
 
 
 @_answers

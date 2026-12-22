@@ -4,6 +4,17 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **People you invite to a team get an email.** It says who invited them and
+  how to join, and Waffler tells you when it could not be sent.
+
+### Fixed
+- **"Try again" always tries again.** Pressed while a meeting's notes were
+  still being written, it did nothing. It now waits for them, then sends the
+  missing part.
+
 ## [4.3.0] - 2026-12-21
 
 Share your meetings with your team, and never find a recording empty later.

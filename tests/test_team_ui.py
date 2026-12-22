@@ -48,6 +48,13 @@ def test_a_team_says_who_is_in_it_and_what_its_owner_may_do():
 
 
 @needs_node
+def test_an_invitation_says_whether_the_person_was_emailed():
+    assert js("L.teamInvited({ok: true, emailed: true})") == "Invited. We’ve emailed them how to join."
+    for answer in ("{ok: true, emailed: false}", "{ok: true}", "null"):
+        assert js(f"L.teamInvited({answer})").endswith("Tell them to open Waffler signed in with that address.")
+
+
+@needs_node
 def test_what_is_asked_before_something_is_undone():
     leave = js("L.teamConfirm('leave', '', 'Plane Sailing')")
     assert leave["title"] == "Leave Plane Sailing?" and "Meetings you added stay with the team." in leave["desc"]
