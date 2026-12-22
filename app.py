@@ -427,6 +427,16 @@ def _usage_cost(rate: dict, entry_type: str, duration_seconds: float = None,
     return 0.0
 
 
+def _heard_by(info, backend: str = "") -> str:
+    """Who turned a recording into words, for its usage entry: the provider
+    that answered (``_last_cloud_provider``), not the one asked first. When
+    Groq refused and OpenAI answered, the entry said Groq, at Groq's price.
+    ``backend``: the engine set up, when the recording's own is not known."""
+    info = info or {}
+    name = info.get("_last_cloud_provider") or info.get("backend") or backend or "groq"
+    return {"api": "openai", "mlx": "local", "faster": "local"}.get(name, name)
+
+
 def _entry_rate_is_estimate(entry: dict) -> bool:
     """True when a usage entry's cost rests on an unpublished (estimated) rate.
 
@@ -7714,13 +7724,9 @@ class WafflerPipeline:
                                 purpose="command")
 
         def speech_usage(seconds, info):
-            provider = (info or {}).get("backend") or getattr(self.transcriber, "_backend", "")
-            if provider in ("local", "mlx", "faster"):
-                provider = "local"
-            elif provider == "api":
-                provider = "openai"
+            provider = _heard_by(info, getattr(self.transcriber, "_backend", ""))
             if seconds > 0:
-                record_usage_safely("whisper", duration_seconds=seconds, provider=provider or "groq",
+                record_usage_safely("whisper", duration_seconds=seconds, provider=provider,
                                     purpose="command")
 
         def apply_vocab(text):
@@ -9509,11 +9515,7 @@ class WafflerPipeline:
             # Record Whisper usage - calculate from audio bytes (works for all backends)
             # Audio is 16kHz, 16-bit mono = 32000 bytes/second
             whisper_duration = len(audio_bytes) / 32000.0
-            whisper_provider = _asr_info.get("backend") or self.transcriber._backend
-            if whisper_provider in ("local", "mlx", "faster"):
-                whisper_provider = "local"
-            elif whisper_provider == "api":
-                whisper_provider = "openai"
+            whisper_provider = _heard_by(_asr_info, self.transcriber._backend)
             if whisper_duration > 0:
                 record_usage_safely("whisper", duration_seconds=whisper_duration,
                                     provider=whisper_provider)
@@ -10680,10 +10682,8 @@ class WafflerPipeline:
                     else apply_vocab_changes(transcript, vocab))
         except Exception as e:
             _log_to_file(f"[unsent] vocabulary step skipped: {e}")
-        provider = (info or {}).get("backend") or ""
-        provider = {"api": "openai", "mlx": "local", "faster": "local"}.get(provider, provider)
-        record_usage_safely("whisper", duration_seconds=audio_seconds,
-                            provider=provider or "groq")
+        provider = _heard_by(info)
+        record_usage_safely("whisper", duration_seconds=audio_seconds, provider=provider)
 
         styled = ""
         cleanup = ""

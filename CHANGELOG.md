@@ -24,6 +24,8 @@ A privacy fix for teams, and no more notes about things nobody said.
 - **No more "Thank you." that nobody said.** Over a long quiet stretch, a
   meeting's transcript could fill up with them. Waffler now leaves them out,
   and listens again where someone was speaking.
+- **Usage names the service that did the work.** When OpenAI stepped in for
+  Groq, the words were counted as Groq's, at Groq's price.
 - **Inviting someone tells you what to do next.** Waffler says whether they
   were emailed, or whether to tell them yourself.
 

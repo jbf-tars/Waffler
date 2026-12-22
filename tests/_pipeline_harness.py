@@ -170,17 +170,17 @@ PIPELINE_METHODS = (
 )
 MODULE_DEFS = ("ensure_data_dir", "load_history", "_load_history_for_update",
                "save_history", "append_history",
-               "append_history_safely", "_words_kept_message", "_MIN_TAP_SPEECH_S",
+               "append_history_safely", "_heard_by", "_words_kept_message", "_MIN_TAP_SPEECH_S",
                "_own_window_in_front",       # is the app in front Waffler itself? (a transform's and a command's hook)
                "_history_retention_day", "_history_keep_days", "_retain_history",
                # Start-up: takes cut short by a crash (src/take_marker.py, src/take_spool.py).
                "_recover_interrupted_takes", "_recover_spooled_takes")
 
 
-def _module_defs(ns):
+def _module_defs(ns, names=MODULE_DEFS):
     nodes = [n for n in _TREE.body
-             if (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in MODULE_DEFS)
-             or (isinstance(n, ast.FunctionDef) and n.name in MODULE_DEFS)]
+             if (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in names)
+             or (isinstance(n, ast.FunctionDef) and n.name in names)]
     exec(compile(ast.Module(nodes, []), "<app.py>", "exec"), ns)
 
 
