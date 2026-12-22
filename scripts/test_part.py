@@ -2,9 +2,12 @@
 
     python -m pytest $(python scripts/test_part.py 1 4) -q      # the first of 4
 
-Every tests/test_*.py is in exactly one part (tests/test_test_part.py). The
+Every tests/test_*.py is in exactly one part (tests/test_test_part.py), but for
+the live scripts tests/conftest.py keeps out (`collect_ignore`): they want real
+keys, and some versions of pytest collect a file named to them all the same. The
 files are dealt out biggest first, each to the part with least so far, by how
 many tests they define: no list to keep up when a test file is added."""
+import ast
 import re
 import sys
 from pathlib import Path
@@ -12,9 +15,19 @@ from pathlib import Path
 TESTS = Path(__file__).resolve().parent.parent / "tests"
 
 
+def kept_out() -> set[str]:
+    """conftest.py's `collect_ignore`, read without running it."""
+    for node in ast.parse((TESTS / "conftest.py").read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "collect_ignore":
+            return set(ast.literal_eval(node.value))
+    raise SystemExit("tests/conftest.py has no collect_ignore")
+
+
 def parts(n: int) -> list[list[str]]:
-    weights = {}
+    weights, out_of_it = {}, kept_out()
     for f in TESTS.glob("test_*.py"):
+        if f.name in out_of_it:
+            continue
         text = f.read_text(encoding="utf-8")
         weights[f"tests/{f.name}"] = 3 + len(re.findall(r"^\s*(?:async )?def test_", text, re.M))
     out, totals = [[] for _ in range(n)], [0] * n
