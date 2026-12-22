@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [4.3.1] - 2026-12-22
 
-A privacy fix for teams, and two buttons that now always answer.
+A privacy fix for teams, and no more notes about things nobody said.
 
 ### Fixed
 - **A recording never reaches the team on an old choice.** If you had switched
@@ -17,6 +17,10 @@ A privacy fix for teams, and two buttons that now always answer.
 - **"Try again" always tries again.** Pressed while a meeting's notes were
   still being written, it did nothing. It now waits for them, then sends the
   missing part.
+- **Notes never mention your Vocabulary words unless they came up.** From a
+  recording a few seconds long, Waffler could turn the whole list into topics
+  and next steps nobody said. It now uses only the words that were said, or
+  that something said sounds like.
 - **Inviting someone tells you what to do next.** Waffler says whether they
   were emailed, or whether to tell them yourself.
 

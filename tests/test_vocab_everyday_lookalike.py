@@ -61,14 +61,14 @@ def test_writing_models_are_never_told_such_words():
 
 def test_the_notes_writer_is_not_told_them(monkeypatch):
     monkeypatch.setattr(tw, "load_vocab", lambda: ["Nour", "Copilot Studio", "Will"])
-    note = mv.writer_note()
+    note = mv.writer_note("Nour will use Copilot Studio")
     assert "Copilot Studio" in note
     assert "Nour" not in note and "Will" not in note
 
 
 def test_the_notes_writer_says_nothing_when_only_such_words_are_listed(monkeypatch):
     monkeypatch.setattr(tw, "load_vocab", lambda: ["Nour", "Mark"])
-    assert mv.writer_note() == ""
+    assert mv.writer_note("Nour and Mark") == ""
 
 
 def test_the_speech_hint_still_has_them():

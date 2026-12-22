@@ -17,6 +17,8 @@ except ImportError:
     from src import transcribe_whisper as _tw
     from src import vocab_rank
 
+from .vocab_heard import heard
+
 # What the notes writer is told, at most: a short list, ranked as dictation's.
 NOTES_MAX_ENTRIES = 40
 NOTES_MAX_CHARS = 500
@@ -49,14 +51,17 @@ def correct(segments: list[dict], vocab: list[str]) -> list[dict]:
         return segments
 
 
-def writer_note() -> str:
-    """A short paragraph for a notes writer's instructions ("" when the
-    Vocabulary is empty): the ranked words, and that they are only spellings
-    to prefer, never content."""
+def writer_note(material: str) -> str:
+    """A short paragraph for the instructions of whoever writes from
+    `material` ("" when there is nothing to say): the ranked words that
+    were said in it, or that something in it sounds like (vocab_heard.py),
+    and that they are only spellings to prefer, never content. Told of a
+    word nobody said, a writer made notes and next steps of it."""
     try:
         # Never a word that is or sounds like an everyday word: told to prefer
         # "Nour" for what sounds like it, a writer may change "our".
-        listed = vocab_rank.prompt_words(words_ := _tw.llm_safe_vocab(words()), vocab_rank.load_stars(words_),
+        words_ = heard(_tw.llm_safe_vocab(words()), material)
+        listed = vocab_rank.prompt_words(words_, vocab_rank.load_stars(words_),
                                          _tw._vocab_usage_source,
                                          max_entries=NOTES_MAX_ENTRIES, max_chars=NOTES_MAX_CHARS)
     except Exception:  # noqa: BLE001

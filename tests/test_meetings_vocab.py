@@ -199,18 +199,18 @@ def test_a_line_the_person_corrected_always_wins():
 # ── the writers ──────────────────────────────────────────────────────────────
 
 def test_writer_note_is_short_ranked_and_never_invents(words, monkeypatch):
-    note = mv.writer_note()
+    note = mv.writer_note("The agent in Copilot Studio, then Waffler.")
     # "agent" is an everyday word: a writer is never told it (test_vocab_everyday_lookalike.py).
     assert "Copilot Studio, Waffler" in note and "agent" not in note.split(".")[0]
     assert "sounds like" in note and "never add" in note
     words["list"] = [f"Name{i:03d}" for i in range(300)]
-    note = mv.writer_note()
+    note = mv.writer_note(" ".join(words["list"]))
     assert note.count("Name0") <= mv.NOTES_MAX_ENTRIES and len(note) < 1000
 
 
 def test_empty_vocabulary_writer_prompts_are_byte_identical(words):
     words["list"] = []
-    assert mv.writer_note() == ""
+    assert mv.writer_note("Waffler") == ""
     seen = []
     llm_backend = lambda system, messages, **k: seen.append(system) or "Title\n\nNotes"  # noqa: E731
     llm.write_notes("Me: hi", "", "tpl", {}, backend=llm_backend)
@@ -221,7 +221,40 @@ def test_empty_vocabulary_writer_prompts_are_byte_identical(words):
 def test_notes_and_ask_are_told_the_vocabulary(words):
     seen = []
     backend = lambda system, messages, **k: seen.append(system) or "Title\n\nNotes"  # noqa: E731
-    llm.write_notes("Me: hi", "", "tpl", {}, backend=backend)
-    llm.ask("q?", "ctx", [], {}, backend=backend)
-    assert seen[0] == llm.notes_system("custom") + mv.writer_note() and "Copilot Studio" in seen[0]
-    assert seen[1] == llm.ASK_SYSTEM + mv.writer_note()
+    llm.write_notes("Me: we moved to copilot studios", "", "tpl", {}, backend=backend)
+    llm.ask("What about the co pilot studio?", "ctx", [], {}, backend=backend)
+    told = mv.writer_note("copilot studio")
+    assert "Copilot Studio" in told and "Waffler" not in told          # only what the material gives a reason for
+    assert seen == [llm.notes_system("custom") + told, llm.ASK_SYSTEM + told]
+
+
+# A two-second recording with three short lines in it came back with a heading for eighteen words of
+# the list and eighteen next steps ("use Kubernetes"): 16 Dec 2026. The iPhone's VocabularyHeardTests
+# has the same words and the same cases.
+LISTED = ["AnyDesk", "RustDesk", "Tailscale", "Kubernetes", "Fargate", "pywebview", "SharePoint", "Waffler", "Grafana",
+          "Wispr Flow", "Sonnet", "Jira", "Harland Wolff", "MLX", "Zapier", "Figma", "Haiku", "Opus"]
+
+
+def test_a_writer_never_sees_words_nobody_said(words):
+    words["list"] = LISTED
+    seen = []
+    said = "Me: It's not recording.\nMe: But you can record.\nMe: It's not the same."
+    llm.write_notes(said, "", "tpl", {}, backend=lambda system, messages, **k: seen.append(system + str(messages)) or "T\n\n- x")
+    assert not [w for w in LISTED if w in seen[0]]
+    llm.write_notes(said, "ask about Fargate", "tpl", {}, backend=lambda system, messages, **k: seen.append(system) or "T\n\n- x")
+    assert [w for w in LISTED if w in seen[1]] == ["Fargate"]          # typed counts as said
+
+
+@pytest.mark.parametrize("word, said", [
+    ("Tailscale", "we use tail scale here"), ("Kubernetes", "put it on cooper netties"), ("Fargate", "run it on far gate"),
+    ("Waffler", "I use woffler daily"), ("Waffler", "the waffle app"), ("Wispr Flow", "I tried whisper flow"),
+    ("Harland Wolff", "for har land wolf"), ("Figma", "the fig ma file"), ("Grafana", "open graph anna"), ("MLX", "with M L X"),
+    ("RustDesk", "a rusty desk"), ("pywebview", "a pie web view"), ("Siobhán", "and Siobhan said"), ("Opus", "OPUS's best"),
+    ("Łukasz", "with Łukasz"), ("東京", "東京 で"), ("GPT-4o", "in GPT 4o")])
+def test_a_word_is_known_by_how_it_was_heard(word, said):
+    assert mv.heard([word], said) == [word]
+
+
+@pytest.mark.parametrize("said", ["", "Okay, see you on Monday then.", "The invoice went out this morning and she paid it."])
+def test_a_word_nothing_sounds_like_is_not(said):
+    assert mv.heard(LISTED, said) == []
