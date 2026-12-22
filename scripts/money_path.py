@@ -56,6 +56,8 @@ def journey(plan, do):
     check("a new account is free", seen["plan"] == "free", seen["plan"])
     sale = {p["id"]: p["label"] for p in seen["billing"]["plans"]}
     check("the plan is on sale", plan in sale, sale.get(plan, "not there"))
+    notes = {p["id"]: p.get("note", "") for p in seen["billing"]["plans"]}
+    check("pay as you go is explained", "30-minute meeting" in notes["payg"] and "never more than" in notes["payg"], notes["payg"])
     refused = account.transcribe(b"x" * 100)
     check("Plus is refused before paying", not refused["ok"], refused.get("error"))
     pages = []
