@@ -3414,7 +3414,16 @@
   // none). `acct.plus_usage` is {seconds, minutes_limit, chars, chars_limit},
   // each a number or null (src/account.py). Nothing is shown that was not
   // sent: no limit, no line.
-  function accountUsageLines(acct) {
+  // Pay as you go (`acct.billing.payg`: {so_far, billed_on}): what this month
+  // comes to so far, in the service's own words, first of the lines; '' for any
+  // other plan.
+  function _paygLine(acct, now) {
+    const p = acct.billing && acct.billing.payg;
+    if (!p || typeof p.so_far !== 'string' || !p.so_far) return '';
+    const on = p.billed_on ? new Date(p.billed_on) : null;
+    return `${p.so_far} so far this month${on && !isNaN(on.getTime()) ? `, billed on ${_planDate(on, now)}` : ''}.`;
+  }
+  function accountUsageLines(acct, now) {
     const u = accountHasPlus(acct) && acct.plus_usage;
     if (!u || typeof u !== 'object') return [];
     const num = (v) => (typeof v === 'number' && isFinite(v) && v >= 0 ? v : null);
@@ -3423,6 +3432,8 @@
     const hasWriting = chars !== null && cap !== null && cap > 0;
     if ((hasTime && secs >= mins * 60) || (hasWriting && chars >= cap)) return ["This month\u2019s Waffler Plus is used up."];
     const lines = [];
+    const bill = _paygLine(acct, now);
+    if (bill) lines.push(bill);
     if (hasTime) {
       const of = Math.max(1, Math.round(mins / 60)), hours = Math.floor(secs / 3600);
       lines.push(hours < 1 ? `Under 1 of ${of} hours used this month.` : `${hours} of ${of} hours used this month.`);
@@ -3453,6 +3464,7 @@
   //   row says; the button for that stays, to open the page again.
   const BILLING_TEXT = {
     buy: 'No setup. Speech and AI on Waffler’s service, up to 10 hours a month.',
+    buyEither: 'No setup. Speech and AI on Waffler’s service: 10 hours a month, or pay by the hour.',
     buyWaiting: 'Finish in your browser. Waffler Plus shows here once it’s paid.',
     manage: 'Update your card or cancel, in your browser.',
     manageWaiting: 'Opened in your browser. Changes show here when you come back.',
@@ -3491,7 +3503,8 @@
     const plans = _billingPlans(b);
     if (accountHasPlus(acct) || b.selling !== true || !plans.length) return null;
     return { kind: 'buy', title: PLUS_NAME,
-             text: waiting === 'checkout' ? BILLING_TEXT.buyWaiting : BILLING_TEXT.buy,
+             text: waiting === 'checkout' ? BILLING_TEXT.buyWaiting
+               : plans.some((p) => p.id === 'payg') ? BILLING_TEXT.buyEither : BILLING_TEXT.buy,
              buttons: plans.map((p) => ({ id: p.id, label: p.label, aria: `Get ${PLUS_NAME}, ${p.label}` })) };
   }
 

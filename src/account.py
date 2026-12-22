@@ -820,7 +820,22 @@ def billing_of(answer) -> dict:
     return {"selling": selling, "plans": plans[:BILLING_PLANS_MAX] if selling else [],
             "manage": raw.get("manage") is True,
             "renews": raw["renews"] if isinstance(raw.get("renews"), bool) else None,
-            "sources": sources[:8]}
+            "sources": sources[:8], **_payg_of(raw.get("payg"))}
+
+
+def _payg_of(raw) -> dict:
+    """{"payg": {"so_far", "billed_on"}} for an account that pays as it goes: what
+    this month comes to so far, in the service's own words ("£3.47"), and when the
+    bill is made (or None). {} for every other account, and for anything else."""
+    so_far = raw.get("so_far") if isinstance(raw, dict) else None
+    if not isinstance(so_far, str) or not 0 < len(so_far.strip()) <= 16:
+        return {}
+    on = raw.get("billed_on")
+    try:
+        on = on if isinstance(on, str) and datetime.fromisoformat(on).tzinfo is not None else None
+    except ValueError:
+        on = None
+    return {"payg": {"so_far": so_far.strip(), "billed_on": on}}
 
 
 def billing() -> dict:

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Pay as you go, when it goes on sale.** Settings, Account offers it beside
+  the monthly and yearly plans, and shows what the month comes to so far.
+
 ### Fixed
 - **A dictation kept while you were offline is sent when you are back.** After
   about 20 minutes with no internet Waffler stopped trying, and it waited for

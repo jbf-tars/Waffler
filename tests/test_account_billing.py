@@ -109,6 +109,18 @@ def test_anything_else_is_not_selling_and_nothing_to_manage(answer):
     assert account.billing_of(answer) == NOT_SELLING
 
 
+def test_what_a_pay_as_you_go_month_comes_to_is_kept_in_the_services_words():
+    def payg(sent):
+        return account.billing_of({"billing": {"selling": False, "payg": sent}}).get("payg")
+    day = "2027-01-09T12:00:00+00:00"
+    kept = {"so_far": "£0.50", "billed_on": day}
+    assert payg({"seconds": 1800, "pence": 50, "most_pence": 1980, "so_far": " £0.50 ", "billed_on": day}) == kept
+    assert payg({"so_far": "£0.00", "billed_on": "soon"}) == {"so_far": "£0.00", "billed_on": None}
+    for odd in (None, 5, [], {}, {"so_far": 50}, {"so_far": " "}, {"so_far": "x" * 17}):
+        assert payg(odd) is None, odd
+    assert account.billing_of({"billing": account.billing_of({"billing": {"payg": kept}})})["payg"] == kept
+
+
 def test_only_the_plans_that_can_be_drawn_are_kept():
     odd = [{"id": "Monthly", "label": "upper case id"}, {"id": "a b", "label": "a space"}, {"id": "", "label": "none"},
            {"id": 5, "label": "a number"}, {"id": "../x", "label": "a path"}, {"id": "q" * 33, "label": "too long an id"},

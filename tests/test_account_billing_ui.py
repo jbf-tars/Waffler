@@ -165,6 +165,30 @@ def test_the_usage_lines_are_as_they_were():
 
 
 @needs_node
+def test_pay_as_you_go_says_what_the_month_comes_to_and_only_for_an_account_on_it():
+    u = "plus_usage: {seconds: 12600, minutes_limit: 1200, chars: null, chars_limit: null}"
+    paying = RENEWS.replace("sources: ['stripe']",
+                            "sources: ['stripe'], payg: {so_far: '£3.47', "
+                            "billed_on: '2027-01-09T12:00:00+00:00'}")
+    assert js(f"L.accountUsageLines({paying[:-1]}, {u}}}, {NOW})") == [
+        "£3.47 so far this month, billed on 9 Jan.", "3 of 20 hours used this month."]
+    for odd in ("payg: {so_far: 347}", "payg: {so_far: ''}", "payg: 5", "payg: null"):
+        acct = RENEWS.replace("sources: ['stripe']", f"sources: ['stripe'], {odd}")
+        assert js(f"L.accountUsageLines({acct[:-1]}, {u}}}, {NOW})") == ["3 of 20 hours used this month."], odd
+    no_day = paying.replace("'2027-01-09T12:00:00+00:00'", "null")
+    assert js(f"L.accountUsageLines({no_day[:-1]}, {u}}}, {NOW})")[0] == "£3.47 so far this month."
+
+
+@needs_node
+def test_with_pay_as_you_go_on_sale_the_offer_says_both_ways():
+    both = SELLING.replace("}]", "}, {id: 'payg', label: '99p an hour, billed monthly'}]")
+    v = view(both)
+    assert v["text"] == "No setup. Speech and AI on Waffler’s service: 10 hours a month, or pay by the hour."
+    assert v["buttons"][-1]["label"] == "99p an hour, billed monthly"
+    assert view(both, "'checkout'")["text"] == WAITING_TEXT
+
+
+@needs_node
 def test_waiting_for_the_browser_lasts_ten_minutes_and_is_looked_at_every_fifteen_seconds():
     assert js("[L.ACCOUNT_PAY_POLL_MS, L.ACCOUNT_PAY_WAIT_MS]") == [15000, 600000]
     assert js("L.accountPayWaiting(1000, 1000 + 599999)") is True

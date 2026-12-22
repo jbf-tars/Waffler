@@ -70,12 +70,17 @@ function serve() {
 // Each is what Api.account_status() answers (src/account.py status()).
 const DAY = 86400000;
 const PLANS = [{ id: "monthly", label: "£2.99 a month" }, { id: "yearly", label: "£29.99 a year" }];
+const BOTH = [{ id: "monthly", label: "£5.99 a month" }, { id: "yearly", label: "£59.99 a year" },
+  { id: "payg", label: "99p an hour, billed monthly" }];
 const NOT_SELLING = { selling: false, plans: [], manage: false, renews: null, sources: [] };
 const SCENARIOS = {
   // A free account. On the window from before Plus was sold the billing is ignored.
   "free": { billing: NOT_SELLING },
   "selling-off": { billing: NOT_SELLING },
   "free-selling": { billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: [] } },
+  "free-both-ways": { billing: { selling: true, plans: BOTH, manage: false, renews: null, sources: [] } },
+  "payg": { plus: { days: 18 }, hours: 20, billing: { selling: true, plans: BOTH, manage: true, renews: true, sources: ["stripe"],
+    payg: { so_far: "£3.47", billed_on: new Date(Date.now() + 18 * 86400000).toISOString() } } },
   "free-checkout": { billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: [] }, click: "monthly" },
   "free-error": { billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: [] }, click: "yearly",
                   refuse: { error: "Payments are not available just now. Try again in a few minutes.", reason: "billing_unavailable" } },
@@ -85,7 +90,7 @@ const SCENARIOS = {
   "plus-manage-opened": { plus: { days: 32 }, billing: { selling: false, plans: [], manage: true, renews: true, sources: ["stripe"] }, click: "manage" },
 };
 const BEFORE = ["free", "plus-manage", "plus-cancelled", "plus-owner"];
-const AFTER = ["free-selling", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-cancelled", "plus-owner", "plus-manage-opened"];
+const AFTER = ["free-selling", "free-both-ways", "payg", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-cancelled", "plus-owner", "plus-manage-opened"];
 
 // ── The stand-in bridge, run in the page before its own scripts ─────────────
 function bridge({ scenario, theme }) {
@@ -105,7 +110,7 @@ function bridge({ scenario, theme }) {
       device_id: "0123456789abcdef", notice: "", offer_dismissed: false,
       plan: plus ? "plus" : "free", plus_until: plus && plus.days ? at(plus.days) : null,
       plus_state: plus ? "ready" : "ended", plus_chosen: false,
-      plus_usage: plus ? { seconds: 3.5 * 3600, minutes_limit: 600, chars: 12000, chars_limit: 100000 } : null,
+      plus_usage: plus ? { seconds: 3.5 * 3600, minutes_limit: 60 * (sc.hours || 10), chars: 12000, chars_limit: 100000 } : null,
       billing, sync: { syncing: false, last_synced_at: new Date(now - 3 * 60000).toISOString(), error: "" } };
   }
   const devices = { ok: true, devices: [
@@ -185,7 +190,7 @@ function readCard() {
   // Which scenarios are taken, and in which sizes.
   const PLAN = STAGE === "before"
     ? { "free": ["wide", "narrow"], "plus-manage": ["wide", "narrow"], "plus-cancelled": ["wide"], "plus-owner": ["wide"] }
-    : { "free-selling": ["wide", "narrow"], "free-checkout": ["wide", "narrow"], "free-error": ["wide"], "selling-off": ["wide"],
+    : { "free-selling": ["wide", "narrow"], "free-both-ways": ["wide", "narrow"], "payg": ["wide", "narrow"], "free-checkout": ["wide", "narrow"], "free-error": ["wide"], "selling-off": ["wide"],
         "plus-manage": ["wide", "narrow"], "plus-cancelled": ["wide", "narrow"], "plus-owner": ["wide"], "plus-manage-opened": ["wide"] };
   try {
     for (const [name, sizes] of Object.entries(PLAN)) {
