@@ -1295,6 +1295,20 @@ class Store:
             except ValueError:
                 pass
 
+    def _make_own(self, note_id: str) -> None:
+        self.db.execute("UPDATE notes SET space='', added_by='', added_by_id='', folder_id=NULL, "
+                        "updated_at=? WHERE id=?", (self._touched(note_id), note_id))
+
+    def make_own(self, note_id: str) -> bool:
+        """A meeting marked as the team's that the team never had: the
+        person's own from now on, sent with their own at the next round."""
+        with self._write:
+            row = self.db.execute("SELECT space, deleted FROM notes WHERE id=?", (note_id,)).fetchone()
+            if row is None or row["deleted"] or row["space"] != TEAM:
+                return False
+            self._make_own(note_id)
+        return True
+
     def forget_space(self, space: str, keep=()) -> dict:
         """Remove everything of `space` ("team") from this computer: its
         notes, their transcripts and audio, and its folders, with no
@@ -1310,8 +1324,7 @@ class Store:
             dropped = kept = 0
             for nid in ids:
                 if nid in keep:
-                    self.db.execute("UPDATE notes SET space='', added_by='', added_by_id='', folder_id=NULL, "
-                                    "updated_at=? WHERE id=?", (self._touched(nid), nid))
+                    self._make_own(nid)
                     kept += 1
                 else:
                     self.drop_note(nid)

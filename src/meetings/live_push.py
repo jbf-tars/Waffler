@@ -53,6 +53,8 @@ import threading
 import time
 import socket
 
+from . import team_space
+
 EVERY_S = 30.0                 # how often, while a meeting records
 NO_CONNECTOR_WAIT_S = 300.0    # the account has no Claude connector: asked again after this
 MOST_LINES = 1000              # lines in one request (the service takes up to 1,500)
@@ -101,10 +103,11 @@ class LivePusher:
     it could not be sent; None when this computer is not signed in."""
 
     def __init__(self, store, state, send, clock=time.monotonic, log=lambda msg: None,
-                 stop=None, device=None, on_no_team=None):
+                 stop=None, device=None, on_no_team=None, confirm_team=lambda: None):
         self.store, self.state, self.send, self.clock, self.log = store, state, send, clock, log
         self.stop = stop                      # the controller's Stop, for "stop" from another device
         self.on_no_team = on_no_team          # the service says the person is in no team now
+        self.confirm_team = confirm_team      # asks the service where new recordings go
         self.device = _clean_name(device) if device else None   # None: device_name(), when first needed
         self._stop_for: str | None = None     # a meeting the account asked to stop
         self._present: set[str] = set()       # meetings the account was told are recording (with words or without)
@@ -182,6 +185,11 @@ class LivePusher:
         note = self.store.get_note(mid)
         if note is None or note.get("deleted"):
             return
+        if note.get("space") == "team" and mid in team_space.unconfirmed(self.store):
+            self.confirm_team()               # is it still the team's? Nothing is shown to it before that is known
+            note = self.store.get_note(mid)
+            if note is None or mid in team_space.unconfirmed(self.store):
+                return
         base = self._presence(note, st)
         self._present.add(mid)
         if not words:

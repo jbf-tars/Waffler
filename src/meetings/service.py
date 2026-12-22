@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio_decode, audioproc, llm, speakers, tidy_lines
+from . import audio_decode, audioproc, llm, speakers, team_space, tidy_lines
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, remove_audio
 from .paths import safe_note_id
@@ -553,6 +553,8 @@ class Service:
         else:
             note = self.store.create_note(template_id=template_id or "general", space=space,
                                           added_by=added_by, added_by_id=added_by_id)
+            if note["space"] == team_space.TEAM:
+                team_space.recorded(self.store, note["id"])       # nothing of it goes there before that is checked
         try:
             self.recorder.start(note["id"])
         except Exception:

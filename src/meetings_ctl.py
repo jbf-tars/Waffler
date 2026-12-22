@@ -184,7 +184,7 @@ class MeetingsController:
             push = _engine("live_push")
             # A "stop" from another device of the account is this app's own Stop.
             pusher = push.LivePusher(svc.store, svc.state, self._live_send, log=self._log, stop=self.stop,
-                                     on_no_team=self.forget_team)
+                                     on_no_team=self.forget_team, confirm_team=self.confirm_team)
             ts = _engine("team_space")
             others = _engine("live_others").LiveOthers(svc.state, self._live_send, device=push.device_name,
                                                        log=self._log, team=lambda: ts.current(svc.store))
@@ -335,7 +335,11 @@ class MeetingsController:
         saved = store.settings().get(ts.KEY)
         if isinstance(saved, dict) and saved.get("scope") not in (None, "", cred["scope"]):
             self._forget_team(store, "another account's team")
-        team = self._team_check(store, cred)
+        # A recording that went to the team by the choice this computer knew of: the service is
+        # asked first whether that still stands. No answer: the team's round waits for one.
+        team = self._team_check(store, cred, force=bool(ts.unconfirmed(store)))
+        if ts.unconfirmed(store):
+            return {}
         for _ in range(2):
             if not team:
                 return {}
@@ -382,6 +386,10 @@ class MeetingsController:
             return
         if new is not None:
             ts.remember(store, {**new, "scope": scope})
+            back = ts.settle(store)
+            if back:
+                self._log(f"[team] {back} new recording(s) kept as your own: that was chosen on another device")
+                self._on_change()
             if old is None or old != {k: new[k] for k in old}:
                 self._on_change()
 
@@ -393,6 +401,16 @@ class MeetingsController:
             self._log(f"[team] the team's copy here was forgotten ({why}): {done['dropped']} gone, "
                       f"{done['kept']} kept as your own")
             self._on_change()
+
+    def confirm_team(self) -> None:
+        """Ask the service now what the team is and where new recordings go
+        (the live words of one that just began wait for it). Never raises."""
+        try:
+            cred = _account().sync_credentials()
+            if cred:
+                self._team_check(self._svc().store, cred, force=True)
+        except Exception as e:  # noqa: BLE001
+            self._log(f"[team] not asked: {type(e).__name__}")
 
     def forget_team(self) -> None:
         """Forget the team's copy on this computer (the person left it, was

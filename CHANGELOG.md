@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **"Try again" always tries again.** Pressed while a meeting's notes were
   still being written, it did nothing. It now waits for them, then sends the
   missing part.
+- **A recording never reaches the team on an old choice.** If you had switched
+  new recordings back to "Me" on another device, this computer could still
+  send one to the team. It now checks first.
 
 ## [4.3.0] - 2026-12-21
 

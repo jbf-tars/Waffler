@@ -299,7 +299,7 @@ def test_new_recordings_go_to_the_team_when_chosen_and_say_so(fake, two):
     sent = []
     pusher = live_push.LivePusher(james.store, lambda: {"recording": True, "note_id": nid, "note_elapsed_s": 5},
                                   lambda m, p, b: (sent.append((m, p, b)), (200, {"ok": True, "words": True}, None))[1],
-                                  device="James's Mac")
+                                  device="James's Mac", confirm_team=james.ctl.confirm_team)
     pusher.tick()
     assert sent and sent[0][2]["space"] == "team"
     # Its sync goes to the team's space.
@@ -308,6 +308,64 @@ def test_new_recordings_go_to_the_team_when_chosen_and_say_so(fake, two):
     assert nid in fake.team_notes(tid) and nid not in fake.notes_of(JAMES)
     pushed = [r for r in fake.calls("POST", "/api/sync/push") if nid in r.body.decode()]
     assert pushed and all(r.query.get("space") == "team" for r in pushed)
+
+
+def _recording_on_an_old_choice(fake, james, akash):
+    """James's computer has "new recordings go to the team"; on his phone he then chose "Me",
+    and this computer, asked a moment before, has not heard. He records."""
+    tid = in_team(fake, james, akash)
+    james.use()
+    james.ctl.team_changed(account.team_set(new_recordings="team")["team"])
+    fake.members[james.user]["new_recordings"] = "me"            # on another device
+    james.ctl._svc().recorder.start = lambda note_id: None
+    assert james.ctl.start()["ok"]
+    nid = james.store.list_notes(limit=1)[0]["id"]
+    assert james.store.get_note(nid)["space"] == "team"
+    james.store.add_segments(nid, [{"source": "mic", "start_s": 0.0, "end_s": 2.0, "text": "a private word"}])
+    sent = []
+    pusher = live_push.LivePusher(james.store, lambda: {"recording": True, "note_id": nid, "note_elapsed_s": 5},
+                                  lambda m, p, b: (sent.append(b), (200, {"ok": True, "words": True}, None))[1],
+                                  device="James's Mac", confirm_team=james.ctl.confirm_team)
+    return tid, nid, sent, pusher
+
+
+def test_a_recording_never_reaches_the_team_on_a_choice_changed_elsewhere(fake, two):
+    james, akash = two
+    tid, nid, _sent, _pusher = _recording_on_an_old_choice(fake, james, akash)
+    james.store.update_note(nid, summary="## Notes", status="ready")
+    james.sync()
+    note = james.store.get_note(nid)
+    assert note["space"] == "" and note["added_by"] == "" and note["added_by_id"] == ""
+    assert nid not in fake.team_notes(tid)
+    james.sync()
+    assert nid in fake.notes_of(JAMES) and nid not in fake.team_notes(tid)
+    akash.sync()
+    assert akash.titles("team") == []
+
+
+def test_live_words_never_reach_the_team_on_a_choice_changed_elsewhere(fake, two):
+    _tid, nid, sent, pusher = _recording_on_an_old_choice(fake, *two)
+    pusher.tick()
+    assert sent and all("space" not in b for b in sent)          # as the person's own, at once
+    assert two[0].store.get_note(nid)["space"] == ""
+
+
+def test_with_no_answer_about_the_team_nothing_is_sent_to_it_yet(fake, two):
+    james, akash = two
+    tid, nid, sent, pusher = _recording_on_an_old_choice(fake, james, akash)
+    fake.members[james.user]["new_recordings"] = "team"          # the choice stands after all
+    fake.offline = True
+    pusher.tick()
+    assert sent == [] and james.store.get_note(nid)["space"] == "team"
+    fake.offline = False
+    pusher.tick()
+    assert sent and sent[-1]["space"] == "team"
+    asked = len(fake.calls("GET", "/api/team"))
+    pusher.tick()
+    assert len(fake.calls("GET", "/api/team")) == asked, "asked once for a recording, not every round"
+    james.store.update_note(nid, summary="## Notes", status="ready")
+    james.sync()
+    assert nid in fake.team_notes(tid)
 
 
 def test_the_meetings_page_record_button_follows_the_setting_too(fake, two):

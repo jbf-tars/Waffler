@@ -27,6 +27,7 @@ import re
 from .store import TEAM
 
 KEY = "team_space"                         # the engine's settings: the team, or nothing
+UNCONFIRMED = "team_unconfirmed"           # recordings given to the team by a choice not yet checked (ids)
 CURSORS = "account_team_sync_cursors"      # how far the team's sync has got (sync.py)
 _ID = re.compile(r"^[0-9a-f]{32}$")
 NAME_MAX = 80
@@ -77,6 +78,33 @@ def recording_space(store) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def unconfirmed(store) -> list[str]:
+    """Recordings that went to the team because new ones do, as far as this
+    computer knew. The choice is kept by the service for all the person's
+    devices and may have changed on another one, so nothing of these is sent
+    to the team until the service has been asked (settle)."""
+    got = store.settings().get(UNCONFIRMED)
+    return [i for i in got if isinstance(i, str)] if isinstance(got, list) else []
+
+
+def recorded(store, note_id: str) -> None:
+    """A recording into the team has begun."""
+    store.set_settings({UNCONFIRMED: [i for i in unconfirmed(store) if i != note_id][-199:] + [note_id]})
+
+
+def settle(store) -> int:
+    """The service has just said what the team is (remember): if new
+    recordings go to the person now, the unconfirmed ones are theirs. How
+    many were."""
+    ids = unconfirmed(store)
+    if not ids:
+        return 0
+    team = current(store)
+    moved = 0 if team and team["new_recordings"] == "team" else sum(store.make_own(i) for i in ids)
+    store.set_settings({UNCONFIRMED: None})
+    return moved
+
+
 def keep_when_forgetting(store) -> list[str]:
     """The team's meetings this computer should keep as the person's own if
     the team's copy is forgotten now: ones being recorded or written down
@@ -102,7 +130,7 @@ def forget(store) -> dict:
     sync got. {"dropped", "kept"}."""
     keep = keep_when_forgetting(store)
     out = store.forget_space(TEAM, keep)
-    store.set_settings({KEY: None, CURSORS: {}})
+    store.set_settings({KEY: None, CURSORS: {}, UNCONFIRMED: None})
     return out
 
 
