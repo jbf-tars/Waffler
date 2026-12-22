@@ -42,6 +42,7 @@ SHUTDOWN_SAVE_S = 10.0                        # quitting: how long stopping a me
 TEAM_EVERY_S = 300.0                          # how often the service is asked what the person's team is
 NOT_IN_TEAM = "You are not in a team."
 MOVE_BUSY = "Wait until this meeting is finished, then move it."
+NOT_THEIRS = "Only the person who added this meeting, or the team's owner, can delete it."
 
 
 def _account():
@@ -117,6 +118,10 @@ MIC_LOOK_S = 1.0                # how often a recording's microphone is looked a
 
 
 ONLY_OTHERS_S = 60.0            # the others spoke at least this long before a voice that is missing is worth saying
+
+
+class NotTheirs(ValueError):
+    """A team's meeting that someone else added: not this person's to delete."""
 
 
 class MeetingsController:
@@ -789,8 +794,12 @@ class MeetingsController:
 
     def delete(self, note_id: str) -> None:
         svc = self._svc()
-        if not svc.store.get_note(note_id):        # only a meeting that exists (an id is never a path)
+        note = svc.store.get_note(note_id)
+        if not note:                               # only a meeting that exists (an id is never a path)
             return
+        ts = _engine("team_space")
+        if not note.get("deleted") and not ts.may_delete(note, ts.current(svc.store)):
+            raise NotTheirs(NOT_THEIRS)
         if svc.state().get("note_id") == note_id:
             svc.stop_recording()
         svc.delete_note(note_id)

@@ -116,12 +116,23 @@ def for_page(note: dict, team: dict | None) -> dict:
     return note
 
 
+def may_delete(note: dict, team: dict | None) -> bool:
+    """A team's meeting is deleted by the person who added it, or the team's
+    owner: the service puts it back when anybody else tries. One nobody is
+    named against here is the service's to judge."""
+    if (note.get("space") or "") != TEAM or (team or {}).get("role") == "owner":
+        return True
+    by = note.get("added_by_id") or ""
+    return not by or by == (team or {}).get("me_id", "")
+
+
 def label(note: dict, team: dict | None) -> dict:
-    """{"space", "team", "added_by", "added_by_me"} for a note, for the
-    Meetings page; {} with no team and an own note."""
+    """{"space", "team", "added_by", "added_by_me", "can_delete"} for a note,
+    for the Meetings page; {} with no team and an own note."""
     if (note.get("space") or "") != TEAM:
         return {"space": "mine"} if team else {}
     me = (team or {}).get("me_id", "")
     return {"space": "team", "team": (team or {}).get("name", "") or "Your team",
             "added_by": note.get("added_by") or "",
-            "added_by_me": bool(me) and note.get("added_by_id") == me}
+            "added_by_me": bool(me) and note.get("added_by_id") == me,
+            "can_delete": may_delete(note, team)}

@@ -392,7 +392,10 @@ def _route(ctl, method: str, raw: str, body, waffler_theme: str):
             return full(note_id)
         if method == "DELETE":
             note_or_404(note_id)
-            ctl.delete(note_id)
+            try:
+                ctl.delete(note_id)
+            except ValueError as e:                  # a team's meeting someone else added (meetings_ctl.NotTheirs)
+                raise _Reply(409, str(e)) from None
             _engine("links").forget_orphans(store)
             return {"ok": True}
     if len(seg) == 3 and seg[0] == "notes" and seg[2] in ("move-to-team", "take-back") and method == "POST":

@@ -454,6 +454,38 @@ def test_the_page_lists_both_spaces_labelled_and_filters_them(fake, two):
     assert app["team"] == {"name": "Plane Sailing", "me": "James", "new_recordings": "me"}
 
 
+def test_a_team_meeting_is_deleted_by_who_added_it_or_the_owner(fake, two):
+    """The account puts back a meeting deleted by anybody else, so Waffler does not delete it."""
+    james, akash = two
+    in_team(fake, james, akash)                          # James is the owner
+    james.use()
+    by_james = james.note("Budget", space="team")
+    james.sync()
+    akash.use()
+    by_akash = akash.note("Site visit", space="team")
+    akash.sync()
+
+    page = {n["title"]: n for n in meetings_bridge.handle(akash.ctl, "GET", "/notes")["body"]}
+    assert page["Budget"]["can_delete"] is False and page["Site visit"]["can_delete"] is True
+    said = meetings_bridge.handle(akash.ctl, "DELETE", f"/notes/{by_james}")
+    assert said["status"] == 409 and "owner" in said["body"]["detail"]
+    assert akash.titles("team") == ["Budget", "Site visit"]
+
+    james.sync()
+    page = {n["title"]: n for n in meetings_bridge.handle(james.ctl, "GET", "/notes")["body"]}
+    assert page["Budget"]["can_delete"] and page["Site visit"]["can_delete"]
+    assert meetings_bridge.handle(james.ctl, "DELETE", f"/notes/{by_akash}")["status"] == 200
+    assert james.titles("team") == ["Budget"]
+
+
+def test_a_team_meeting_with_nobody_named_on_it_is_the_accounts_to_judge():
+    member = {"role": "member", "me_id": "u2"}
+    assert team_space.may_delete({"space": "team", "added_by_id": ""}, member)
+    assert team_space.may_delete({"space": "team", "added_by_id": "u2"}, member)
+    assert not team_space.may_delete({"space": "team", "added_by_id": "u1"}, member)
+    assert team_space.may_delete({"space": "", "added_by_id": ""}, None)
+
+
 # ── Settings, Account: the team ─────────────────────────────────────────────
 
 def test_start_invite_join_and_leave(fake, two):

@@ -1809,7 +1809,10 @@ class Api:
         return _get_meetings().rename(note_id, title)
 
     def meetings_delete(self, note_id: str) -> dict:
-        _get_meetings().delete(note_id)
+        try:
+            _get_meetings().delete(note_id)
+        except ValueError as e:          # a team's meeting someone else added (meetings_ctl.NotTheirs)
+            return {"ok": False, "error": str(e)}
         return {"ok": True}
 
     def meetings_ask(self, question: str, note_id: str = "", everything: bool = False,
