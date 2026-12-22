@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import secrets
+import socketserver
 import threading
 import urllib.error
 import urllib.request
@@ -27,6 +28,12 @@ def meeting(n, **changes):
            "status": ""}
     out.update(changes)
     return out
+
+
+class _Server(ThreadingHTTPServer):
+    def server_bind(self):          # as in _fake_llama_server.py: no lookup of the computer's name
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 class FakeGranola:
@@ -52,7 +59,7 @@ class FakeGranola:
         self.sessions = set()
         self.secrets = []                 # every token and code ever issued
         self.on_call = None               # called with (tool, arguments) before each answer
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.server = _Server(("127.0.0.1", 0), self._handler())
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.resource = self.base + "/mcp"
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

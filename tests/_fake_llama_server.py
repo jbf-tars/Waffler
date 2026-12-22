@@ -15,6 +15,7 @@ and answers anything else 401, as the real server does.
 """
 import json
 import os
+import socketserver
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,4 +124,13 @@ class Handler(BaseHTTPRequestHandler):
             pass                    # the engine closed the connection: that is "stop"
 
 
-ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # The library also looks this computer's network name up here, which can
+        # be slow (thought to be why these tests took 12 minutes on GitHub's
+        # Macs on 22 December 2026, and 12 seconds here); nothing reads the name.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+Server(("127.0.0.1", PORT), Handler).serve_forever()
