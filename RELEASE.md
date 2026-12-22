@@ -28,7 +28,8 @@ CI workflows exist and pass on `main` (`ci.yml` also runs on `one-app`):
 
 - `.github/workflows/ci.yml` — on every push and pull request, a macOS job and
   a Windows job. Both: the pyflakes undefined-name gate over `app.py`, `src/`
-  and `src/meetings/`, and the whole offline suite (`python -m pytest tests/ -q`).
+  and `src/meetings/`, and the whole offline suite, in four parts at once
+  (`scripts/test_part.py`; by hand, `python -m pytest tests/ -q`).
   macOS also: an import of every `src` module, four test files run directly,
   the CHANGELOG-version match and the doc-drift guard.
 - `.github/workflows/macos-release.yml` — fires on `v*` tag, produces signed DMG
