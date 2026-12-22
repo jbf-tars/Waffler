@@ -116,6 +116,7 @@ def _model_dir():
 def test_the_stand_in_finds_a_chunk_that_begins_just_before_its_channel(tmp_path):
     # The Recorder lines two channels up with a few samples of quiet. From 8 of
     # them on, nothing was found and a side of the meeting read as lost.
+    pytest.importorskip("resource", reason="the benchmark measures memory with a module Windows has not")
     import numpy as np
     sys.path.insert(0, str(BENCH))
     try:
