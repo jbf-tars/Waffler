@@ -11,6 +11,8 @@ seconds.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import math
 import queue
 import re
@@ -25,7 +27,8 @@ import numpy as np
 from . import audioproc, speakers
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, safe_note_id
-from .transcribe import SPEECH_NEEDS_SETUP, TranscribeError, part_seconds, transcribe, unpacked, uses_plus
+from .transcribe import (SPEECH_NEEDS_SETUP, TranscribeError, one_stretch, part_seconds, transcribe, unpacked,
+                         uses_plus)
 
 CHUNK_MIN_S = 15.0
 CHUNK_MAX_S = 28.0
@@ -2555,9 +2558,19 @@ def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, b
     """One part's sources written down, each line's times put back on the
     note's clock. Nothing is stored here."""
     per_source: dict[str, list[dict]] = {}
-    for source, chunks in sources.items():
-        audio, spans = _packed(chunks, start_s)
-        segs = transcribe(audio, settings, backend=backend, fall_back=False)
+    packed = {source: _packed(chunks, start_s) for source, chunks in sources.items()}
+    # Both sides of a call are the same minutes: Waffler Plus is told so, and
+    # counts them once. The name says nothing of the meeting, and is the same
+    # when a part that failed is sent again.
+    stretch = None
+    if len(packed) > 1:
+        names = sorted(f"{f.parent.name}/{f.name}" for chunks in sources.values() for _, f in chunks)
+        begin = min(said for _, spans in packed.values() for _, said, _ in spans)
+        end = max(said + length for _, spans in packed.values() for _, said, length in spans)
+        stretch = (hashlib.sha256("\n".join(names).encode()).hexdigest()[:32], end - begin)
+    for source, (audio, spans) in packed.items():
+        with one_stretch(*stretch) if stretch else contextlib.nullcontext():
+            segs = transcribe(audio, settings, backend=backend, fall_back=False)
         per_source[source] = [
             {"start_s": start_s + unpacked(s["start_s"], spans),
              "end_s": start_s + max(unpacked(s["end_s"], spans, end=True), unpacked(s["start_s"], spans)),

@@ -533,3 +533,46 @@ def test_home_is_told_which_part_while_a_long_meeting_is_written_down(plus, monk
         ctl.shutdown()
     card = (ROOT / "ui" / "meetings.js").read_text(encoding="utf-8")
     assert "n.progress ? 'Transcribing. ' + n.progress + '.' : 'Writing the notes. This takes a moment.'" in card
+
+
+# ── both sides of a call are the same minutes ───────────────────────────────
+
+def _part(tmp_path, **sides):
+    """{source: [(where on the meeting's clock, its file)]}, as _parts gives them."""
+    folder = tmp_path / "a-note-with-its-own-id"
+    folder.mkdir(exist_ok=True)
+    out = {}
+    for source, starts in sides.items():
+        for at, seconds in starts:
+            f = folder / f"{recorder.chunk_name(1, at, source)}.wait.flac"
+            recorder._save(f, _speech(seconds))
+            out.setdefault(source, []).append((at, f))
+    return out
+
+
+def test_both_sides_of_a_call_are_sent_as_the_same_minutes(plus, tmp_path):
+    call = _part(tmp_path, mic=[(0.0, 6.0), (40.0, 6.0)], system=[(20.0, 10.0)])
+    recorder._write_part(call, 0.0, 1, {}, None)
+    mic, system = plus.transcriptions
+    assert mic["same_time"] == system["same_time"] and len(mic["same_time"]) == 32
+    assert float(mic["span_s"]) == float(system["span_s"]) == pytest.approx(46, abs=0.1), "first word to last"
+    assert "note" not in mic["same_time"], "a name that says nothing of the meeting"
+    recorder._write_part(call, 0.0, 1, {}, None)                 # it failed, say, and goes again
+    assert plus.transcriptions[-1]["same_time"] == mic["same_time"]
+    later = _part(tmp_path, mic=[(60.0, 6.0)], system=[(60.0, 6.0)])
+    recorder._write_part(later, 60.0, 1, {}, None)
+    assert plus.transcriptions[-1]["same_time"] != mic["same_time"], "other minutes, another name"
+
+
+def test_a_meeting_with_one_side_says_nothing_of_the_kind(plus, tmp_path):
+    recorder._write_part(_part(tmp_path, mic=[(0.0, 6.0)]), 0.0, 1, {}, None)
+    assert "same_time" not in plus.transcriptions[0] and "span_s" not in plus.transcriptions[0]
+    recorder._write_part(_part(tmp_path, mic=[(0.0, 6.0)], system=[(0.0, 6.0)]), 0.0, 1, {}, None)
+    account.transcribe(mt.to_flac(_speech()))                                  # after a call, nothing is left over from it
+    assert "same_time" in plus.transcriptions[-2] and "same_time" not in plus.transcriptions[-1]
+
+
+@pytest.mark.parametrize("name, span", [("", 60.0), ("short", 60.0), ("has spaces in it, 16+", 60.0), ("a" * 32, 0.0)])
+def test_an_odd_name_or_length_is_not_sent(plus, name, span):
+    account.transcribe(mt.to_flac(_speech()), same_time=name, span_s=span)
+    assert "same_time" not in plus.transcriptions[-1] and "span_s" not in plus.transcriptions[-1]

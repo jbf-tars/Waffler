@@ -22,6 +22,8 @@ confidence numbers to catch them by.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import re
 import time
 import zlib
@@ -698,6 +700,22 @@ def part_seconds(settings: dict | None = None) -> float:
     return PLUS_PART_S if plus_for_now(settings) else 0.0
 
 
+# The two sides of a call are the same minutes, sent one after the other:
+# (the stretch's name, how long it lasted) while its sides are being written
+# down (one_stretch), so that Waffler Plus counts them once. This thread's own.
+_STRETCH: contextvars.ContextVar = contextvars.ContextVar("meeting_stretch", default=None)
+
+
+@contextlib.contextmanager
+def one_stretch(name: str, span_s: float):
+    """What is sent to Waffler Plus in here is one stretch of a meeting, `span_s` long."""
+    token = _STRETCH.set((name, span_s))
+    try:
+        yield
+    finally:
+        _STRETCH.reset(token)
+
+
 def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = False,
                      raw_out: list | None = None) -> list[dict]:
     """One part of a meeting, written down by the account service (POST
@@ -710,8 +728,10 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
     never retried with a key: the audio is kept, to try again."""
     acct = _account()
     flac = to_flac(audio)
+    stretch = _STRETCH.get()
+    side = {"same_time": stretch[0], "span_s": stretch[1]} if stretch else {}
     for attempt in range(3):
-        answer = acct.transcribe(flac, language=language)       # no Vocabulary: NO_HINT
+        answer = acct.transcribe(flac, language=language, **side)       # no Vocabulary: NO_HINT
         reason = answer.get("reason")
         waits = reason == "too_many" or (reason == "plus_burst" and not can_fall_back)
         if answer.get("ok") or not waits or attempt == 2:

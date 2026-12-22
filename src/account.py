@@ -1167,16 +1167,22 @@ def _number(value) -> bool:
 
 @_answers
 def transcribe(audio: bytes, *, filename: str = "audio.flac", content_type: str = "audio/flac",
-               language=None, words=(), timeout: float = PLUS_TRANSCRIBE_TIMEOUT_S) -> dict:
+               language=None, words=(), same_time: str = "", span_s: float = 0.0,
+               timeout: float = PLUS_TRANSCRIBE_TIMEOUT_S) -> dict:
     """A recording (a meeting, or a part of one), written down by the service
     (POST /api/plus/transcribe): the audio goes up, timed segments come back
     in the same request, and the service keeps nothing of it.
     {"ok", "segments": [{"start_s", "end_s", "text", "no_speech_prob"?}], "seconds",
     "language"}:
     the times are seconds from the start of this upload. `language` and
-    `words` are as for dictate. A refusal is one sentence; with "too_many"
-    there is also "wait_s", how long the service said to wait."""
+    `words` are as for dictate. `same_time` with `span_s`: this is one side of
+    a stretch of a meeting that lasted `span_s`, and the other side goes with
+    the same name, so the service counts those minutes once, not twice. A
+    refusal is one sentence; with "too_many" there is also "wait_s", how long
+    the service said to wait."""
     form = {}
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,64}", same_time) and span_s > 0:
+        form.update(same_time=same_time, span_s=f"{span_s:.2f}")
     if isinstance(language, str) and re.fullmatch(r"[A-Za-z-]{1,12}", language) and language != "auto":
         form["language"] = language
     listed = [" ".join(re.split(r"[,\s]+", w)).strip()[:DICTATE_WORD_CHARS].strip()
