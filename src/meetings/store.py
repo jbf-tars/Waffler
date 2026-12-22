@@ -1309,21 +1309,32 @@ class Store:
             self._make_own(note_id)
         return True
 
+    def recorded_here(self, note_id: str) -> bool:
+        """Whether this computer holds a recording of the note. Recordings are
+        never synced, so one that is here was made or imported here, and there
+        is no other copy of it."""
+        try:
+            folder = self.audio_root / safe_note_id(note_id)
+        except ValueError:
+            return False
+        return folder.is_dir() and any(p.is_file() for p in folder.rglob("*"))
+
     def forget_space(self, space: str, keep=()) -> dict:
         """Remove everything of `space` ("team") from this computer: its
         notes, their transcripts and audio, and its folders, with no
         tombstones (nothing is sent anywhere because of it). The notes in
-        `keep` stay, as the person's own from now on: in no folder, no one
-        named as adding them, and dated now so their own space's sync sends
-        them. {"dropped": n, "kept": n}."""
+        `keep`, and every one whose recording is on this computer
+        (recorded_here), stay, as the person's own from now on: in no folder,
+        no one named as adding them, and dated now so their own space's sync
+        sends them. {"dropped": n, "kept": n}."""
         if space != TEAM:
             raise ValueError("only the team's space is ever forgotten")
         keep = set(keep or ())
         with self._write:
-            ids = [r["id"] for r in self.db.execute("SELECT id FROM notes WHERE space=?", (space,)).fetchall()]
+            rows = self.db.execute("SELECT id, deleted FROM notes WHERE space=?", (space,)).fetchall()
             dropped = kept = 0
-            for nid in ids:
-                if nid in keep:
+            for nid, deleted in [(r["id"], r["deleted"]) for r in rows]:
+                if nid in keep or (not deleted and self.recorded_here(nid)):
                     self._make_own(nid)
                     kept += 1
                 else:

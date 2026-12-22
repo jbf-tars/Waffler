@@ -236,6 +236,48 @@ def test_a_meeting_being_recorded_into_the_team_becomes_their_own_when_they_are_
     assert note and note["space"] == "" and note["status"] == "recording"
 
 
+def _recorded_here(person, title, **more) -> str:
+    """A finished meeting with its recording on this computer (recordings are never synced)."""
+    nid = person.note(title, **more)
+    folder = person.store.audio_root / nid
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "mic-00000.flac").write_bytes(b"the only copy of this recording")
+    return nid
+
+
+@pytest.mark.parametrize("how", ["left", "another team", "found on a sync"])
+def test_a_recording_on_this_computer_outlives_the_team(fake, two, how):
+    """What someone recorded into the team stayed in the team when they left, but the
+    recording itself, which is only ever on their own computer, was deleted with the copy."""
+    james, akash = two
+    in_team(fake, james, akash)
+    akash.use()
+    mine = _recorded_here(akash, "I recorded this", space="team")
+    akash.sync()
+    akash.sync()                                          # sent, and heard back from the team
+    assert akash.store.get_note(mine)["space"] == "team"
+    james.use()
+    james.note("James recorded this", space="team")
+    james.sync()
+    akash.sync()
+    assert sorted(akash.titles()) == ["I recorded this", "James recorded this"]
+    del fake.members[akash.user]
+    akash.use()
+    if how == "left":
+        akash.ctl.forget_team()
+    elif how == "another team":
+        fake.make_team(AKASH, "Akash & Co", "Akash")
+        akash.ctl.team_changed(account.team_get()["team"])
+    else:
+        akash.sync()
+    assert akash.titles() == ["I recorded this"], "a teammate's meeting goes, his own stays"
+    note = akash.store.get_note(mine)
+    assert note["space"] == "" and not note["added_by_id"]
+    assert (akash.store.audio_root / mine / "mic-00000.flac").read_bytes() == b"the only copy of this recording"
+    akash.sync()
+    assert mine in fake.notes_of(AKASH), "and it is sent to his own space"
+
+
 def test_another_team_now_starts_again_from_nothing(fake, two):
     james, akash = two
     in_team(fake, james, akash)

@@ -18,7 +18,9 @@ When the person is no longer in the team (the service answers 404 `no_team`,
 or `GET /api/team` says no team, or names another one), the team's copy here
 is forgotten (`forget`): the team's meetings are not the person's to keep. A
 meeting of theirs that the team has not had yet (being recorded, still being
-written down, or changed since the team's last sync) stays, as their own.
+written down, or changed since the team's last sync) stays, as their own, and
+so does any meeting whose recording is on this computer: recordings are never
+synced, so it is the only copy (store.py forget_space).
 """
 from __future__ import annotations
 

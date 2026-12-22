@@ -3769,7 +3769,7 @@
     }
     if (kind === 'leave') {
       return { title: 'Leave ' + (team || 'the team') + '?',
-               desc: 'Its meetings leave this computer. Meetings you added stay with the team.',
+               desc: 'Its meetings leave this computer. Meetings you added stay with the team, and ones recorded on this computer stay here too.',
                yes: 'Leave', no: 'Stay' };
     }
     if (kind === 'delete') {

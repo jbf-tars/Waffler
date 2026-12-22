@@ -57,7 +57,7 @@ def test_an_invitation_says_whether_the_person_was_emailed():
 @needs_node
 def test_what_is_asked_before_something_is_undone():
     leave = js("L.teamConfirm('leave', '', 'Plane Sailing')")
-    assert leave["title"] == "Leave Plane Sailing?" and "Meetings you added stay with the team." in leave["desc"]
+    assert leave["title"] == "Leave Plane Sailing?" and "Meetings you added stay with the team, and ones recorded on this computer stay here too." in leave["desc"]
     remove = js("L.teamConfirm('remove', 'Akash', 'Plane Sailing')")
     assert remove["title"] == "Remove Akash from Plane Sailing?" and remove["yes"] == "Remove"
     assert "for good" in js("L.teamConfirm('delete', '', 'Plane Sailing')")["desc"]

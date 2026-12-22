@@ -6,11 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-23
+
+Pay as you go for Waffler Plus, and your recordings stay yours.
+
 ### Added
 - **Pay as you go, when it goes on sale.** Settings, Account offers it beside
-  the monthly and yearly plans, and shows what the month comes to so far.
+  the monthly and yearly plans, says what each one costs you, and shows what
+  the month comes to so far.
+- **Waffler Plus works as soon as you buy it.** Bought from this window, it
+  becomes the way Waffler hears and writes, with nothing else to switch on.
+
+### Changed
+- **A call counts once.** Your side and the other side of a call are the same
+  minutes, so Waffler Plus now counts them as one.
 
 ### Fixed
+- **Leaving a team never deletes a recording you made.** Meetings recorded on
+  this computer went with the rest of the team's when you left, recording and
+  all. They now stay, as your own.
 - **A dictation kept while you were offline is sent when you are back.** After
   about 20 minutes with no internet Waffler stopped trying, and it waited for
   you to press Try again. It now keeps trying for a day.
