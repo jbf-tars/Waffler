@@ -3335,8 +3335,9 @@ class WhisperTranscriber:
         probes = [] if exclude else paused
         plan = candidates + probes
         last_err = None
-        net_failed = []     # (provider, kind) where this network was the reason
-        taken_over = []     # those, and the ones that refused the key
+        no_answer = []      # could not be reached, or took it and never answered
+        refused = []        # no longer accept the key
+        taken_over = []     # (provider, kind) another one can stand in for
         for i, prov in enumerate(plan):
             probe = i >= len(candidates)
             nxt = plan[i + 1] if i + 1 < len(plan) else None
@@ -3354,9 +3355,14 @@ class WhisperTranscriber:
             if ok:
                 self._record_failovers(taken_over, prov)
                 return value
-            last_err = value
-            if failure.kind in _nh.NETWORK_KINDS:
-                net_failed.append((prov, failure.kind))
+            # A refused key is not why the words did not come when another
+            # provider could not do it: the other one's error is the one to keep.
+            if last_err is None or failure.kind != _nh.KEY:
+                last_err = value
+            if failure.kind == _nh.KEY:
+                refused.append(prov)
+            elif failure.kind in _nh.NETWORK_KINDS or failure.kind == _nh.SLOW:
+                no_answer.append(prov)
             if failure.kind in _nh.TAKEN_OVER_KINDS:
                 taken_over.append((prov, failure.kind))
 
@@ -3364,12 +3370,16 @@ class WhisperTranscriber:
         # back to whatever single backend was configured at init.
         if last_err is not None:
             # Every provider failed because it could not be reached (no
-            # connection, or a network that refuses it) and the model on this
-            # computer is downloaded: it hears the dictation, so the words do
-            # not wait for the network (the dictation audit, December 2026).
-            # Not in the alternate-provider retry, and never when a provider
-            # answered with an error of its own (a limit, a key, a fault).
-            if not exclude and plan and len(net_failed) == len(plan):
+            # connection, or a network that refuses it) or never answered, and
+            # the model on this computer is downloaded: it hears the dictation,
+            # so the words do not wait for the network (the dictation audit,
+            # December 2026). A provider whose key is refused could not have
+            # done it either way, so it does not stand in the way. Not in the
+            # alternate-provider retry, not when every key is refused, and
+            # never when a provider answered with an error of its own (a
+            # limit, a fault).
+            if (not exclude and no_answer
+                    and len(no_answer) + len(refused) == len(plan)):
                 heard = self._offline_local(audio_bytes)
                 if heard is not None:
                     return heard

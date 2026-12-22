@@ -7756,7 +7756,7 @@ class WafflerPipeline:
                 sentence = _account_mod().plus_sentence(str(error))
             except Exception:
                 sentence = ""
-            return f"PLUS|{sentence}" if sentence else _unsent.classify_reason(str(error))
+            return f"PLUS|{sentence}" if sentence else _unsent.classify_reason(_unsent.reason_text(error))
 
         return _command_action.Hooks(
             settings=self._read_settings,
@@ -9435,7 +9435,7 @@ class WafflerPipeline:
                     _why = (f"deadline: no answer in "
                             f"{_pw.transcribe_deadline_s(run.audio_seconds, run.local_stt):.0f}s")
                 else:
-                    _why = str(_asr.error)
+                    _why = _unsent.reason_text(_asr.error)
                 _log_to_file(f"[pipeline] transcription not finished ({_asr.status}), "
                              f"keeping the recording: {_why[:160]}")
                 run.enter(_pw.SAVING)
@@ -10652,7 +10652,7 @@ class WafflerPipeline:
                 elif asr.status == _pw.DEADLINE:
                     kind = _unsent.REASON_TIMEOUT
                 else:
-                    kind = _unsent.classify_reason(str(asr.error))
+                    kind = _unsent.classify_reason(_unsent.reason_text(asr.error))
                 _log_to_file(f"[unsent] {unsent_id} still not sent ({asr.status}, {kind})")
                 updated = _unsent.with_attempt(entry, auto=auto, reason=kind)
                 if kind == _unsent.REASON_EMPTY:
@@ -10834,7 +10834,7 @@ class WafflerPipeline:
                 elif asr.status == _pw.DEADLINE:
                     kind = _unsent.REASON_TIMEOUT
                 else:
-                    kind = _unsent.classify_reason(str(asr.error))
+                    kind = _unsent.classify_reason(_unsent.reason_text(asr.error))
                 _log_to_file(f"[redo] not done ({asr.status}, {kind}); the entry is as it was")
                 return {"ok": False, "reason": kind}
             info = asr.value[1]

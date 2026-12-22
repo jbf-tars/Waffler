@@ -4,6 +4,17 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **A dictation kept while you were offline is sent when you are back.** After
+  about 20 minutes with no internet Waffler stopped trying, and it waited for
+  you to press Try again. It now keeps trying for a day.
+- **The model on your computer steps in on a bad connection too.** One key that
+  no longer worked, or a service that never answered, kept it from helping.
+- **A dictation that failed says the real reason.** With one key refused and
+  the other service unreachable, it blamed the key.
+
 ## [4.3.1] - 2026-12-22
 
 A privacy fix for teams, and no more words nobody said.

@@ -16,9 +16,10 @@ This module holds the rules; app.py does the sending. The rules:
   * Sending uses the user's own keys, through the same transcriber the
     dictation used. Nothing is pasted: the words go into the Journal card.
   * Automatic retries are bounded: recordings from the last day only, at
-    most three automatic attempts each, spaced out, and never while a
-    dictation is recording or being processed. Try again on the card always
-    works.
+    most three automatic attempts each that reached a provider, spaced out,
+    and never while a dictation is recording or being processed. A try that
+    reached nobody (no connection) cost nothing and is not one of the three:
+    a long journey must not use them up. Try again on the card always works.
   * A request Waffler stopped waiting for is still answered, and billed, by
     the provider. While it runs nothing sends that recording again, and the
     words it brings back go into the card (app.py _collect_late_words).
@@ -37,8 +38,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 try:
+    import net_health as _nh
     from user_messages import INTERRUPTED_MESSAGE
 except ImportError:  # imported as src.unsent
+    from src import net_health as _nh
     from src.user_messages import INTERRUPTED_MESSAGE
 
 UNSENT_DIRNAME = "unsent"
@@ -53,6 +56,9 @@ _ID_RE = re.compile(r"^recording-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{1,3})
 AUTO_MAX_AGE = timedelta(hours=24)
 AUTO_MAX_ATTEMPTS = 3
 AUTO_BACKOFF_S = (60.0, 300.0, 900.0)
+# With no connection the wait stops growing here: a try that reaches nobody is
+# free, and the words should not wait long once the connection is back.
+OFFLINE_BACKOFF_MAX_S = 300.0
 
 # Why a recording was not sent. The Journal card turns these into a sentence
 # (ui/logic.js notSentView), so the raw error never reaches the screen.
@@ -85,6 +91,21 @@ NO_WORDS_MIN_VOICED_S = 1.0
 _HELD = (REASON_CANCELLED, REASON_INTERRUPTED, REASON_NO_WORDS)
 
 
+# What reason_text puts before the words of an error that means nobody was reached.
+_NOT_REACHED = "not reached: "
+
+
+def reason_text(error) -> str:
+    """A transcription failure as the text ``classify_reason`` sorts. A
+    connection that never opened says "Request timed out." in both SDKs, the
+    same as a provider that took the recording and never answered; only the
+    error's cause tells them apart (net_health.classify), so it is said here."""
+    text = str(error or "")
+    if isinstance(error, BaseException) and _nh.classify(error).kind == _nh.UNREACHABLE:
+        return _NOT_REACHED + text
+    return text
+
+
 def classify_reason(error_text: str) -> str:
     """Sort a transcription failure into one of the REASON_ kinds."""
     text = str(error_text or "")
@@ -99,6 +120,8 @@ def classify_reason(error_text: str) -> str:
         return REASON_INTERRUPTED
     if lower == REASON_NO_WORDS:
         return REASON_NO_WORDS
+    if lower.startswith(_NOT_REACHED):
+        return REASON_OFFLINE
     if "deadline" in lower or "took too long" in lower:
         return REASON_TIMEOUT
     if ("403" in text or "401" in text or "access denied" in lower
@@ -261,7 +284,10 @@ def auto_retry_due(entry: dict, now: datetime = None, ignore_backoff: bool = Fal
     if ignore_backoff:
         return True
     last = _parse(entry.get("last_attempt_at")) or made
-    wait = AUTO_BACKOFF_S[min(attempts, len(AUTO_BACKOFF_S) - 1)]
+    tries = attempts + int(entry.get("offline_tries") or 0)
+    wait = AUTO_BACKOFF_S[min(tries, len(AUTO_BACKOFF_S) - 1)]
+    if entry.get("not_sent_reason") == REASON_OFFLINE:
+        wait = min(wait, OFFLINE_BACKOFF_MAX_S)
     return (now - last).total_seconds() >= wait
 
 
@@ -281,7 +307,9 @@ def with_attempt(entry: dict, *, auto: bool, reason: str, now: datetime = None) 
     now = now or datetime.now()
     out = dict(entry)
     if auto:
-        out["auto_attempts"] = int(out.get("auto_attempts") or 0) + 1
+        # Nobody was reached, so nothing was sent or paid for: not one of the three.
+        count = "offline_tries" if reason == REASON_OFFLINE else "auto_attempts"
+        out[count] = int(out.get(count) or 0) + 1
     out["last_attempt_at"] = now.isoformat(timespec="seconds")
     out["not_sent_reason"] = reason
     out["will_retry"] = will_auto_retry(out, now)
@@ -297,7 +325,7 @@ def resolved(entry: dict, *, transcript: str, styled: str, now: datetime = None)
     now = now or datetime.now()
     out = {k: v for k, v in entry.items()
            if k not in ("failed", "error", "audio_path", "unsent_id", "not_sent_reason",
-                        "auto_attempts", "last_attempt_at", "will_retry", "provider_name")}
+                        "auto_attempts", "offline_tries", "last_attempt_at", "will_retry", "provider_name")}
     out["text"] = transcript
     out["styled"] = styled
     out["word_count"] = len(styled.split())

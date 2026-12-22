@@ -178,7 +178,9 @@ def test_the_drain_stops_at_the_first_refusal_so_a_down_service_is_not_hammered(
 def test_automatic_tries_are_bounded(tmp_path):
     p = make_pipeline(tmp_path)
     uid = _fail_one(p)["unsent_id"]
-    p.transcriber.error = ConnectionError("Connection error.")
+    # The provider was reached and said no. Tries made with no internet are not
+    # counted: tests/test_bad_connection.py.
+    p.transcriber.error = RuntimeError("Error code: 429 - rate limit reached")
     for _ in range(unsent.AUTO_MAX_ATTEMPTS + 2):
         p._drain_unsent("test", ignore_backoff=True)
     calls = p.transcriber.calls
@@ -291,7 +293,7 @@ def test_the_automatic_schedule():
     assert unsent.auto_retry_due(fresh, now, ignore_backoff=True) is True
     fresh["timestamp"] = (now - timedelta(seconds=61)).isoformat()
     assert unsent.auto_retry_due(fresh, now) is True
-    once = unsent.with_attempt(fresh, auto=True, reason="offline", now=now)
+    once = unsent.with_attempt(fresh, auto=True, reason="timeout", now=now)
     assert once["auto_attempts"] == 1 and once["will_retry"] is True
     assert unsent.auto_retry_due(once, now + timedelta(seconds=200)) is False   # then 5 min
     assert unsent.auto_retry_due(once, now + timedelta(seconds=301)) is True
