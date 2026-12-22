@@ -21,6 +21,9 @@ A privacy fix for teams, and no more notes about things nobody said.
   recording a few seconds long, Waffler could turn the whole list into topics
   and next steps nobody said. It now uses only the words that were said, or
   that something said sounds like.
+- **No more "Thank you." that nobody said.** Over a long quiet stretch, a
+  meeting's transcript could fill up with them. Waffler now leaves them out,
+  and listens again where someone was speaking.
 - **Inviting someone tells you what to do next.** Waffler says whether they
   were emailed, or whether to tell them yourself.
 

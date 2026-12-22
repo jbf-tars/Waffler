@@ -68,6 +68,10 @@ _LOOP_RATIO = 2.4
 # service refused (kind "empty"): it waits, is tried again by itself, and is
 # set aside with a line saying which stretch couldn't be transcribed.
 EMPTY_SPEECH_S = 1.5
+# When both tries answer only a sign-off ("Thank you.") for the whole of it,
+# this much voice before the meeting says that something is missing: less is
+# someone in the next room, and two answers that nobody said anything to write.
+SIGNOFF_SPEECH_S = 5.0
 EMPTY_ANSWER = ("Part of this meeting came back with no words, although someone was speaking. "
                 "Waffler tries it again by itself.")
 # A voice repeats itself 80 to 400 times a second for a syllable at a time;
@@ -116,6 +120,26 @@ def is_outro(text) -> bool:
     parts = [re.sub(r"\s*,\s*", " ", p).strip(" ,;:-") for p in re.split(r"[.!?]+", t)]
     parts = [p for p in parts if p]
     return bool(parts) and len(parts) <= 3 and all(_OUTRO_SENTENCE_RE.match(p) for p in parts)
+
+
+# A sign-off as a line this long was not said: it takes a second or two.
+# Whisper writes one "Thank you." over a whole stretch of room noise or far
+# voices, and there is enough sound under it to pass for speech: 47 such lines
+# in one real meeting of three hours (18 Dec 2026). Of 319 lines that were
+# only a sign-off, 125 lasted under 6 s and 190 over 9 s, hardly any between.
+_SIGNOFF_LASTS_S = 8.0
+_SIGNOFF_WORDS = 4             # more words than this: judged on the sound under them
+
+
+def _stretched_signoff(text: str, seconds: float, voiced: float) -> bool:
+    """Is this one sign-off written over a stretch far too long for it?
+    `voiced`: the seconds of sound under the line. A longer one ("Okay, thank
+    you everyone, see you tomorrow. Bye.") stays when the sound could be it."""
+    if seconds < _SIGNOFF_LASTS_S or not is_outro(text):
+        return False
+    if len(text.split()) <= _SIGNOFF_WORDS:
+        return True
+    return sum(ch.isalpha() for ch in text) < _MIN_LETTERS_PER_VOICED_S * voiced
 
 
 def _get(obj, name, default=None):
@@ -181,6 +205,17 @@ def _heard_nothing(raw, segs, audio: np.ndarray) -> bool:
     if segs or _only_sounds(raw):
         return False
     return speech_seconds(audio) >= EMPTY_SPEECH_S
+
+
+def _no_words_twice(raw, audio: np.ndarray) -> list[dict]:
+    """What two answers with no words for speech come to: nothing said when
+    the second (`raw`) is only a sign-off and there is little voice, else
+    kind "empty" is raised and the meeting says a part is missing."""
+    texts = [str(_get(s, "text", "") or "").strip() for s in raw or []]
+    texts = [t for t in texts if t]
+    if texts and all(is_outro(t) for t in texts) and speech_seconds(audio) < SIGNOFF_SPEECH_S:
+        return []
+    raise TranscribeError(EMPTY_ANSWER, "empty")
 
 
 def _loop_ratio(text: str) -> float:
@@ -298,6 +333,8 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
         if logprob < -1.0 or (no_speech > 0.6 and logprob < -0.5):
             continue
         if is_outro(text) and (voiced < _SEGMENT_MIN_VOICED_S or no_speech > _NO_SPEECH_PROB):
+            continue
+        if _stretched_signoff(text, end - start, voiced):
             continue
         near = voiced_between(mask, start - _EDGE_S, end + _EDGE_S)
         # Dated from the start of the audio, with no voice there: perhaps the
@@ -819,9 +856,7 @@ def _no_words_again(audio: np.ndarray, ask) -> list[dict]:
     (the raw answer goes in `raw`). Nothing again raises kind "empty"."""
     raw: list = []
     segs = ask(raw)
-    if _heard_nothing(raw, segs, audio):
-        raise TranscribeError(EMPTY_ANSWER, "empty")
-    return segs
+    return _no_words_twice(raw, audio) if _heard_nothing(raw, segs, audio) else segs
 
 
 def _local(audio: np.ndarray, settings: dict, language: str, backend) -> list[dict]:
@@ -895,12 +930,13 @@ def _by_key(audio: np.ndarray, settings: dict, backend, language: str,
         if not _heard_nothing(raw, segs, audio):
             return segs
         empty.append(provider)
+        nothing = raw
         if len(empty) >= 2 or not again:
             break
     if not empty:
         raise _failure(last)
     if len(empty) >= 2 or not again:
-        raise TranscribeError(EMPTY_ANSWER, "empty")
+        return _no_words_twice(nothing, audio)
     _log("[meetings] an answer with no words for speech: asked once more")
     if _local_model_ready():
         return _no_words_again(audio, lambda r: _transcribe_local(audio, settings, language, backend, raw_out=r, whole=True))

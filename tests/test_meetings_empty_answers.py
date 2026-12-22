@@ -327,3 +327,65 @@ def test_transcribe_again_that_comes_back_empty_keeps_the_transcript_and_says_so
     error = store.get_note(note["id"])["error"]
     assert error and "by itself" not in error, error
     assert "as it was" in error, error
+
+
+# ── one "Thank you." written over a whole stretch ────────────────────────────
+
+def murmur(seconds: float, voice: float) -> np.ndarray:
+    """A quiet room with `voice` seconds of someone speaking in the middle."""
+    a = np.random.default_rng(3).normal(0, 0.0005, int(seconds * RATE)).astype(np.float32)
+    v = speech(voice)
+    at = (len(a) - len(v)) // 2
+    a[at:at + len(v)] += v
+    return a
+
+
+def line(text, start, end, **more):
+    return {"start": start, "end": end, "text": text, **more}
+
+
+@pytest.mark.parametrize("text", ["Thank you.", "Thank you for watching!", "Thanks for watching", "Bye.", "you", "Thank you. Bye."])
+def test_a_sign_off_over_a_whole_stretch_was_not_said(text):
+    assert mt.clean_segments([line(text, 0.0, 26.4)], murmur(26.4, 4.0)) == []
+
+
+@pytest.mark.parametrize("text, start, end", [
+    ("Thank you.", 11.0, 13.0),                                              # as long as saying it takes
+    ("Thank you. Bye.", 10.0, 15.0),
+    ("I don't know.", 0.0, 26.4),                                            # not a sign-off: never judged this way
+    ("Okay, thank you everyone for that. See you tomorrow. Bye bye.", 8.0, 17.0),
+])
+def test_what_someone_may_have_said_stays(text, start, end):
+    assert [s["text"] for s in mt.clean_segments([line(text, start, end)], murmur(26.4, 6.0))] == [text]
+
+
+def test_the_lines_around_it_stay():
+    a = np.concatenate([speech(6.0), murmur(20.0, 2.0), speech(6.0)])
+    got = mt.clean_segments([line("The survey is booked for Monday.", 0.2, 5.8), line("Thank you.", 6.0, 26.0),
+                             line("Then we send the drawings.", 26.2, 31.8)], a)
+    assert [s["text"] for s in got] == ["The survey is booked for Monday.", "Then we send the drawings."]
+
+
+def whole_signoff(audio, provider, model, language):
+    return [line("Thank you.", 0.0, len(audio) / RATE)]
+
+
+def test_speech_hidden_under_a_sign_off_is_asked_for_again(cloud):
+    asked = []
+
+    def answers(audio, provider, model, language):
+        asked.append(provider)
+        return whole_signoff(audio, provider, model, language) if provider == "groq" else \
+            [line("Bring the ladder on Tuesday.", 0.3, len(audio) / RATE - 0.3)]
+    segs = mt.transcribe(speech(12.0), {}, backend=answers)
+    assert [s["text"] for s in segs] == ["Bring the ladder on Tuesday."] and asked == ["groq", "openai"]
+
+
+@pytest.mark.parametrize("settings, providers", [({}, None), ({}, ["groq"]), ({"transcribe_provider": "local"}, None)])
+def test_a_sign_off_twice_says_something_is_missing_only_when_someone_clearly_spoke(cloud, settings, providers):
+    with pytest.raises(mt.TranscribeError) as e:
+        mt._transcribe(speech(20.0), settings, whole_signoff, True, providers=providers)
+    assert e.value.kind == "empty"
+    far = murmur(26.0, 5.0)
+    assert mt.EMPTY_SPEECH_S <= mt.speech_seconds(far) < mt.SIGNOFF_SPEECH_S
+    assert mt._transcribe(far, settings, whole_signoff, True, providers=providers) == []
