@@ -1600,6 +1600,8 @@ body[data-theme="dark"] .kc-xl.held {
 .acct-use { margin-top: 2px; color: var(--muted); }
 .acct-word { margin-top: 12px; color: var(--text); }
 .settings-panel .acct-terms { margin-top: 8px; }
+.settings-panel .acct-way { margin-top: 16px; }
+.settings-panel .acct-ways + .acct-terms { margin-top: 16px; }
 .acct-word + .tx-add { max-width: 520px; }
 .acct-word + .tx-add .input { flex: 1 1 120px; }
 

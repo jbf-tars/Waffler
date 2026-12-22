@@ -3464,11 +3464,18 @@
   //   row says; the button for that stays, to open the page again.
   const BILLING_TEXT = {
     buy: 'No setup. Speech and AI on Waffler’s service, up to 10 hours a month.',
-    buyEither: 'No setup. Speech and AI on Waffler’s service: 10 hours a month, or pay by the hour.',
+    buyEither: 'No setup. Speech and AI on Waffler’s service. Two ways to pay:',
     buyWaiting: 'Finish in your browser. Waffler Plus shows here once it’s paid.',
     manage: 'Update your card or cancel, in your browser.',
     manageWaiting: 'Opened in your browser. Changes show here when you come back.',
     cancelled: 'Cancelled. Waffler Plus will not renew.',
+  };
+  // With pay as you go on sale too, each way to pay says what it means over its
+  // own buttons. The service's `note` for pay as you go goes first (it can give
+  // an example in money); this is what is said without one, with no price in it.
+  const BILLING_WAYS = {
+    set: { title: 'Monthly or yearly', text: 'One price, for up to 10 hours of speech a month.' },
+    payg: { title: 'Pay as you go', text: 'No monthly charge. You pay for the time you dictate or record, on one bill a month. Use nothing, pay nothing.' },
   };
   const BILLING_MANAGE = 'Manage subscription';
   // Under the buttons that buy it: what choosing one agrees to. The payment
@@ -3478,6 +3485,7 @@
   const BILLING_PLANS_MAX = 4;                      // src/account.py BILLING_PLANS_MAX
   const BILLING_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
   const BILLING_LABEL_MAX = 40;                     // src/account.py BILLING_LABEL_MAX
+  const BILLING_NOTE_MAX = 200;                     // src/account.py BILLING_NOTE_MAX
   function _billingPlans(b) {
     const seen = new Set(), out = [];
     (Array.isArray(b.plans) ? b.plans : []).forEach((p) => {
@@ -3485,7 +3493,8 @@
       if (!p || typeof p.id !== 'string' || !BILLING_ID.test(p.id) || seen.has(p.id)
           || !label || label.length > BILLING_LABEL_MAX) return;
       seen.add(p.id);
-      out.push({ id: p.id, label });
+      const note = typeof p.note === 'string' ? p.note.trim() : '';
+      out.push({ id: p.id, label, note: note.length <= BILLING_NOTE_MAX ? note : '' });
     });
     return out.slice(0, BILLING_PLANS_MAX);
   }
@@ -3506,10 +3515,15 @@
     }
     const plans = _billingPlans(b);
     if (accountHasPlus(acct) || b.selling !== true || !plans.length) return null;
-    return { kind: 'buy', title: PLUS_NAME,
-             text: waiting === 'checkout' ? BILLING_TEXT.buyWaiting
-               : plans.some((p) => p.id === 'payg') ? BILLING_TEXT.buyEither : BILLING_TEXT.buy,
+    const payg = plans.find((p) => p.id === 'payg'), set = plans.filter((p) => p !== payg);
+    const both = !!payg && set.length > 0;
+    const view = { kind: 'buy', title: PLUS_NAME,
+             text: waiting === 'checkout' ? BILLING_TEXT.buyWaiting : both ? BILLING_TEXT.buyEither : BILLING_TEXT.buy,
              buttons: plans.map((p) => ({ id: p.id, label: p.label, aria: `Get ${PLUS_NAME}, ${p.label}` })) };
+    // `ways`: the buttons (by id) in the two ways to pay, each with what it means.
+    if (both) view.ways = [{ ...BILLING_WAYS.set, ids: set.map((p) => p.id) },
+      { title: BILLING_WAYS.payg.title, text: payg.note || BILLING_WAYS.payg.text, ids: ['payg'] }];
+    return view;
   }
 
   // While the browser is open on a payment page the window looks again at the

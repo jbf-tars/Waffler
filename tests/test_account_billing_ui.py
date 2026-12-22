@@ -183,7 +183,14 @@ def test_pay_as_you_go_says_what_the_month_comes_to_and_only_for_an_account_on_i
 def test_with_pay_as_you_go_on_sale_the_offer_says_both_ways():
     both = SELLING.replace("}]", "}, {id: 'payg', label: '99p an hour, billed monthly'}]")
     v = view(both)
-    assert v["text"] == "No setup. Speech and AI on Waffler’s service: 10 hours a month, or pay by the hour."
+    assert v["text"] == "No setup. Speech and AI on Waffler’s service. Two ways to pay:"
+    assert [(w["title"], w["ids"]) for w in v["ways"]] == [("Monthly or yearly", ["monthly", "yearly"]), ("Pay as you go", ["payg"])]
+    assert "10 hours" in v["ways"][0]["text"] and "No monthly charge" in v["ways"][1]["text"]
+    assert not re.search(r"[£$€\d]p?\d*p?", v["ways"][1]["text"]), "no price is written in the page"
+    noted = both.replace("billed monthly'", "billed monthly', note: ' A 30-minute meeting is about 50p. '")
+    assert view(noted)["ways"][1]["text"] == "A 30-minute meeting is about 50p.", "the service's own words come first"
+    assert view(both.replace("billed monthly'", "billed monthly', note: 'x'.repeat(201)"))["ways"] == v["ways"]
+    assert "ways" not in view(SELLING), "one way to pay: as before"
     assert v["buttons"][-1]["label"] == "99p an hour, billed monthly"
     assert view(both, "'checkout'")["text"] == WAITING_TEXT
 
@@ -209,7 +216,7 @@ def test_the_row_is_made_in_the_page_and_taken_away_like_the_plan_line():
     assert "if (!v) { if (row) row.remove();" in draw, "no row at all when there is nothing to offer"
     assert "$('acctWho').closest('.sheet').append(row)" in draw, "in the account card"
     assert "btn btn-sm" in draw and "'btn-pri'" in draw and "'btn-sec'" in draw, "the buttons every row has"
-    assert "into.className = 'tx-add'" in draw, "the choices of a purchase: the class the sign-in fields' rows use"
+    assert "div(v.ways ? 'acct-ways' : 'tx-add')" in draw and "buttons = div('tx-add')" in draw, "the choices of a purchase: the class the sign-in fields' rows use"
     assert "button.textContent = b.label" in draw and "innerHTML" not in page, "the services words, as text"
     assert "text.setAttribute('role', 'status')" in draw
     body = page[page.index("function draw(s) {"):page.index("function drawSync()")]
@@ -682,3 +689,22 @@ def test_an_account_that_is_not_offered_a_plan_is_told_of_no_terms():
       for (const [name, acct] of Object.entries(ACCTS)) { const h = await boot(acct); out[name] = !!h.body.find('acctBillingTerms'); }
       return out;""", **ALL)
     assert got == {"free": True, "off": False, "older": False, "renews": False, "cancelled": False, "owner": False, "out": False}
+
+
+@needs_node
+def test_each_way_to_pay_says_what_it_means_over_its_own_buttons():
+    both = SELLING.replace("}]", "}, {id: 'payg', label: '99p an hour, billed monthly', note: 'About <b>50p</b> a meeting.'}]")
+    got = node("""const h = await boot(ACCTS.both);
+      const ways = () => h.body.all().filter((k) => k.className === 'acct-way').map((w) => w.kids.map((k) => k.textContent));
+      const first = ways(), kept = h.buttons()[2]; await h.reload(); const same = h.buttons()[2] === kept;
+      h.buttons()[2].fire('click'); await h.settle();
+      const asked = h.calls.filter((c) => c[0] === 'account_checkout'), text = h.snap().row.text, waiting = ways();
+      const other = copy(ACCTS.both); other.billing.plans[2].note = 'New words.'; h.state.acct = other; await h.reload();
+      const changed = ways()[1][1]; h.state.acct = copy(ACCTS.free); await h.reload();
+      return { first, same, asked, text, waiting, changed, after: ways(), terms: h.snap().row.terms };""", both=both, free=SELLING)
+    assert got["first"] == [
+        ["Monthly or yearly", "One price, for up to 10 hours of speech a month.", "£2.99 a month£29.99 a year"],
+        ["Pay as you go", "About <b>50p</b> a meeting.", "99p an hour, billed monthly"]], "as text, never markup"
+    assert got["same"] is True and got["asked"] == [["account_checkout", "payg"]]
+    assert got["text"] == WAITING_TEXT and got["waiting"] == got["first"]
+    assert got["changed"] == "New words." and got["after"] == [] and got["terms"] == TERMS_TEXT

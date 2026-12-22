@@ -71,7 +71,8 @@ function serve() {
 const DAY = 86400000;
 const PLANS = [{ id: "monthly", label: "£2.99 a month" }, { id: "yearly", label: "£29.99 a year" }];
 const BOTH = [{ id: "monthly", label: "£5.99 a month" }, { id: "yearly", label: "£59.99 a year" },
-  { id: "payg", label: "99p an hour, billed monthly" }];
+  { id: "payg", label: "99p an hour, billed monthly",
+    note: "No monthly charge. A 30-minute meeting is about 50p. You get one bill a month for what you used, never more than £19.80. Use nothing, pay nothing." }];
 const NOT_SELLING = { selling: false, plans: [], manage: false, renews: null, sources: [] };
 const SCENARIOS = {
   // A free account. On the window from before Plus was sold the billing is ignored.

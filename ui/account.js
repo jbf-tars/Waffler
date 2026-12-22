@@ -211,18 +211,27 @@
     }
     $('acctBillingTitle').textContent = v.title;
     $('acctBillingText').textContent = v.text;
-    const key = JSON.stringify([v.kind, v.buttons.map((b) => [b.id, b.label])]);
+    const key = JSON.stringify([v.kind, v.buttons.map((b) => [b.id, b.label]), v.ways || 0]);
     if (key === billingKey) return;                  // the same buttons: left alone, so a focused one stays focused
     billingKey = key;
     billingButtons.forEach((b) => b.remove());
     ['acctBillingChoices', 'acctBillingTerms'].forEach((id) => { const old = $(id); if (old) old.remove(); });
     // The choices of a purchase sit under what it says, as the sign-in fields do (a sentence and two
     // prices need the whole width); one button to manage it sits at the end of the row, like every other.
-    let into = row;
+    // Two ways to pay (v.ways) are each a title, what it means, and its own buttons.
+    const div = (cls, words) => { const e = document.createElement('div'); e.className = cls; if (words) e.textContent = words; return e; };
+    let into = () => row;
     if (v.kind === 'buy') {
-      into = document.createElement('div'); into.id = 'acctBillingChoices'; into.className = 'tx-add';
-      $('acctBillingText').after(into);
-      into.after(billingTerms());
+      const choices = div(v.ways ? 'acct-ways' : 'tx-add'); choices.id = 'acctBillingChoices';
+      const lines = (v.ways || []).map((w) => {
+        const way = div('acct-way'), buttons = div('tx-add');
+        way.append(div('row-t', w.title), div('row-d', w.text), buttons);
+        choices.append(way);
+        return { ids: w.ids, buttons };
+      });
+      into = (id) => { const line = lines.find((l) => l.ids.includes(id)); return line ? line.buttons : choices; };
+      $('acctBillingText').after(choices);
+      choices.after(billingTerms());
     }
     billingButtons = v.buttons.map((b) => {
       const button = document.createElement('button');
@@ -230,7 +239,7 @@
       button.textContent = b.label; button.setAttribute('aria-label', b.aria);
       button.disabled = billingBusy;
       button.addEventListener('click', () => (v.kind === 'buy' ? buy(b.id) : manageSubscription()));
-      into.append(button);
+      into(b.id).append(button);
       return button;
     });
   }

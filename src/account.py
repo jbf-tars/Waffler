@@ -140,6 +140,7 @@ PLAN_MAX_AGE_S = 300.0                                # the plan is asked for ag
 PAYING_WINDOW_S, PAYING_MAX_AGE_S = 600.0, 10.0
 PAY_HOSTS = ("stripe.com", "link.com")                # a payment page is on one of these, or a subdomain of one
 BILLING_PLANS_MAX, BILLING_LABEL_MAX = 4, 40          # as many plans as the window draws; a label is a few words
+BILLING_NOTE_MAX = 200                                # what a plan means, in a sentence or three
 DICTATE_WORDS, DICTATE_WORD_CHARS = 200, 40           # how much of the Vocabulary the service uses
 # The service holds a transcription open while it works and stops it at ten
 # minutes; a prompt is one request to its model.
@@ -796,7 +797,8 @@ def billing_of(answer) -> dict:
     """The `billing` of GET /account, as the window may use it, from an
     answer that may say anything:
       {"selling": bool,                          # Plus is on sale (the owner's switch)
-       "plans": [{"id", "label"}],               # what can be bought: the service's own words
+       "plans": [{"id", "label"}],               # what can be bought: the service's own words, and
+                                                 # "note" too when it sends one: what the plan means
        "manage": bool,                           # a subscription this account can manage
        "renews": True | False | None,            # paid Plus renews by itself | is cancelled | none
        "sources": [word]}                        # where the running Plus comes from ("owner", "stripe")
@@ -813,7 +815,8 @@ def billing_of(answer) -> dict:
         label = _short(row.get("label") if isinstance(row, dict) else None, BILLING_LABEL_MAX)
         if isinstance(pid, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", pid) and label and pid not in seen:
             seen.add(pid)
-            plans.append({"id": pid, "label": label})
+            note = _short(row.get("note"), BILLING_NOTE_MAX)
+            plans.append({"id": pid, "label": label, **({"note": note} if note else {})})
     selling = raw.get("selling") is True and bool(plans)
     sources = [w for w in raw.get("sources") if isinstance(w, str) and re.fullmatch(r"[a-z0-9_-]{1,20}", w)] \
         if isinstance(raw.get("sources"), list) else []

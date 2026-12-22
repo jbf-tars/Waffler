@@ -623,3 +623,13 @@ def test_the_window_may_call_both_and_nothing_else_was_let_in():
         body = app_py[app_py.index(f"    def {name}("):]
         body = body[:body.index("\n    def ")]
         assert call in body and "_log_to_file" not in body and "webbrowser" not in body, name
+
+
+def test_what_a_plan_means_comes_through_when_the_service_says_it_and_only_as_plain_words():
+    def note(value):
+        row = {"id": "payg", "label": "99p an hour, billed monthly", "note": value}
+        return account.billing_of({"billing": {"selling": True, "plans": [row]}})["plans"][0].get("note")
+    assert note("  A 30-minute meeting is about 50p. ") == "A 30-minute meeting is about 50p."
+    assert note("x" * 200) == "x" * 200
+    for odd in (None, "", "  ", 3, ["a"], {"a": 1}, "x" * 201, "two\nlines", "bell\x07"):
+        assert note(odd) is None, odd
