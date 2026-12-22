@@ -352,6 +352,21 @@ def test_it_leaves_nothing_behind(monkeypatch, _isolated_data_dir):
     assert not (_isolated_data_dir / "history.json").exists(), "nothing in the Journal"
 
 
+def test_the_outcome_is_kept_before_the_check_says_it_is_done(monkeypatch):
+    # Settings shows the last check as soon as this one is done: said first and
+    # kept after, a slow disk (Windows, 22 Dec 2026) still showed the one before.
+    w = make(monkeypatch)
+    phases, save = [], pf._save_history
+
+    def saving(deps, entry):
+        phases.append((pf._current.phase, pf._current.step))
+        save(deps, entry)
+    monkeypatch.setattr(pf, "_save_history", saving)
+    view = run(w)
+    assert phases and phases[0][0] == "running" and phases[0][1] != "done", phases
+    assert view["phase"] == "done" and pf.load_history(w.deps)[-1]["kind"] == view["verdict"]["kind"]
+
+
 # ── the microphone ───────────────────────────────────────────────────────────
 
 def test_a_muted_microphone_says_so_and_offers_to_choose_another(monkeypatch):

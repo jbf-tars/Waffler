@@ -491,8 +491,8 @@ class Service:
                         finish_waiting(self.store, note_id, backend=self.transcribe_backend,
                                        progress=self.recorder.say_part(note_id))
                 except Exception as e:  # noqa: BLE001
+                    self._schedule_retry(note_id)      # booked before it is said to have failed
                     self.store.update_note(note_id, touch=False, error=failure_text(e))
-                    self._schedule_retry(note_id)
                     return True
                 finally:
                     self.recorder.progress.pop(note_id, None)
@@ -590,8 +590,8 @@ class Service:
                 # meeting is finished with its transcript and one plain line
                 # where the notes would be. Nothing is asked, nothing fails,
                 # and no error still true is covered up.
-                self.store.update_note(note_id, status="ready", error=error or llm.NOTES_NEED_KEY)
                 self._retry_done(note_id)
+                self.store.update_note(note_id, status="ready", error=error or llm.NOTES_NEED_KEY)
                 self.sync_soon()
                 return
             if error != note["error"]:
@@ -603,8 +603,8 @@ class Service:
                 # otherwise say "Nothing recorded on this note yet".
                 error = NO_WORDS if self.has_audio(note_id) else \
                     NO_SPEECH if settings.get("keep_audio", True) else ""
-            self.store.update_note(note_id, status="ready", error=error)
             self._retry_done(note_id)
+            self.store.update_note(note_id, status="ready", error=error)
 
     def state(self) -> dict:
         state = self.recorder.state()
@@ -758,6 +758,9 @@ class Service:
             fields = {"summary": notes, "status": "ready", "error": kept}
             if title and not note["title_locked"]:
                 fields["title"] = title
+            # Cleared first: naming the speakers below can take a while, and
+            # Waffler closed in it would write the same notes again.
+            self._retry_done(note_id)
             self.store.update_note(note_id, **fields)
             self._suggest_names(note_id)
             try:                           # Loose Ends (src/loose_ends_app.py): "Me" lines and next steps, on its own thread
@@ -765,7 +768,6 @@ class Service:
                 loose_ends_app.after_meeting(self.store, note_id)
             except Exception:  # noqa: BLE001 - never touches the meeting
                 pass
-            self._retry_done(note_id)
             if after or (plus_stopped and self._other_writer_now()):
                 self._tidy_lines(note_id)
         except Exception as e:  # noqa: BLE001
@@ -843,8 +845,8 @@ class Service:
                 # (as for an import): the audio is kept, the page says what to do.
                 setup = isinstance(e, TranscribeError) and e.kind in ("no_key", "no_local")
                 empty = isinstance(e, TranscribeError) and e.kind == "empty" and not waiting_files(note_id)
-                self.store.update_note(note_id, status="ready",
-                                       error=SPEECH_NEEDS_SETUP if setup else EMPTY_AGAIN if empty else str(e))
+                # What is left is put back and its next try booked before the
+                # meeting is said to be over: never one without the other.
                 try:
                     if self.store.rewriting(note_id):
                         self._requeue_rewrite(note_id)  # old lines gone, new ones not all in
@@ -852,6 +854,8 @@ class Service:
                     pass
                 if waiting_files(note_id):
                     self._schedule_retry(note_id)      # the rest is written down by itself, later
+                self.store.update_note(note_id, status="ready",
+                                       error=SPEECH_NEEDS_SETUP if setup else EMPTY_AGAIN if empty else str(e))
             finally:
                 self.recorder.progress.pop(note_id, None)
         threading.Thread(target=run, daemon=True).start()

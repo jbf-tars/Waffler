@@ -263,6 +263,7 @@ def apply_experiment(name: str, L, R) -> None:
 class ScriptBackend:
     """Speech to text that knows the script: finds where the chunk sits in its
     channel and returns the lines said there (the quick test's stand-in)."""
+    LEAD = RATE // 2                       # samples
 
     def __init__(self, truth: dict, tracks: dict):
         self.truth, self.tracks = truth, tracks
@@ -273,15 +274,18 @@ class ScriptBackend:
         q = audio[::8].astype(np.float64)
         if not np.any(q):
             return []
+        # A chunk can begin a little before its channel does (the Recorder lines
+        # the two up with a few samples of quiet): looked for from LEAD before.
+        lead = self.LEAD // 8
         for name, track in self.tracks.items():
-            t = track[::8].astype(np.float64)
+            t = np.concatenate([np.zeros(lead), track[::8].astype(np.float64)])
             n = 1 << int(np.ceil(np.log2(len(t) + len(q))))
             corr = np.fft.irfft(np.fft.rfft(t, n) * np.conj(np.fft.rfft(q, n)), n)[:len(t)]
             k = int(np.argmax(corr))
             seg = t[k:k + len(q)]
             score = float(corr[k] / (np.linalg.norm(q) * (np.linalg.norm(seg) + 1e-9) + 1e-9))
             if score > best[2]:
-                best = (name, k * 8 / RATE, score)
+                best = (name, (k - lead) * 8 / RATE, score)
         name, off, score = best
         if score < 0.5:
             return []

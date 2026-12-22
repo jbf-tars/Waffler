@@ -112,8 +112,16 @@ def test_transcribe_again_failing_half_way_finishes_by_itself(monkeypatch):
             raise sqlite3.OperationalError("database is locked")
         return real(note_id, segments, chunks)
     monkeypatch.setattr(store, "add_chunk_lines", refuse_third)
+    booked, update = [], store.update_note
+
+    def told(note_id, **f):
+        if f.get("status") == "ready":
+            booked.append(note_id in store.retries() and not store.rewriting(note_id))
+        return update(note_id, **f)
+    monkeypatch.setattr(store, "update_note", told)       # the retry comes first, however slow the disk
     svc.retranscribe(note["id"])
     assert wait_for(lambda: store.get_note(note["id"])["status"] == "ready", timeout=20)
+    assert booked and booked[0], "the retry is booked before the meeting is said to be over"
     assert note["id"] in store.retries(), "a retry is booked"
     assert not store.rewriting(note["id"])
     svc.retry_due(everything=True)

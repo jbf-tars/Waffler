@@ -113,6 +113,25 @@ def _model_dir():
     return env if env and Path(env, "model.bin").exists() else ""
 
 
+def test_the_stand_in_finds_a_chunk_that_begins_just_before_its_channel(tmp_path):
+    # The Recorder lines two channels up with a few samples of quiet. From 8 of
+    # them on, nothing was found and a side of the meeting read as lost.
+    import numpy as np
+    sys.path.insert(0, str(BENCH))
+    try:
+        import worker
+    finally:
+        sys.path.remove(str(BENCH))
+    rng = np.random.default_rng(1)
+    track = np.repeat(rng.standard_normal(6000), 8).astype(np.float32)      # 3 s, the same at every 8th sample
+    truth = {"lines": [{"channel": "system", "start": 1.0, "end": 2.0, "text": "Hello."}]}
+    stand_in = worker.ScriptBackend(truth, {"system": track})
+    for early in (0, 2, 8, 16, 400, 1600):
+        got = stand_in(np.concatenate([np.zeros(early, np.float32), track]), "", "", "")
+        assert [ln["text"] for ln in got] == ["Hello."], early
+        assert abs(got[0]["start"] - (1.0 + early / 16000)) < 0.002, early
+
+
 @pytest.mark.skipif(shutil.which("say") is None, reason="needs macOS `say`")
 def test_twenty_second_benchmark_runs_end_to_end(tmp_path):
     audio, results = tmp_path / "audio", tmp_path / "results"

@@ -27,6 +27,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 
 _KEY_NAMES = ("GROQ_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 TOGGLE_GAP_S = 1.5        # a second toggle sooner than this is the same gesture again
@@ -119,6 +120,8 @@ ONLY_OTHERS_S = 60.0            # the others spoke at least this long before a v
 
 
 class MeetingsController:
+    _live_loops = weakref.WeakSet()        # what ends each controller's live loops (the tests end them)
+
     def __init__(self, log=lambda msg: None, on_change=lambda: None,
                  on_account_change=lambda: None):
         self._log = log
@@ -184,6 +187,7 @@ class MeetingsController:
             self._log(f"[live] not started: {type(e).__name__}")
             return
         self._live_stop = threading.Event()
+        MeetingsController._live_loops.add(self._live_stop)
         self._live_others = others
         threading.Thread(target=pusher.run, args=(self._live_stop,), daemon=True, name="meetings-live").start()
         threading.Thread(target=others.run, args=(self._live_stop,), daemon=True, name="meetings-live-others").start()

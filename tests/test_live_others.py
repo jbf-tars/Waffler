@@ -128,3 +128,21 @@ def test_the_controller_gives_the_page_the_list_and_the_stop(monkeypatch):
     ctl._live_others = others
     assert [m["id"] for m in ctl.live_others()["meetings"]] == [PHONE, WATCH]
     assert ctl.live_stop(PHONE)["ok"] is True
+
+
+def test_a_tests_live_loops_end_with_it():
+    """The two loops run as long as Waffler does. A test's must not go on into
+    the next test and ask its account who is recording (conftest)."""
+    import threading
+    from types import SimpleNamespace
+
+    from conftest import _LIVE_THREADS, close_meeting_engines
+    from src.meetings_ctl import MeetingsController
+
+    ctl = MeetingsController()
+    ctl._live_send = lambda *a: None                       # signed out
+    ctl._start_live(SimpleNamespace(store=None, state=lambda: {"recording": False}))
+    mine = [t for t in threading.enumerate() if t.name in _LIVE_THREADS]
+    assert sorted(t.name for t in mine) == sorted(_LIVE_THREADS)
+    close_meeting_engines()
+    assert not any(t.is_alive() for t in mine)

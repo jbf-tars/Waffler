@@ -708,14 +708,17 @@ class Check:
                 for row in items:
                     if row["state"] in (RUNNING, WAITING):
                         row["state"] = SKIP
-                self.verdict = verdict(items)
+                v = verdict(items)
                 for i, row in zip([i for i, _, _ in ITEMS], items):
                     self.items[i]["state"] = row["state"]
+            # Kept first, then said: Settings asks for the last check the
+            # moment this one is done, and a slow disk gave it the one before.
+            self._keep(v)
+            with self._lock:
+                self.verdict = v
                 self.step = "done"
                 self.phase = "done"
                 self.finished_at = self.deps.wall()
-            self._keep()
-            v = self.verdict
             self.deps.log(f"[check] finished: {v['kind']} ({v['fails']} to fix, {v['warns']} to know)")
         except Cancelled:
             with self._lock:
@@ -755,8 +758,7 @@ class Check:
         except Exception as e:  # noqa: BLE001
             return None, f"Waffler's meetings couldn't start ({type(e).__name__})."
 
-    def _keep(self) -> None:
-        v = self.verdict or {}
+    def _keep(self, v: dict) -> None:
         problems = []
         with self._lock:
             for i, _, _ in ITEMS:

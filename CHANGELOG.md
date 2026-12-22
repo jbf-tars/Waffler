@@ -34,6 +34,9 @@ Share your meetings with your team, and never find a recording empty later.
   different way, not with the same request.
 - **A call with only the other people in it says so.** When a call ends and
   none of your own words were heard, Waffler tells you then.
+- **A part still to be written down is never forgotten.** If Waffler closed at
+  just the wrong moment after a part failed, the next try was not booked. It is
+  booked first now.
 - **The private link is for any AI app.** Settings said Claude only; it works in
   any AI app that takes a connector link.
 - **A call added to an older meeting is found by its own date.** With "Add

@@ -306,7 +306,11 @@ def _no_voice_model_download():
 # its test acts on the next: on Windows, 2 Dec 2026, 23 retry loops from earlier
 # tests were still running in test_plus_meetings, and an earlier test's
 # transcriber worker sent its backlog to that test's stand-in for Plus.
-_ENGINE_THREADS = ("natter-retry", "natter-autosync", "natter-transcribe")
+# The controller's live loops (src/meetings_ctl.py _start_live) are the same:
+# on 22 Dec 2026 an earlier test's asked the next test's account who else was
+# recording, and that test counts what its account is asked.
+_LIVE_THREADS = ("meetings-live", "meetings-live-others")
+_ENGINE_THREADS = ("natter-retry", "natter-autosync", "natter-transcribe") + _LIVE_THREADS
 
 
 def close_meeting_engines() -> None:
@@ -315,6 +319,14 @@ def close_meeting_engines() -> None:
     each Service (its loops and its recorder), then any Recorder made on its
     own. Service.close and Recorder.close."""
     import sys
+    import threading
+    for name in ("meetings_ctl", "src.meetings_ctl"):
+        ctl = getattr(sys.modules.get(name), "MeetingsController", None)
+        for stop in list(getattr(ctl, "_live_loops", ())):
+            stop.set()
+    for t in threading.enumerate():
+        if t.name in _LIVE_THREADS:
+            t.join(10)
     for name in ("meetings.service", "src.meetings.service"):
         mod = sys.modules.get(name)
         for svc in list(getattr(getattr(mod, "Service", None), "_open", ())):
