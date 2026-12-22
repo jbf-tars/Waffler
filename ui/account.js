@@ -215,14 +215,14 @@
     if (key === billingKey) return;                  // the same buttons: left alone, so a focused one stays focused
     billingKey = key;
     billingButtons.forEach((b) => b.remove());
-    const old = $('acctBillingChoices');
-    if (old) old.remove();
+    ['acctBillingChoices', 'acctBillingTerms'].forEach((id) => { const old = $(id); if (old) old.remove(); });
     // The choices of a purchase sit under what it says, as the sign-in fields do (a sentence and two
     // prices need the whole width); one button to manage it sits at the end of the row, like every other.
     let into = row;
     if (v.kind === 'buy') {
       into = document.createElement('div'); into.id = 'acctBillingChoices'; into.className = 'tx-add';
       $('acctBillingText').after(into);
+      into.after(billingTerms());
     }
     billingButtons = v.buttons.map((b) => {
       const button = document.createElement('button');
@@ -233,6 +233,18 @@
       into.append(button);
       return button;
     });
+  }
+
+  // The line under the prices that says what choosing one agrees to, with the terms a click away.
+  function billingTerms() {
+    const line = document.createElement('div'); line.id = 'acctBillingTerms'; line.className = 'row-d acct-terms';
+    const part = (words) => { const e = document.createElement('span'); e.textContent = words; return e; };
+    const link = document.createElement('button');
+    link.type = 'button'; link.className = 'link-btn'; link.textContent = L.BILLING_TERMS.link;
+    link.setAttribute('aria-label', 'Read the terms, in your browser');
+    link.addEventListener('click', () => call('open_url', L.BILLING_TERMS.page));
+    line.append(part(L.BILLING_TERMS.before), link, part(L.BILLING_TERMS.after));
+    return line;
   }
 
   function startPaying(kind) {

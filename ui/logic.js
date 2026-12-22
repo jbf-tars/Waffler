@@ -3471,6 +3471,10 @@
     cancelled: 'Cancelled. Waffler Plus will not renew.',
   };
   const BILLING_MANAGE = 'Manage subscription';
+  // Under the buttons that buy it: what choosing one agrees to. The payment
+  // page cannot carry these words, so they are said here, before it opens.
+  const BILLING_TERMS = { page: 'https://wafflerai.com/terms/', before: 'By choosing a plan you agree to the ',
+    link: 'terms', after: ' and ask for Waffler Plus to start straight away.' };
   const BILLING_PLANS_MAX = 4;                      // src/account.py BILLING_PLANS_MAX
   const BILLING_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
   const BILLING_LABEL_MAX = 40;                     // src/account.py BILLING_LABEL_MAX
@@ -3922,7 +3926,7 @@
     COLLAPSE_OVER, COLLAPSE_SHOW, COLLAPSE_MIN, COLLAPSE_MAX, collapseView,
     searchMarks, searchCount, isFindKey, enterRunsDefault, copyWorked, platformText,
     accountHasPlus, accountPlanLine, accountUsageLines, plusCardView, privacyWay, privacyText,
-    accountBillingView, accountPayWaiting, ACCOUNT_PAY_POLL_MS, ACCOUNT_PAY_WAIT_MS,
+    accountBillingView, BILLING_TERMS, accountPayWaiting, ACCOUNT_PAY_POLL_MS, ACCOUNT_PAY_WAIT_MS,
     accountView, accountDigits, accountCode, accountCodeReady, accountCodeLabel, accountCodeExample, accountBadCode, accountAgo, accountSyncLine, accountDeviceLine, accountClaudeView,
     ACCOUNT_RESEND_S, accountCodeLine, accountResendView, accountSignedInLine,
     accountSetupOffered, accountOfferView, accountDeleteStep, accountDeleteReady, accountConfirm,

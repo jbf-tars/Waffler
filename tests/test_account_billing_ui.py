@@ -225,7 +225,8 @@ def test_a_click_asks_python_and_only_python_opens_the_browser():
     page = code_only(read("account.js"))
     assert "billingCall('account_checkout', plan)" in page and "billingCall('account_manage')" in page
     assert "return await call(name, ...args)" in page, "through the page's one way of calling the app"
-    for banned in ("window.open", "open_url", "location.href", "location.assign", "<a ", "href"):
+    assert page.count("open_url") == 1 and "call('open_url', L.BILLING_TERMS.page)" in page, "the terms, and nothing else"
+    for banned in ("window.open", "location.href", "location.assign", "<a ", "href"):
         assert banned not in page[page.index("function drawBilling("):], banned
     assert page.count("call('account_status')") == 1, "the page asks for the account in one place"
     assert "window.addEventListener('focus', () => { if (paying && open()) refresh(); });" in page
@@ -239,6 +240,7 @@ const fs = require('fs'), vm = require('vm');
 const LOGIC = %(logic)s, ACCOUNT = %(account)s;
 const clock = { t: Date.parse('2026-12-11T12:00:00Z') };
 class FakeDate extends Date { static now() { return clock.t; } }
+const choice = (k) => k.tag === 'button' && k.className !== 'link-btn';   // not the link to the terms
 const settle = () => new Promise((r) => setImmediate(r));
 const copy = (v) => JSON.parse(JSON.stringify(v));
 
@@ -286,7 +288,7 @@ async function boot(acct) {
   const sync = new El('div'); sync.className = 'row';
   const scratch = new El('div');
   main.append(who); row.append(main); sheet.append(row, sync); body.append(sheet, scratch);
-  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices']);
+  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices', 'acctBillingTerms']);
   const doc = {
     activeElement: null,
     getElementById(id) {
@@ -306,6 +308,7 @@ async function boot(acct) {
     account_devices: async () => ({ ok: true, devices: [] }),
     account_connector: async () => ({ ok: true, exists: false }),
     account_checkout: async (plan) => { calls.push(['account_checkout', plan]); if (h.state.hold) await h.state.hold; return h.state.checkout(plan); },
+    open_url: async (url) => { calls.push(['open_url', url]); },
     account_manage: async () => { calls.push(['account_manage']); if (h.state.hold) await h.state.hold; return h.state.manage(); },
   };
   const win = {
@@ -325,7 +328,8 @@ async function boot(acct) {
   h.el = (id) => doc.getElementById(id);
   h.count = (name) => calls.filter((c) => c[0] === name).length;
   h.pay = () => timers.filter((t) => t.every === 15000).length;
-  h.buttons = () => { const r = body.find('acctBilling'); return r ? r.all().filter((k) => k.tag === 'button') : []; };
+  h.buttons = () => { const r = body.find('acctBilling'); return r ? r.all().filter(choice) : []; };
+  h.terms = () => body.find('acctBillingTerms').all().find((k) => k.tag === 'button');
   h.jump = (ms) => { clock.t += ms; };            // the page was asleep: time went by and no timer ran
   h.advance = async (ms) => {
     const end = clock.t + ms;
@@ -344,7 +348,8 @@ async function boot(acct) {
       row: r && { title: body.find('acctBillingTitle').own, text: body.find('acctBillingText').own,
         textRole: body.find('acctBillingText').attrs.role, group: r.attrs.role, labelledby: r.attrs['aria-labelledby'],
         cls: r.className, last: r === sheet.kids[sheet.kids.length - 1],
-        buttons: r.all().filter((k) => k.tag === 'button').map((b) => ({ text: b.textContent, aria: b.attrs['aria-label'],
+        terms: body.find('acctBillingTerms') && body.find('acctBillingTerms').textContent,
+        buttons: r.all().filter(choice).map((b) => ({ text: b.textContent, aria: b.attrs['aria-label'],
           cls: b.className, type: b.type, disabled: b.disabled, holder: b.parent.className })) },
       plan: plan ? plan.textContent : null, error: err && !err.hidden ? err.textContent : '',
       toasts: toasts.slice(), pay: h.pay(), sheetKids: sheet.kids.map((k) => k.id || k.className),
@@ -648,3 +653,32 @@ def test_the_row_does_not_exist_for_a_service_that_says_nothing_and_changes_noth
                 older=OLDER)
     assert got["snap"]["row"] is None and got["snap"]["pay"] == 0 and got["timers"] == []
     assert got["calls"] == ["account_status"], "nothing is asked until the person does something"
+
+
+# ── what choosing a plan agrees to ──────────────────────────────────────────
+
+TERMS_TEXT = "By choosing a plan you agree to the terms and ask for Waffler Plus to start straight away."
+
+
+@needs_node
+def test_the_prices_say_what_choosing_one_agrees_to_with_the_terms_a_click_away():
+    got = node("""const h = await boot(ACCTS.free);
+      const first = h.snap().row.terms, link = h.terms(); link.fire('click'); await h.settle();
+      const opened = h.calls.filter((c) => c[0] === 'open_url'), bought = h.count('account_checkout'), wait = h.pay();
+      await h.reload(); const lines = h.body.all().filter((k) => k.id === 'acctBillingTerms').length;
+      h.state.acct = copy(ACCTS.renews); await h.reload();
+      return { first, aria: link.attrs['aria-label'], type: link.type, opened, bought, wait, lines, after: h.snap().row.terms };""",
+               free=SELLING, renews=RENEWS)
+    assert got["first"] == TERMS_TEXT
+    assert got["opened"] == [["open_url", "https://wafflerai.com/terms/"]] and got["type"] == "button"
+    assert "terms" in got["aria"]
+    assert got["bought"] == 0 and got["wait"] == 0, "reading the terms buys nothing"
+    assert got["lines"] == 1 and got["after"] is None, "one line, and gone once there is a subscription"
+
+
+@needs_node
+def test_an_account_that_is_not_offered_a_plan_is_told_of_no_terms():
+    got = node("""const out = {};
+      for (const [name, acct] of Object.entries(ACCTS)) { const h = await boot(acct); out[name] = !!h.body.find('acctBillingTerms'); }
+      return out;""", **ALL)
+    assert got == {"free": True, "off": False, "older": False, "renews": False, "cancelled": False, "owner": False, "out": False}
