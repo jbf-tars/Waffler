@@ -4,19 +4,21 @@ All notable changes to Waffler will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [4.3.1] - 2026-12-22
 
-### Added
-- **People you invite to a team get an email.** It says who invited them and
-  how to join, and Waffler tells you when it could not be sent.
+A privacy fix for teams, and two buttons that now always answer.
 
 ### Fixed
+- **A recording never reaches the team on an old choice.** If you had switched
+  new recordings back to "Me" on another device, this computer could still
+  send the next one to the team. It now checks first.
+- **Only the person who added a team meeting, or the team's owner, can delete
+  it.** Anyone in the team could. Waffler now says so instead.
 - **"Try again" always tries again.** Pressed while a meeting's notes were
   still being written, it did nothing. It now waits for them, then sends the
   missing part.
-- **A recording never reaches the team on an old choice.** If you had switched
-  new recordings back to "Me" on another device, this computer could still
-  send one to the team. It now checks first.
+- **Inviting someone tells you what to do next.** Waffler says whether they
+  were emailed, or whether to tell them yourself.
 
 ## [4.3.0] - 2026-12-21
 
