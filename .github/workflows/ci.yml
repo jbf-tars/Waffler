@@ -13,6 +13,10 @@ on:
   # By hand, from the Actions tab: the only way the macOS job runs for a
   # branch other than main (see the `if` on that job).
   workflow_dispatch:
+  # Once a week, the whole Windows suite on the default branch (see the `if`
+  # on suite-windows): Monday, 03:17 UTC.
+  schedule:
+    - cron: '17 3 * * 1'
 
 # Run JS actions on Node 24 ahead of GitHub's 2026-06-02 forced cutover —
 # checkout@v4 / setup-python@v5 still ship on the now-deprecated Node 20.
@@ -236,7 +240,15 @@ jobs:
           PYTHONPATH: src
         run: python -m pytest $(python scripts/test_part.py ${{ matrix.part }} 4) -q --durations=15
 
+  # Not on a plain push to one-app. A Windows minute counts twice against the
+  # 2,000 free minutes a month that ALL of this account's private repos share,
+  # and these four parts are about 26 minutes a push: 43 pushes in December
+  # 2026 used the whole month's allowance by the 22nd, and Actions stopped for
+  # every repo on the account. So the suite runs on a pull request, on main,
+  # by hand (Actions tab > CI > Run workflow) and weekly; a push to one-app
+  # still gets check-windows above, which is two minutes.
   suite-windows:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     strategy:
       fail-fast: false
