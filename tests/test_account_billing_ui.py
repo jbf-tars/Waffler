@@ -236,7 +236,7 @@ def test_a_click_asks_python_and_only_python_opens_the_browser():
     for banned in ("window.open", "location.href", "location.assign", "<a ", "href"):
         assert banned not in page[page.index("function drawBilling("):], banned
     assert page.count("call('account_status')") == 1, "the page asks for the account in one place"
-    assert "window.addEventListener('focus', () => { if (paying && open()) refresh(); });" in page
+    assert "window.addEventListener('focus', () => { if (paying) refresh(); });" in page
     assert "L.ACCOUNT_PAY_POLL_MS" in page and "L.accountPayWaiting(" in page
 
 
@@ -492,7 +492,7 @@ def test_getting_the_focus_back_looks_at_the_account_at_once_but_only_while_wait
       await h.advance(15000);
       const back = h.count('account_status') - n1 - waiting - away;
       return { idle, waiting, away, back };""", free=SELLING)
-    assert got == {"idle": 0, "waiting": 2, "away": 0, "back": 1}
+    assert got == {"idle": 0, "waiting": 2, "away": 5, "back": 1}, "on another page too: once for the focus, then every 15 seconds"
 
 
 @needs_node
@@ -512,6 +512,17 @@ def test_once_it_is_paid_the_row_becomes_the_subscriptions_and_the_window_stops_
     assert paid["plan"] == "Waffler Plus, renews 12 Jan"
     assert paid["toasts"] == [["You have Waffler Plus now.", "success"]] and paid["pay"] == 0 and got["quiet"] is True
     assert paid["row"]["last"] is True and paid["sheetKids"] == ["row", "row", "acctBilling"], "one row, not two"
+
+
+@needs_node
+def test_once_it_is_paid_the_message_says_waffler_runs_on_it():
+    got = node("""
+      const h = await boot(ACCTS.free);
+      h.buttons()[0].fire('click'); await h.settle();
+      h.state.acct = Object.assign(copy(ACCTS.renews), { plus_chosen: true });
+      h.fire('focus'); await h.settle(); await h.settle();
+      return h.snap().toasts;""", free=SELLING, renews=RENEWS)
+    assert got == [["You have Waffler Plus now. Dictation and meetings use it.", "success"]]
 
 
 @needs_node

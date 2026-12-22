@@ -80,7 +80,7 @@ def status_api(server, inline=True):
     exec(compile(ast.Module(nodes, []), "<app.py account>", "exec"), ns)
     api = type("Api", (), {"account_status": ns["account_status"],
                            "_load_settings_file": lambda self: {}})()
-    api.changed, api.logged = changed, logged
+    api.changed, api.logged, api.ns = changed, logged, ns
     return api
 
 
@@ -96,6 +96,21 @@ def test_the_status_carries_the_plan_and_asks_the_service_when_it_is_old(server)
     api.account_status()
     assert len(server.calls("GET", "/account")) == 1, "not again until it is old"
     assert not any("natter_" in line or EMAIL in line for line in api.logged)
+
+
+def test_plus_bought_here_becomes_the_way_waffler_runs_once(server, monkeypatch):
+    api, saved = status_api(server), []
+    answers = [{"ok": False, "error": "the disk is full"}, {"ok": True}]
+    api.ns["_api"] = type("Window", (), {"save_settings": lambda self, s: saved.append(s) or answers.pop(0)})()
+    account._write_session({**account._session(), "buying": account.time.time()})
+    api.account_status()
+    assert saved == [], "nothing until it is paid"
+    server.give_plus(EMAIL)
+    for _ in range(4):
+        account._plan["asked"] = -1e9
+        api.account_status()
+    assert saved == [{"dictation_plus": True}] * 2, "tried again when it could not be saved, then left alone"
+    assert api.changed == [1], "the page redraws once Plus is there"
 
 
 def test_a_free_account_and_a_signed_out_computer_say_free(server):

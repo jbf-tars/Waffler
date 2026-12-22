@@ -154,6 +154,7 @@ _digits: dict[str, int] = {}  # the address a code was asked for -> how many dig
 _transport = None            # the tests put a stand-in service here (an httpx transport)
 _notice = ""                 # why this computer is no longer signed in, until the next sign-in
 _plan: dict = {}             # the plan as the service last said it, for one token (memory only: see plan)
+BUYING_KEPT_S = 86400.0      # how long after the checkout page opened a new Plus counts as bought here
 _paying: dict = {}           # {"token", "until"}: a payment page was opened for that token (see plan_due)
 
 
@@ -1325,7 +1326,31 @@ def checkout(plan) -> dict:
         raise AccountError(NOT_AVAILABLE, "unavailable")
     if not isinstance(plan, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", plan):
         raise AccountError(FAILED, "refused")
-    return _billing_post("/account/billing/checkout", "checkout", {"plan": plan})
+    out = _billing_post("/account/billing/checkout", "checkout", {"plan": plan})
+    s = _session()
+    if s:                                             # kept on disk: Waffler may be closed while they pay
+        with contextlib.suppress(OSError):
+            _write_session({**s, "buying": time.time()})
+    return out
+
+
+def bought_here() -> bool:
+    """Has the account got Plus since this computer opened the checkout page,
+    within BUYING_KEPT_S? Then Plus becomes the way Waffler runs here, once
+    (app.py _account_plan_soon, which then calls bought_done): someone who has
+    just paid for it is not left on what they had before."""
+    s = _session()
+    since = s.get("buying") if s else None
+    if not isinstance(since, (int, float)) or isinstance(since, bool):
+        return False
+    return 0 <= time.time() - since < BUYING_KEPT_S and plan()["plan"] == "plus"
+
+
+def bought_done() -> None:
+    """The purchase has been acted on: from here the choice is the person's."""
+    s = _session()
+    if s and "buying" in s:
+        _write_session({k: v for k, v in s.items() if k != "buying"})
 
 
 @_answers

@@ -633,3 +633,43 @@ def test_what_a_plan_means_comes_through_when_the_service_says_it_and_only_as_pl
     assert note("x" * 200) == "x" * 200
     for odd in (None, "", "  ", 3, ["a"], {"a": 1}, "x" * 201, "two\nlines", "bell\x07"):
         assert note(odd) is None, odd
+
+
+# ── what was bought here is what runs here ──────────────────────────────────
+
+def test_a_plus_bought_from_this_computer_is_known_once_even_after_a_restart(server, browser, monkeypatch):
+    sign_in(server)
+    server.selling = True
+    account.refresh_plan()
+    assert not account.bought_here()
+    assert account.checkout("monthly")["ok"]
+    account.refresh_plan()
+    assert not account.bought_here(), "not paid yet"
+    monkeypatch.setattr(account, "_plan", {})                   # Waffler was closed while they paid
+    monkeypatch.setattr(account, "_paying", {})
+    server.give_plus(EMAIL)
+    account.refresh_plan()
+    assert account.bought_here() and account.status()["signed_in"]
+    account.bought_done()
+    assert not account.bought_here(), "once: what they choose afterwards stays"
+    assert "buying" not in json.loads((server.data / account.SESSION_FILE).read_text(encoding="utf-8"))
+    assert token_on_disk(server) and account.refresh_plan()["plan"] == "plus", "still signed in"
+
+
+def test_a_plus_that_was_not_bought_here_changes_nothing(server, browser, monkeypatch):
+    sign_in(server)
+    server.selling = True
+    server.give_plus(EMAIL)                                     # given by hand, or bought on another computer
+    account.refresh_plan()
+    assert not account.bought_here()
+    monkeypatch.setattr(webbrowser, "open", lambda *a, **k: False)
+    account.checkout("monthly")                                 # no page was opened
+    assert not account.bought_here()
+    s = json.loads((server.data / account.SESSION_FILE).read_text(encoding="utf-8"))
+    for since in (account.time.time() - account.BUYING_KEPT_S - 1, account.time.time() + 3600, "soon", True, None):
+        account._write_session({**s, "buying": since})
+        assert not account.bought_here(), since
+    account._write_session({**s, "buying": account.time.time()})
+    assert account.bought_here()
+    account.sign_out()
+    assert not account.bought_here()

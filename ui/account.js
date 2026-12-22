@@ -186,14 +186,14 @@
   // page) and ask Python (account_checkout, account_manage), which opens the
   // payment provider's page in the person's browser. The row then says so, and
   // the window looks at the account again whenever it gets the focus back and
-  // every 15 seconds for ten minutes while Settings, Account is open: the plan
+  // every 15 seconds for ten minutes, whichever page is open: the plan
   // is read afresh in that time (src/account.py plan_due), so Plus shows up
   // here once it is paid.
   function drawBilling(s) {
     if (paying && (!L.accountPayWaiting(paying.since) || L.accountView(s) !== 'in')) stopPaying();
     if (paying && paying.kind === 'checkout' && L.accountHasPlus(s)) {      // it is paid
       stopPaying();
-      showToast('You have Waffler Plus now.', 'success', 5000);
+      showToast(s.plus_chosen === true ? 'You have Waffler Plus now. Dictation and meetings use it.' : 'You have Waffler Plus now.', 'success', 5000);
     }
     const v = L.accountBillingView(s, paying && paying.kind);
     let row = $('acctBilling');
@@ -269,7 +269,7 @@
 
   function payTick() {
     if (!paying || !L.accountPayWaiting(paying.since)) { stopPaying(); if (status) drawBilling(status); return; }
-    if (open()) refresh();
+    refresh();                                       // wherever they are in Waffler: a payment turns Plus on
   }
 
   function setBillingBusy(on) {
@@ -637,7 +637,7 @@
     // Settings' footer line and Home's card need to know before Account is opened.
     window.addEventListener('pywebviewready', refresh);
     // Back from the browser, where Waffler Plus was bought or changed: look again at once.
-    window.addEventListener('focus', () => { if (paying && open()) refresh(); });
+    window.addEventListener('focus', () => { if (paying) refresh(); });
   });
 
   // app.js's showSettingsSection calls this when Account opens.

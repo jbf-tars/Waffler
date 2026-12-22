@@ -68,7 +68,10 @@ def journey(plan, do):
     account.refresh_plan()
     seen = account.status()
     check("Plus is there", seen["plan"] == "plus", seen["plan"])
-    (Path(FOLDER) / "settings.json").write_text(json.dumps({account.PLUS_SETTING: True}), encoding="utf-8")
+    check("the app knows it was bought here, and runs on it", account.bought_here())
+    (Path(FOLDER) / "settings.json").write_text(json.dumps({account.PLUS_SETTING: True}), encoding="utf-8")   # app.py's part
+    account.bought_done()
+    check("once", not account.bought_here())
 
     def call(seconds, sides=("mic", "system")):
         before = do("seen", email)

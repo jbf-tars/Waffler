@@ -1363,6 +1363,10 @@ def _account_plan_soon() -> None:
                 out = acct.refresh_plan()
                 if not out.get("ok"):
                     _log_to_file(f"[account] plan not read ({out.get('reason') or 'failed'})")
+                elif acct.bought_here():                  # paid for from this window: it runs on Plus now
+                    if _api.save_settings({acct.PLUS_SETTING: True}).get("ok"):
+                        acct.bought_done()
+                        _log_to_file("[account] Plus bought here: it is the way Waffler runs now")
                 if (acct.plan(), acct.billing()) != before:
                     _account_changed()
             except Exception as e:  # noqa: BLE001
