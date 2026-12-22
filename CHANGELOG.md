@@ -24,6 +24,11 @@ A privacy fix for teams, and no more notes about things nobody said.
 - **No more "Thank you." that nobody said.** Over a long quiet stretch, a
   meeting's transcript could fill up with them. Waffler now leaves them out,
   and listens again where someone was speaking.
+- **A dictation is never pasted as "Subtitles by the Amara.org community".**
+  When a speech service wrote a line like that instead of your words, Waffler
+  asked another service, then refused its answer for looking too different. It
+  now uses it. If neither heard your words, the recording is kept so you can
+  try again.
 - **Usage names the service that did the work.** When OpenAI stepped in for
   Groq, the words were counted as Groq's, at Groq's price.
 - **Inviting someone tells you what to do next.** Waffler says whether they
