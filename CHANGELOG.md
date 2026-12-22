@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [4.3.1] - 2026-12-22
 
-A privacy fix for teams, and no more notes about things nobody said.
+A privacy fix for teams, and no more words nobody said.
 
 ### Fixed
 - **A recording never reaches the team on an old choice.** If you had switched
@@ -29,6 +29,9 @@ A privacy fix for teams, and no more notes about things nobody said.
   asked another service, then refused its answer for looking too different. It
   now uses it. If neither heard your words, the recording is kept so you can
   try again.
+- **Waffler tells you when a key stops working.** If Groq, OpenAI or Cerebras
+  refuses your key and another service steps in, a small message says so, with
+  a Settings button. It shows at most once a week for each service.
 - **Usage names the service that did the work.** When OpenAI stepped in for
   Groq, the words were counted as Groq's, at Groq's price.
 - **Inviting someone tells you what to do next.** Waffler says whether they
