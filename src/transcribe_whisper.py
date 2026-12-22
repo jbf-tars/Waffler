@@ -2802,6 +2802,39 @@ def _is_outro_segment(text) -> bool:
     return bool(parts) and len(parts) <= 3 and all(_OUTRO_SENTENCE_RE.match(p) for p in parts)
 
 
+# A subtitle credit in the other languages Whisper writes one in ("Teksting av
+# Nicolai Winther", "Sous-titres réalisés par la communauté d'Amara.org").
+_FOREIGN_CREDIT_RE = re.compile(
+    r"amara\.org|^(?:teksting|undertekst\w*|untertitel\w*|sous-titr\w*|subt[ií]tul\w*"
+    r"|sottotitol\w*|legendas?|ondertitel\w*|textning|napisy)\b.*\b"
+    r"(?:av|af|von|der|des|durch|par|por|pela|da|dalla|door|by|przez)\b", re.IGNORECASE)
+# This much voice beyond doubt under a take that is only such a line: more was
+# said than the line. The Meetings engine's bar (meetings/transcribe.py,
+# SIGNOFF_SPEECH_S).
+_INVENTED_ANSWER_VOICE_S = 5.0
+
+
+def _only_a_stock_line(text) -> bool:
+    """Is the whole answer a sign-off, a channel outro or a subtitle credit?"""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return _is_outro_segment(text) or (
+        len(text.split()) <= 12 and _FOREIGN_CREDIT_RE.search(text.strip()) is not None)
+
+
+def _is_invented_answer(text, speech_s, voiced_s) -> bool:
+    """Was this whole answer written in place of the words that were said? It
+    is only a stock line (_only_a_stock_line), and the take holds far more
+    speech than the line takes to say, _INVENTED_ANSWER_VOICE_S of it a voice
+    beyond doubt. On 21 November 2026 15.6 s of speech was pasted as
+    "Subtitles by the Amara.org community". A "Thank you." said in a second or
+    two, or with the key held in a noisy room, is not one."""
+    return (_only_a_stock_line(text)
+            and speech_s is not None and speech_s >= _MIN_SPEECH_S_FOR_RETRY
+            and len(text.split()) / speech_s < _MIN_WORDS_PER_SPEECH_SEC
+            and voiced_s is not None and voiced_s >= _INVENTED_ANSWER_VOICE_S)
+
+
 class _Heard(str):
     """A provider's words, carrying what the audio said about them.
     ``end_verified``: they end on a thanks or sign-off with a voice under it
@@ -3782,8 +3815,12 @@ class WhisperTranscriber:
             # sent: on 3.16.3 a 56 s take was sent again and the log could not
             # say whether voice lay outside the segments or there was nothing
             # to check it against.
+            # An answer that is only a stock line was written over the speech
+            # and carries its times, so they vouch for nothing either.
+            invented = _only_a_stock_line(transcript) and _is_invented_answer(
+                transcript, speech_s, _voiced_seconds(_voice_profile(audio_bytes)))
             cover_note = ""
-            if not tail_derailed:
+            if not tail_derailed and not invented:
                 uncovered = getattr(transcript, "uncovered_s", None)
                 had_spans = uncovered is not None or getattr(transcript, "spans", None) is not None
                 if uncovered is None and had_spans:
@@ -3803,6 +3840,8 @@ class WhisperTranscriber:
             if tail_derailed:
                 factor = _TAIL_RETRY_IMPROVEMENT_FACTOR
                 why_suspect = "ends on a known decoder-derailment phrase"
+            elif invented:
+                why_suspect = f"{wps:.2f} w/s and only a stock line"
             else:
                 why_suspect = f"{wps:.2f} w/s is below {_MIN_WORDS_PER_SPEECH_SEC}{cover_note}"
             first_provider = getattr(self, "_last_cloud_provider", None)
@@ -3820,6 +3859,12 @@ class WhisperTranscriber:
             else:
                 alt = self._dispatch_one(audio_bytes, exclude=first_provider)
             alt_words = len((alt or "").split())
+            if invented and alt_words >= 3 and not _only_a_stock_line(alt):
+                # Nothing of an invented line has to survive in what replaces
+                # it: the overlap rule below refused the real words for it.
+                _wlog(f"[whisper] retry heard {alt_words} words where the first answer "
+                      f"was only a stock line: using them")
+                return alt
             if alt_words < max(1, words) * factor:
                 _wlog(f"[whisper] retry no better ({alt_words} words) — keeping original")
                 return transcript
@@ -3998,6 +4043,15 @@ class WhisperTranscriber:
             if signed_off != cleaned:
                 _wlog(f"[whisper] Stripped a made-up sign-off ({len(cleaned)}→{len(signed_off)} chars)")
                 cleaned = signed_off
+
+        # A stock line in place of a long stretch of speech, from every provider
+        # asked: not what was said, so it is not pasted. With a clear voice and
+        # no words the take is kept as a Not sent card (app.py _process).
+        if _is_invented_answer(cleaned, _clip_speech_s, _voiced_s):
+            _wlog(f"[whisper] Discarded a stock line written over {_voiced_s:.1f}s of clear voice "
+                  f"({len(cleaned)} chars)")
+            self.last_asr_filtered = True
+            return ""
 
         # Words written with nobody speaking (a foreign phrase or "The" over a
         # quiet take or a cough) are not a dictation: the Meetings engine's
