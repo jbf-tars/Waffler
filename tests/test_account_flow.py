@@ -85,11 +85,18 @@ def test_when_the_service_does_not_say_the_app_does_not_guess(server, monkeypatc
     assert out["ok"] and out["signed_in"] and out["new_account"] is None
 
 
-def test_invite_only_is_said_in_those_words(server):
-    server.signups_closed = True
+@pytest.mark.parametrize("why, sentence", [
+    (True, "No new Waffler accounts today, so try again tomorrow."),         # a service that does not say why
+    ("today", "No new Waffler accounts today, so try again tomorrow."),
+    ("full", "Waffler can't take any new accounts just now. Everything on this computer still works."),
+    ("list", "Waffler accounts are invite-only for now."),
+])
+def test_no_new_account_says_why_and_never_invite_only_when_it_is_not(server, why, sentence):
+    """The eleventh person to sign up in a day was told accounts are invite-only."""
+    server.signups_closed = why
     account.start(EMAIL)
     out = account.verify(EMAIL, server.mailbox[EMAIL])
-    assert out == {"ok": False, "error": "Waffler accounts are invite-only for now.", "reason": "signups_closed"}
+    assert out == {"ok": False, "error": sentence, "reason": "signups_closed"}
     assert account.status()["signed_in"] is False
     assert not (server.data / account.SESSION_FILE).exists()
 

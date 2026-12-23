@@ -494,8 +494,9 @@ class FakeAccountServer:
                 return self._refuse(401, "That code is wrong or has expired.")
             del self.mailbox[email]                          # a code works once
             if email not in self.users and self.signups_closed:
-                return self._refuse(403, "This server is not taking new accounts at the moment.",
-                                    "signups_closed")
+                why = {} if self.signups_closed is True else {"reason": self.signups_closed}
+                return self._json(403, {"detail": "This server is not taking new accounts at the moment.",
+                                        "code": "signups_closed", **why})
             user = self.users.setdefault(email, secrets.token_hex(16))
             made = self.user_created.setdefault(user, _now())
             token = "natter_" + secrets.token_urlsafe(32)

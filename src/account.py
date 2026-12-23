@@ -68,7 +68,12 @@ BAD_CODE_ANY = "Enter the code from the email."       # no code was asked for si
 WRONG_CODE = "That code is wrong or has expired. Check it, or send a new one."
 CODE_NOT_SENT = "The code couldn't be sent just now. Try again in a moment."
 EMAILS_USED_UP = "Waffler has sent all the sign-in emails it can for now. Try again in {wait}."
-SIGNUPS_CLOSED = "Waffler accounts are invite-only for now."
+# 403 `signups_closed`, by the service's `reason`. One that does not say why is at
+# its limit for the day or in all; only an owner's list makes accounts invite-only.
+SIGNUPS_CLOSED = "No new Waffler accounts today, so try again tomorrow."
+SIGNUPS_CLOSED_FOR = {
+    "full": "Waffler can't take any new accounts just now. Everything on this computer still works.",
+    "list": "Waffler accounts are invite-only for now."}
 MODEL_CALLS_CAP = "Today's questions and rewrites are used up. There are more tomorrow."
 WRITING_CAP = "Today's writing allowance is used up. There is more tomorrow."
 ALLOWANCE_USED = "Your account's allowance is used up for now. Try again tomorrow."
@@ -410,7 +415,8 @@ def _refusal(status: int, body, headers, *, signed: bool, what: str,
         return AccountError(_detail(body) or OVER_ALLOWANCE, "over_allowance")
     if status == 403:
         if code == "signups_closed":
-            return AccountError(SIGNUPS_CLOSED, "signups_closed")
+            why = body.get("reason") if isinstance(body, dict) else None
+            return AccountError(SIGNUPS_CLOSED_FOR.get(str(why), SIGNUPS_CLOSED), "signups_closed")
         if code == "code_required":
             return AccountError(CODE_REQUIRED, "code_required")
         if code == "wrong_code":
