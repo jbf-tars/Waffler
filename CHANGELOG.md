@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+- Setup's first step has a line for someone whose way is their Waffler
+  account: "Create account or sign in", under the two cards. An account that
+  has Waffler Plus is then ready with no key and no download; while Plus is
+  on sale it can be bought right there. Before, a new computer had to set up
+  a download or a key first and find Settings, Account afterwards.
+
 ## [4.5.0] - 2026-12-23
 
 Waffler Plus carries on when the month runs out, and works on every computer.

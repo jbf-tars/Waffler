@@ -29,6 +29,8 @@
   let paying = null;      // {kind: 'checkout' | 'portal', since: ms}: the browser is open on a payment page
   let payTimer = null;    // looks at the account every ACCOUNT_PAY_POLL_MS while `paying`
   let billingButtons = []; // the buttons of the Waffler Plus row, while there is one
+  let setupButtons = [];   // the same buttons on setup's first step, and which they are
+  let setupKey = '';
   let billingKey = '';    // which buttons those are (kind, ids and words)
   let billingBusy = false; // a call for one of them is on its way
 
@@ -226,8 +228,10 @@
     if (paying && (!L.accountPayWaiting(paying.since) || L.accountView(s) !== 'in')) stopPaying();
     if (paying && paying.kind === 'checkout' && L.accountHasPlus(s)) {      // it is paid
       stopPaying();
-      showToast(s.plus_chosen === true ? 'You have Waffler Plus now. Dictation and meetings use it.' : 'You have Waffler Plus now.', 'success', 5000);
+      // Setup says it itself, as its next screen.
+      if (!(typeof _wizardVisible === 'function' && _wizardVisible())) showToast(s.plus_chosen === true ? 'You have Waffler Plus now. Dictation and meetings use it.' : 'You have Waffler Plus now.', 'success', 5000);
     }
+    drawSetupPlans(s);
     const v = L.accountBillingView(s, paying && paying.kind);
     let row = $('acctBilling');
     if (!v) { if (row) row.remove(); billingButtons = []; billingKey = ''; return; }
@@ -252,23 +256,33 @@
     // The choices of a purchase sit under what it says, as the sign-in fields do (a sentence and two
     // prices need the whole width); one button to manage it sits at the end of the row, like every other.
     // Two ways to pay (v.ways) are each a title, what it means, and its own buttons.
-    const div = (cls, words) => { const e = document.createElement('div'); e.className = cls; if (words) e.textContent = words; return e; };
     let into = () => row;
     if (v.kind === 'buy') {
-      const choices = div(v.ways ? 'acct-ways' : 'tx-add'); choices.id = 'acctBillingChoices';
-      const lines = (v.ways || []).map((w) => {
-        const way = div('acct-way'), buttons = div('tx-add');
-        way.append(div('row-t', w.title), div('row-d', w.text), buttons);
-        choices.append(way);
-        return { ids: w.ids, buttons };
-      });
-      into = (id) => { const line = lines.find((l) => l.ids.includes(id)); return line ? line.buttons : choices; };
-      $('acctBillingText').after(choices);
-      choices.after(billingTerms());
+      const made = planChoices(v, 'acctBillingChoices');
+      into = made.into;
+      $('acctBillingText').after(made.choices);
+      made.choices.after(billingTerms('acctBillingTerms'));
     }
-    billingButtons = v.buttons.map((b) => {
+    billingButtons = billingButtonsOf(v, 'btn-sm ', into);
+  }
+
+  // The choices of a purchase, and the buttons of a billing view, for the two
+  // places that show them: Settings, Account and setup's first step.
+  function planChoices(v, id) {
+    const div = (cls, words) => { const e = document.createElement('div'); e.className = cls; if (words) e.textContent = words; return e; };
+    const choices = div(v.ways ? 'acct-ways' : 'tx-add'); choices.id = id;
+    const lines = (v.ways || []).map((w) => {
+      const way = div('acct-way'), buttons = div('tx-add');
+      way.append(div('row-t', w.title), div('row-d', w.text), buttons);
+      choices.append(way);
+      return { ids: w.ids, buttons };
+    });
+    return { choices, into: (plan) => { const line = lines.find((l) => l.ids.includes(plan)); return line ? line.buttons : choices; } };
+  }
+  function billingButtonsOf(v, size, into) {
+    return v.buttons.map((b) => {
       const button = document.createElement('button');
-      button.type = 'button'; button.className = 'btn btn-sm ' + (v.kind === 'buy' ? 'btn-pri' : 'btn-sec');
+      button.type = 'button'; button.className = 'btn ' + size + (v.kind === 'buy' ? 'btn-pri' : 'btn-sec');
       button.textContent = b.label; button.setAttribute('aria-label', b.aria);
       button.disabled = billingBusy;
       button.addEventListener('click', () => (v.kind === 'buy' ? buy(b.id) : manageSubscription()));
@@ -277,9 +291,29 @@
     });
   }
 
+  // The same plans on setup's first step (index.html #obPlans; app.js
+  // wizShowPlans), so nobody has to set up another way before they can buy
+  // Plus. Drawn for whoever could buy it, emptied for anyone else.
+  function drawSetupPlans(s) {
+    const host = $('obPlans');
+    if (!host) return;
+    const v = L.accountBillingView(s, paying && paying.kind);
+    if (!v || v.kind !== 'buy') { host.replaceChildren(); setupButtons = []; setupKey = ''; return; }
+    const key = JSON.stringify([v.buttons, v.ways || 0]);
+    if (key !== setupKey) {
+      setupKey = key;
+      const text = document.createElement('p'); text.id = 'obPlansText'; text.className = 'ob-lede';
+      text.setAttribute('role', 'status');
+      const made = planChoices(v, 'obPlansChoices');
+      host.replaceChildren(text, made.choices, billingTerms('obPlansTerms'));
+      setupButtons = billingButtonsOf(v, '', made.into);
+    }
+    $('obPlansText').textContent = v.text;
+  }
+
   // The line under the prices that says what choosing one agrees to, with the terms a click away.
-  function billingTerms() {
-    const line = document.createElement('div'); line.id = 'acctBillingTerms'; line.className = 'row-d acct-terms';
+  function billingTerms(id) {
+    const line = document.createElement('div'); line.id = id; line.className = 'row-d acct-terms';
     const part = (words) => { const e = document.createElement('span'); e.textContent = words; return e; };
     const link = document.createElement('button');
     link.type = 'button'; link.className = 'link-btn'; link.textContent = L.BILLING_TERMS.link;
@@ -307,7 +341,7 @@
 
   function setBillingBusy(on) {
     billingBusy = on;
-    billingButtons.forEach((b) => { b.disabled = on; });
+    billingButtons.concat(setupButtons).forEach((b) => { b.disabled = on; });
   }
 
   // While a call for one of the row's buttons runs, none of them can be pressed.
@@ -632,6 +666,14 @@
       show(step) { $('acctEmailRow').hidden = step !== 'email'; $('acctCodeRow').hidden = step !== 'code'; },
       done(r) { signedIn(r); $('acctSyncNow').focus(); },
     });
+    // Setup's first step, under the two cards: the same fields again.
+    if ($('obInEmailForm')) {
+      signInFlow('obIn', {
+        title: $('obTitleSignCode'),
+        show(step) { if (typeof wizSetState === 'function') wizSetState('connect', step === 'email' ? 'signin' : 'signcode'); },
+        done(r) { signedIn(r); if (typeof wizSignedInHere === 'function') wizSignedInHere(r); },
+      });
+    }
     // The last, optional screen of first-run setup: the same fields.
     if ($('obStepAccount')) {
       signInFlow('obAcct', {
@@ -675,6 +717,9 @@
 
   // app.js's showSettingsSection calls this when Account opens.
   window.loadAccount = load;
+  // Setup's first step, just after signing in there: look at the account now
+  // (the page is redrawn from it, the plans too) and say what it is.
+  window.accountLook = refresh;
   // app.js calls this when Home has counted the meetings (loadHistory).
   window.accountOffer = async function (count) {
     if (!status) { meetings = count; await refresh(); } else drawOffer(count);

@@ -142,7 +142,7 @@ def test_nothing_in_the_page_says_six_digits_as_a_fixed_fact():
     html = read("index.html")
     assert not re.search(r"(?i)\b(6|six)[- ]digit", html)
     assert 'placeholder="123456"' not in html, "an example of six digits says six"
-    assert html.count("We email you a code.") == 2, "Settings and setup, before the code is asked for"
+    assert html.count("We email you a code.") == 3, "Settings, and setup's first and last steps, before the code is asked for"
     assert "There is no password: we email you a code." in text_of(section())
     page, logic = code_only(read("account.js")), code_only(read("logic.js"))
     assert not re.search(r"(?i)\b(6|six)[- ]digit", page + logic)

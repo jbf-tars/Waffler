@@ -6183,6 +6183,7 @@ function showWizard(status, stt) {
     if (_wizWay === 'local' && WIZ_STEPS.includes(status.resume_step)) first = status.resume_step;
   }
   wizDrawLocal();
+  wizDrawAccountLine();
   // A signed-in account that has Waffler Plus is asked for nothing.
   const acct = _wizAcct;
   if (WL.setupPlusReady(acct, _wizWay)) {
@@ -6210,7 +6211,11 @@ function wizShowPlus() {
     if (left) left.prepend(title, el('p', 'ob-lede', WL.SETUP_PLUS.lede));
     // Beside it, the example every new person is shown: a real result.
     const art = sec.querySelector('.ob-stage .ob-paper');
-    if (art) art.dataset.when = 'start plus';
+    if (art) art.dataset.when += ' plus';
+  }
+  // The free model was on its way and is not needed now: what arrived is kept.
+  if (_wizWay === 'local' && _wizStt && _wizStt.state === 'downloading') {
+    try { pywebview.api.local_stt_cancel(); } catch (_) {}
   }
   _wizWay = 'plus';
   wizSetState('connect', 'plus');
@@ -6221,9 +6226,64 @@ function wizShowPlus() {
 // the background, and account.js says when it has been.
 window.wizAccountChanged = (acct) => {
   const sec = _wizSection('connect');
-  if (!_wizardShown || _wizardStep !== 'connect' || !sec || sec.dataset.state !== 'choose') return;
+  if (!_wizardShown || !acct || acct.ok === false) return;
+  _wizAcct = acct;
+  if (_wizardStep !== 'connect' || !sec) return;
+  // Signed in here, on the first step: the optional account screen after the
+  // last one has nothing left to offer.
+  _wizAccountOffer = WL.accountSetupOffered(acct);
+  wizDrawAccountLine();
+  const state = sec.dataset.state;
+  if (state === 'plans' && WL.accountHasPlus(acct)) { wizShowPlus(); return; }     // it is paid
+  if (state !== 'choose') return;
   if (WL.setupPlusReady(acct, _wizWay)) wizShowPlus();
 };
+
+// The line under the two cards, for someone whose way is their Waffler
+// account (logic.js setupAccountLine), and what its button opens.
+function wizDrawAccountLine() {
+  const line = WL.setupAccountLine(_wizAcct);
+  const box = document.getElementById('obHave');
+  if (!box) return;
+  box.hidden = !line;
+  document.getElementById('obHaveText').textContent = line ? line.text : '';
+  document.getElementById('obHaveBtn').textContent = line ? line.button : '';
+}
+
+function wizAccountLine() {
+  const line = WL.setupAccountLine(_wizAcct);
+  if (!line) return;
+  if (line.to === 'plans') { wizShowPlans(); return; }
+  wizSetState('connect', 'signin');
+  wizRenderStepper();
+  _wizFocus(document.getElementById('obInEmail'));
+}
+
+function wizShowPlans() {
+  document.getElementById('obTitlePlans').textContent = WL.SETUP_PLANS_TITLE;
+  wizSetState('connect', 'plans');
+  wizRenderStepper();
+  _wizFocus(document.getElementById('obTitlePlans'));
+}
+
+// Signed in on the first step (account.js). The plan is read in the
+// background a moment later, so this looks until it is known, for a few
+// seconds at most, then goes on to Plus, the plans or the cards.
+async function wizSignedInHere(acct) {
+  const since = Date.now();
+  wizSetState('connect', 'signwait');
+  _wizFocus(document.getElementById('obTitleSignWait'));
+  const here = () => { const s = _wizSection('connect'); return _wizardShown && _wizardStep === 'connect' && s && s.dataset.state === 'signwait'; };
+  for (;;) {
+    const next = WL.setupAfterSignIn(acct, Date.now() - since);
+    if (next === 'plus') { wizShowPlus(); _wizFocus(_wizVisibleTitle(_wizSection('connect'))); return; }
+    if (next === 'plans') { wizShowPlans(); return; }
+    if (next === 'choose') { showToast("You're signed in. Pick how Waffler runs.", 'success', 5000); wizShowChoice(); return; }
+    await new Promise((r) => setTimeout(r, 400));
+    acct = await window.accountLook();
+    if (!here()) return;                                  // Back was pressed
+  }
+}
 
 function hideWizard() {
   wizStopPractice();
@@ -6362,7 +6422,8 @@ function wizSetState(step, state) {
 // that is the key, whatever was chosen before; on the cards, the card chosen.
 function _wizLabelWay() {
   const sec = _wizSection('connect');
-  if (sec && sec.dataset.state === 'plus') return 'plus';
+  if (sec && (sec.dataset.state === 'plus' || sec.dataset.state === 'plans')) return 'plus';
+  if (sec && WL.SETUP_ACCOUNT_STATES.includes(sec.dataset.state)) return '';
   return sec && sec.dataset.state !== 'choose' ? 'key' : _wizWay;
 }
 
@@ -6860,7 +6921,9 @@ function _wizChoseKey() {
 // is connected").
 function wizShowChoice() {
   stopWizClipboardWatch();
+  wizDrawAccountLine();
   wizSetState('connect', 'choose');
+  wizRenderStepper();
   wizRefreshLocal();
   wizRefreshExtra();
   _wizFocus(_wizVisibleTitle(_wizSection('connect')));
@@ -6876,7 +6939,7 @@ function wizInitConnect() {
   // key card is chosen (wizChooseKey calls this again).
   const sec = _wizSection('connect');
   if (sec && sec.dataset.state === 'choose') { wizRefreshLocal(); wizRefreshExtra(); return; }
-  if (sec && sec.dataset.state === 'plus') return;      // Waffler Plus: no key to wait for
+  if (sec && (sec.dataset.state === 'plus' || WL.SETUP_ACCOUNT_STATES.includes(sec.dataset.state))) return;      // no key to wait for
   startWizClipboardWatch();
   if (_wizKeyListenerAttached) return;
   _wizKeyListenerAttached = true;

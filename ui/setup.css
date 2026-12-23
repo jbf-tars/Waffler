@@ -94,11 +94,18 @@
 .ob-acct-form { display: flex; gap: 8px; margin-top: 8px; }
 .ob-acct-form .input { flex: 1; min-width: 0; height: 44px; }
 .ob-acct-form .btn { height: 44px; flex: none; }
-.ob-acct-how { margin-top: 18px; }
+.ob-left .ob-acct-how { margin-top: 10px; }
 .ob-acct-more { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font: var(--t-desc); }
 .ob-acct-more .link-btn:disabled { color: var(--muted); text-decoration-color: transparent; cursor: default; }
 .ob-left .ob-acct-err { margin-top: 12px; color: var(--danger); }
 .ob-acct-out { margin: 26px 0 0; }
+.ob-left .ob-have { margin-top: 16px; }
+.ob-have .link-btn { font: inherit; }
+/* Waffler Plus on the first step: the choices of Settings, Account. */
+#obPlans .acct-way { margin-top: 20px; }
+#obPlans .row-t { color: var(--text); }
+#obPlans .tx-add { flex-wrap: wrap; }
+#obPlans .acct-terms { margin-top: 20px; }
 
 .ob-foot {
   height: 76px;

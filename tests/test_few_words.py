@@ -138,7 +138,7 @@ def test_a_first_run_step_has_one_short_sentence_under_its_title():
     ledes = [el for el in elements() if "ob-lede" in el["classes"] and home_of(el) in STEPS]
     assert len(ledes) >= 8
     for el in ledes:
-        if el["id"] == "obAcctCodeDesc":      # written by the page: which address the code went to
+        if el["id"] in ("obAcctCodeDesc", "obInCodeDesc"):      # written by the page: which address the code went to
             continue
         # (On the first screen two alternatives share one element, one shown at a
         # time, so each sentence is counted on its own.)

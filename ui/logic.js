@@ -1325,11 +1325,41 @@
     return !way || acct.plus_chosen === true;
   }
 
+  // Setup's first step, for someone whose way is their Waffler account: one
+  // line under the two cards. Signed out, it signs them in right there; signed
+  // in without Waffler Plus while the service sells it, it shows the plans.
+  // null: no line (no account service, or nothing it could lead to).
+  function setupAccountLine(acct) {
+    if (accountSetupOffered(acct)) {
+      return { text: 'Have a Waffler account, or want one?', button: 'Create account or sign in', to: 'signin' };
+    }
+    const v = accountBillingView(acct);
+    return v && v.kind === 'buy' ? { text: 'No key and no download:', button: `See ${PLUS_NAME}`, to: 'plans' } : null;
+  }
+
+  // The screens that line leads to. None of them is a way to run Waffler yet,
+  // so Continue waits, Back goes to the cards, and no key is looked for.
+  const SETUP_PLANS_TITLE = PLUS_NAME;
+  const SETUP_ACCOUNT_STATES = ['signin', 'signcode', 'signwait', 'plans'];
+
+  // Signed in from there: what comes next. The plan is read a moment after
+  // signing in (plus_state 'unknown' until then), so it is waited for, but
+  // never for long: 'plus', 'plans' (it can be bought), 'choose' or 'wait'.
+  const SETUP_PLAN_WAIT_MS = 8000;
+  function setupAfterSignIn(acct, waitedMs) {
+    if (accountHasPlus(acct)) return 'plus';
+    if (accountView(acct) !== 'in') return 'choose';
+    const line = setupAccountLine(acct);
+    if (line && line.to === 'plans') return 'plans';
+    return acct.plus_state === 'unknown' && !(waitedMs >= SETUP_PLAN_WAIT_MS) ? 'wait' : 'choose';
+  }
+
   // Continue on the first step. On the two cards: the free way once it is
   // downloading or ready, or a key that already passed its check. On the key
   // screens: the key, as it always was.
   function setupConnectDone(state, way, keyOk, stt) {
     if (state === 'plus') return true;
+    if (SETUP_ACCOUNT_STATES.includes(state)) return false;
     if (state !== 'choose') return !!keyOk;
     if (way === 'key') return !!keyOk;
     return setupLocalView(stt, way).done;
@@ -1338,7 +1368,7 @@
   // Back, on the first step: from the key screens to the two cards. Not from
   // "Groq is connected" (that screen has its own link) and not from the cards.
   function setupCanGoBack(state) {
-    return ['start', 'waiting', 'checking', 'error'].includes(state);
+    return ['start', 'waiting', 'checking', 'error', ...SETUP_ACCOUNT_STATES].includes(state);
   }
 
   // The transcription_mode to save now, or '' for nothing. "On this
@@ -3914,7 +3944,7 @@
     finalText, isEdited, suggestionView, editFailedMessage, editSavedLine, learnSaved,
     VOCAB_MAX_SOUNDS, markSegments, dayHeading, weekBars, streakView,
     keyInputView, serviceRows, saidDiff, setupSteps, startupTheme,
-    SETUP_PLUS, setupPlusReady,
+    SETUP_PLUS, setupPlusReady, SETUP_PLANS_TITLE, SETUP_ACCOUNT_STATES, setupAccountLine, setupAfterSignIn,
     setupWay, setupStepLabel, modelSize, setupRecommended, setupLocalView, setupConnectDone, setupCanGoBack,
     writingOffered, writingRowView, howItRunsNote, setupExtraView, WRITING_TITLE, WRITING_ABOUT, WRITING_HOW,
     setupModeToSave, setupModelWait, setupDownloadSaid, setupShouldResumeDownload, setupTryText,

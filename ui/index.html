@@ -1823,6 +1823,41 @@
           </div>
         </div>
 
+        <!-- For someone whose way is their Waffler account: a line under the
+             cards (logic.js setupAccountLine), and the screens it leads to.
+             The fields are the ones in Settings, Account (account.js
+             signInFlow). What is on sale is drawn by the script, from what
+             the service says; the page as written names no plan. -->
+        <div data-when="choose"><p class="ob-small ob-have" id="obHave" hidden><span id="obHaveText"></span> <button type="button" class="link-btn" id="obHaveBtn" data-onclick="wizAccountLine()"></button></p></div>
+
+        <h1 class="ob-title" id="obTitleSignIn" tabindex="-1" data-when="signin">Create your account or sign in</h1>
+        <h1 class="ob-title" id="obTitleSignCode" tabindex="-1" data-when="signcode">Enter the code</h1>
+        <h1 class="ob-title" id="obTitleSignWait" tabindex="-1" data-when="signwait">You're in</h1>
+        <h1 class="ob-title" id="obTitlePlans" tabindex="-1" data-when="plans"></h1>
+        <div data-when="signin">
+          <label class="ob-small ob-acct-label" for="obInEmail">Your email</label>
+          <form class="ob-acct-form" id="obInEmailForm" novalidate>
+            <input type="email" id="obInEmail" class="input" placeholder="you@example.com" aria-describedby="obInEmailDesc" autocomplete="email" autocapitalize="off" spellcheck="false">
+            <button type="submit" class="btn btn-pri" id="obInSend">Email me a code</button>
+          </form>
+          <p class="ob-small ob-acct-how" id="obInEmailDesc">No password. We email you a code.</p>
+        </div>
+        <div data-when="signcode">
+          <p class="ob-lede" id="obInCodeDesc" role="status"></p>
+          <label class="ob-small ob-acct-label" for="obInCode">The code from the email</label>
+          <form class="ob-acct-form" id="obInCodeForm" novalidate>
+            <input type="text" id="obInCode" class="input input-mono" aria-describedby="obInCodeDesc" inputmode="numeric" autocomplete="one-time-code" spellcheck="false">
+            <button type="submit" class="btn btn-pri" id="obInSignIn">Continue</button>
+          </form>
+          <div class="ob-acct-more">
+            <button type="button" class="link-btn" id="obInResend" disabled>Send it again</button>
+            <button type="button" class="link-btn" id="obInOther">Use a different email</button>
+          </div>
+        </div>
+        <div data-when="signin signcode"><p class="ob-small ob-acct-err" id="obInError" role="alert" hidden></p></div>
+        <p class="ob-lede" data-when="signwait" role="status">Checking your account.</p>
+        <div id="obPlans" data-when="plans"></div>
+
         <h1 class="ob-title" id="obTitleConnect" tabindex="-1" data-when="start waiting checking error">Connect your free <em>Groq</em> account</h1>
         <h1 class="ob-title" id="obTitleConnected" tabindex="-1" data-when="connected">Groq is connected</h1>
 
@@ -1878,7 +1913,7 @@
       <div class="ob-stage">
         <!-- A real result, as the reason to bother (examples.ts "email"), on
              the squared paper of the Atelier design. -->
-        <div class="ob-art ob-paper" data-when="start">
+        <div class="ob-art ob-paper" data-when="start signin signcode signwait plans">
           <div class="ob-art-in ob-example">
             <div class="ob-hold">
               <span class="ob-pill" aria-hidden="true"><span data-waffle="logo" data-size="40"></span><span class="ob-pill-bt"><i class="x"></i><i class="s"></i></span></span>

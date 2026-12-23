@@ -216,7 +216,10 @@ def test_the_row_is_made_in_the_page_and_taken_away_like_the_plan_line():
     assert "row.id = 'acctBilling'" in draw and "row.className = 'row'" in draw, "the row of every sheet"
     assert "if (!v) { if (row) row.remove();" in draw, "no row at all when there is nothing to offer"
     assert "$('acctWho').closest('.sheet').append(row)" in draw, "in the account card"
-    assert "btn btn-sm" in draw and "'btn-pri'" in draw and "'btn-sec'" in draw, "the buttons every row has"
+    # Its choices and buttons are made by the two functions setup's first step uses too.
+    assert "planChoices(v, 'acctBillingChoices')" in draw and "billingButtonsOf(v, 'btn-sm ', into)" in draw
+    draw += page[page.index("function planChoices("):page.index("function drawSetupPlans(")]
+    assert "'btn ' + size" in draw and "'btn-pri'" in draw and "'btn-sec'" in draw, "the buttons every row has"
     assert "div(v.ways ? 'acct-ways' : 'tx-add')" in draw and "buttons = div('tx-add')" in draw, "the choices of a purchase: the class the sign-in fields' rows use"
     assert "button.textContent = b.label" in draw and "innerHTML" not in page, "the services words, as text"
     assert "text.setAttribute('role', 'status')" in draw
@@ -296,7 +299,8 @@ async function boot(acct) {
   const sync = new El('div'); sync.className = 'row';
   const scratch = new El('div');
   main.append(who); row.append(main); sheet.append(row, sync); body.append(sheet, scratch);
-  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices', 'acctBillingTerms', 'acctPlusUse']);
+  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices', 'acctBillingTerms', 'acctPlusUse',
+    'obPlans']);                    // setup's own copy of the plans: scripts/setup_account_pictures.cjs walks that one
   const doc = {
     activeElement: null,
     getElementById(id) {
