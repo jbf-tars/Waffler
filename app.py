@@ -4283,7 +4283,8 @@ class Api:
         import subprocess
         try:
             if _platform.system() == "Darwin":
-                subprocess.Popen(["/usr/bin/open", "-a", "TextEdit"])
+                page = _practice_page()
+                subprocess.Popen(["/usr/bin/open", "-a", "TextEdit"] + ([str(page)] if page else []))
             elif _platform.system() == "Windows":
                 subprocess.Popen(["notepad.exe"])
             else:
@@ -6118,6 +6119,22 @@ def _push_wizard_silent():
     _push_wizard_js("wizOnMicBlocked" if _mac_perms.mic_blocked() else "wizOnSilentRecording", None)
 
 
+def _practice_page():
+    """An empty page for TextEdit to open in setup, or None. Opened with
+    nothing, TextEdit shows iCloud's file picker on most Macs, not a page. In
+    the temporary folder; what was dictated into it is kept if it is opened
+    again."""
+    import tempfile
+    try:
+        page = Path(tempfile.gettempdir()) / "Waffler" / "Try Waffler here.txt"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.touch(exist_ok=True)
+        return page
+    except OSError as e:
+        _log_to_file(f"[setup] no practice page: {type(e).__name__}")
+        return None
+
+
 def _pipeline_running_or_starting() -> bool:
     """True once the real pipeline exists or is being built, so nothing
     starts a second hotkey listener alongside it."""
@@ -6140,9 +6157,34 @@ def _initialize_pipeline():
             _pipeline_initialising = False
 
 
+# A start that failed: tried once more by itself, then said (it was only ever
+# a line in the log, under a "Waffler is ready").
+_PIPELINE_RETRY_S = 3.0
+_pipeline_start_failures = 0
+
+
+def _dictation_did_not_start() -> None:
+    """WafflerPipeline could not be made. The first time, try again in a
+    moment (a sound system or a disk still waking up); after that bring the
+    window up and say so, or the shortcut would do nothing, unexplained."""
+    global _pipeline_start_failures
+    _pipeline_start_failures += 1
+    if _pipeline_start_failures == 1:
+        again = threading.Timer(_PIPELINE_RETRY_S, _initialize_pipeline)
+        again.daemon = True
+        again.start()
+        return
+    try:
+        if _window is not None:
+            _window.show()
+    except Exception as e:
+        _log_to_file(f"[start] window not shown: {type(e).__name__}")
+    _post_js("window.waffler_not_listening && window.waffler_not_listening()")
+
+
 def _build_pipeline():
     """The body of _initialize_pipeline; only ever runs under its guard."""
-    global _pipeline
+    global _pipeline, _pipeline_start_failures
 
     _config.reload_env()
 
@@ -6152,8 +6194,13 @@ def _build_pipeline():
 
     try:
         _log_to_file("Creating WafflerPipeline...")
-        pipeline = WafflerPipeline(_config)
+        try:
+            pipeline = WafflerPipeline(_config)
+        except Exception:
+            _dictation_did_not_start()
+            raise                       # logged below, as ever
         _pipeline = pipeline
+        _pipeline_start_failures = 0
         _refresh_tray_menu()    # "Paste last" can now see the last result
         _log_to_file("Pipeline created, starting hotkey thread...")
 
@@ -11274,6 +11321,10 @@ class WafflerPipeline:
             _log_to_file(f"start_hotkey CRASHED: {e}")
             import traceback
             traceback.print_exc()
+            heading, body = _user_messages.SHORTCUT_NOT_STARTED
+            self._show_toast_safe("error", heading, body, buttons=[
+                {"label": "Restart Waffler", "action": _pill.RESTART_ACTION, "kind": "primary"},
+                {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
 
 
 # ── System Tray ──────────────────────────────────────────────────────

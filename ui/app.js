@@ -412,6 +412,11 @@ let _pauseTimer = null;
 
 window.waffler_cleanup_paused = function(view) { showCleanupPause(view); };
 
+// Dictation could not be started, twice (app.py _dictation_did_not_start).
+window.waffler_not_listening = function() {
+  showToast("Waffler couldn't start listening. Restart Waffler to try again.", 'error', 20000);
+};
+
 async function loadCleanupPause() {
   try {
     if (!pywebview.api.get_cleanup_pause) return;

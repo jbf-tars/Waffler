@@ -300,3 +300,25 @@ def test_setup_follows_the_theme():
     assert 'body[data-theme="dark"] .ob-art' in css
     style = read("style.css")
     assert "#FFFBF3 0%, #FBF7EB 100%) !important" not in style
+
+
+def test_the_practice_editor_opens_on_a_page_to_type_on(tmp_path, monkeypatch):
+    """TextEdit opened by itself shows iCloud's file picker, not a page, on a
+    Mac signed in to iCloud: there was nowhere to talk into."""
+    import ast
+    import tempfile
+    py = (ROOT / "app.py").read_text(encoding="utf-8")
+    fn = next(n for n in ast.walk(ast.parse(py)) if isinstance(n, ast.FunctionDef) and n.name == "_practice_page")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    said = []
+    ns = {"Path": Path, "_log_to_file": said.append}
+    exec(compile(ast.Module([fn], []), "<app.py>", "exec"), ns)
+    page = ns["_practice_page"]()
+    assert page.name == "Try Waffler here.txt" and page.read_text() == ""
+    page.write_text("what I said")
+    assert ns["_practice_page"]().read_text() == "what I said", "pressed again: their words are kept"
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "gone" / "missing"))
+    (tmp_path / "gone").write_text("a file, so no folder can be made there")
+    assert ns["_practice_page"]() is None, "TextEdit still opens, without it"
+    body = py[py.index("    def open_practice_editor("):py.index("    def request_permission(")]
+    assert '"/usr/bin/open", "-a", "TextEdit"' in body and "_practice_page()" in body

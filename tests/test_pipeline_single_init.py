@@ -20,7 +20,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 NAMES = ("_pipeline", "_pipeline_init_lock", "_pipeline_initialising", "_device_monitor",
-         "_pipeline_running_or_starting", "_initialize_pipeline", "_build_pipeline")
+         "_pipeline_running_or_starting", "_initialize_pipeline", "_build_pipeline",
+         "_pipeline_start_failures", "_PIPELINE_RETRY_S", "_dictation_did_not_start")
 
 
 def _load(fake_pipeline_cls, monkeypatch):
@@ -62,7 +63,8 @@ def _load(fake_pipeline_cls, monkeypatch):
     monkeypatch.setitem(sys.modules, "audio_device_monitor", fake_mod)
 
     ns = {"threading": threading, "WafflerPipeline": fake_pipeline_cls,
-          "_config": FakeConfig(), "_log_to_file": log.append,
+          "_config": FakeConfig(), "_log_to_file": log.append, "_window": None,
+          "_post_js": lambda script: True,
           "_refresh_tray_menu": lambda: None}     # the tray's "Paste last" line
     exec(compile(ast.Module(nodes, []), "<app.py>", "exec"), ns)
     for n in NAMES:
@@ -132,6 +134,64 @@ def test_a_failed_build_can_be_tried_again(monkeypatch):
     assert ns["_pipeline"] is None and ns["_pipeline_initialising"] is False
     ns["_initialize_pipeline"]()
     assert ns["_pipeline"] is not None and len(attempts) == 2
+
+
+def _wait(until, seconds=5):
+    end = time.time() + seconds
+    while time.time() < end and not until():
+        time.sleep(0.01)
+    return until()
+
+
+def test_a_start_that_fails_once_is_tried_again_by_itself(monkeypatch):
+    attempts, told = [], []
+
+    class Flaky:
+        def __init__(self, config):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise OSError("not ready yet")
+
+        def start_hotkey(self):
+            pass
+
+    ns = _load(Flaky, monkeypatch)
+    ns.update(_PIPELINE_RETRY_S=0.05, _post_js=told.append)
+    ns["_initialize_pipeline"]()
+    assert _wait(lambda: ns["_pipeline"] is not None) and len(attempts) == 2
+    assert told == [], "nobody needs to hear about it"
+    assert ns["_pipeline_start_failures"] == 0
+
+
+def test_a_start_that_keeps_failing_is_said_and_the_window_comes_up(monkeypatch):
+    """It used to be one line in the log: setup had said "Waffler is ready"
+    and the shortcut did nothing, for good."""
+    attempts, told, shown = [], [], []
+
+    class Broken:
+        def __init__(self, config):
+            attempts.append(1)
+            raise OSError("no")
+
+    ns = _load(Broken, monkeypatch)
+    ns.update(_PIPELINE_RETRY_S=0.05, _post_js=told.append,
+              _window=types.SimpleNamespace(show=lambda: shown.append(1)))
+    ns["_initialize_pipeline"]()
+    assert _wait(lambda: told)
+    time.sleep(0.2)
+    assert len(attempts) == 2, "once more, not for ever"
+    assert len(told) == 1 and "waffler_not_listening" in told[0] and shown == [1]
+    assert ns["_pipeline_running_or_starting"]() is False
+    js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
+    body = js[js.index("window.waffler_not_listening = function"):]
+    assert "Waffler couldn't start listening. Restart Waffler to try again." in body[:body.index("\n};")]
+
+
+def test_a_shortcut_that_crashes_as_it_starts_is_said_with_a_restart_button():
+    src = (ROOT / "app.py").read_text(encoding="utf-8")
+    body = src[src.index("    def start_hotkey(self):"):src.index("# ── System Tray")]
+    crash = body[body.index("start_hotkey CRASHED"):]
+    assert "_show_toast_safe(" in crash and "SHORTCUT_NOT_STARTED" in crash and "_pill.RESTART_ACTION" in crash
 
 
 def test_setup_callers_use_the_guard():

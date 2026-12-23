@@ -78,6 +78,9 @@ def classify_request_error(exc) -> str:
     return "other"
 
 
+# The shortcut's listener failed as it started: nothing would ever be heard.
+SHORTCUT_NOT_STARTED = ("Waffler can't hear your shortcut", "Restart Waffler to try again.")
+
 # Setup's practice, when it is nothing to do with a key.
 PRACTICE_FAILED = "Something went wrong with that one. Hold the keys and try again."
 PRACTICE_MIC_FAILED = ("Waffler couldn't open your microphone. Check it's connected, or pick another "

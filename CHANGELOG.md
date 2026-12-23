@@ -39,6 +39,11 @@ Waffler Plus carries on when the month runs out, and works on every computer.
 - **Setup's practice no longer blames a key you don't have.** Free on this
   computer, or with Waffler Plus, a practice that failed talked about an
   OpenAI key.
+- **"Open TextEdit and try it" opens a page.** On many Macs it showed a file
+  picker, with nowhere to type.
+- **If Waffler can't start listening, it says so.** The shortcut did nothing
+  and only a log knew why. It tries again by itself, then tells you to restart
+  Waffler.
 
 ## [4.4.0] - 2026-12-23
 
