@@ -903,9 +903,9 @@ def test_with_waffler_plus_the_lines_go_the_way_the_notes_go(plus):
     assert f"Me: {A_TIDY} {B_TIDY}" in plus.writes[1]["messages"][0]["content"]
 
 
-def test_with_the_plus_month_used_up_the_lines_stay_and_the_meeting_is_not_failed_by_it(plus, log_lines):
+def test_with_the_days_plus_writing_used_up_the_lines_stay_and_the_meeting_is_not_failed_by_it(plus, log_lines):
     plus.hear = lambda seconds, n: [{"start_s": 0.5, "end_s": 2.6, "text": A}, {"start_s": 3.0, "end_s": 5.5, "text": B}]
-    plus.write_refusals = [(402, "This month's Waffler Plus is used up.", "month_used")]
+    plus.write_refusals = [(402, "Today's requests are used.", "model_calls_cap")]
     note = _plus_meeting(Service(store=Store()))
     assert [s["text"] for s in note["segments"]] == [A, B]
     assert note["status"] == "ready" and "Kitchen plans" == note["title"], "the notes were still asked for, and written"

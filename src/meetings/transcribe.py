@@ -638,9 +638,11 @@ def uses_plus() -> bool:
 # ran out of time, its disk full) and "plus_burst", its hourly cap on Plus
 # requests. On 26 Nov its provider key was refused and every meeting failed.
 # A dictation then goes another way (src/transcribe_whisper.py); so does a
-# meeting: the person's key, else the model on this computer. The plan, the
-# allowance, signing out and no internet are not in this list: those keep
-# the service's own sentence, and the audio waits as before.
+# meeting: the person's key, else the model on this computer. So it does when
+# the month's allowance is used up (account.PLUS_USED_UP), because the price
+# card says Waffler carries on; with nothing else here it says that sentence.
+# The plan, a day's limit, signing out and no internet are not in this list:
+# those keep the service's own sentence, and the audio waits as before.
 SERVICE_FAULTS = frozenset({"busy", "transcribe_failed", "transcribe_timeout", "server_full",
                             "write_failed", "plus_burst"})
 # After such a fault Plus rests this long for that job (written down, or
@@ -723,7 +725,8 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
     many in a minute: it waits as long as the service says, twice at most
     (so does the service's hourly cap when there is nothing else to use).
     A fault on the service's side (SERVICE_FAULTS) rests Plus and raises
-    kind "plus_down" with PLUS_DOWN, for the caller to go another way. Any
+    kind "plus_down" with PLUS_DOWN, for the caller to go another way; so
+    does the month being used up, with the service's own sentence. Any
     other refusal is its one sentence (src/account.py), kind "plus", and is
     never retried with a key: the audio is kept, to try again."""
     acct = _account()
@@ -741,6 +744,9 @@ def _transcribe_plus(audio: np.ndarray, language: str, can_fall_back: bool = Fal
         if answer.get("reason") in SERVICE_FAULTS:
             rest_plus("transcribe")
             raise TranscribeError(PLUS_DOWN, "plus_down")
+        if answer.get("reason") in acct.PLUS_USED_UP:
+            rest_plus("transcribe")
+            raise TranscribeError(str(answer.get("error")), "plus_down")
         raise TranscribeError(str(answer.get("error") or acct.FAILED), "plus")
     # Whisper's no_speech_prob comes too, when the service sends it: the same
     # rules then judge a line as they do a provider's answer with a key.
@@ -862,7 +868,7 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
                 way = fallback_way(settings)
                 if e.kind != "plus_down" or not fall_back or not way:
                     raise
-                _log(f"[meetings] Waffler Plus failed on its side: written down with "
+                _log(f"[meetings] Waffler Plus failed on its side or is used up: written down with "
                      f"{'the model on this computer' if way == 'local' else 'your key'}")
         if way == "local":
             return _local(audio, settings, language, backend)

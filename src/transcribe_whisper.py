@@ -93,8 +93,9 @@ class PlusError(Exception):
 class _PlusGone(Exception):
     """The account no longer has Plus ("ended"), this computer is signed out
     ("signed_out"), the service could not be reached ("offline"), or it
-    failed on its own side, a 5xx ("unavailable"): the dictation goes the way
-    it would have before. Plus stays the chosen way."""
+    failed on its own side, a 5xx ("unavailable"), or this month's allowance
+    is used ("used_up"): the dictation goes the way it would have before.
+    Plus stays the chosen way."""
 
     def __init__(self, why: str, sentence: str):
         super().__init__(sentence)
@@ -102,8 +103,9 @@ class _PlusGone(Exception):
 
 
 # After a failure on the service's own side (its provider refused it, or it
-# broke), Plus rests this long: the dictations in between go the other way at
-# once instead of each waiting on Plus first. Then it is tried again by itself.
+# broke), or with the month used up, Plus rests this long when there is
+# another way: the dictations in between go that way at once instead of each
+# waiting on Plus first. Then it is tried again by itself.
 PLUS_REST_S = 300.0
 
 
@@ -3162,7 +3164,8 @@ class WhisperTranscriber:
             self._leave_plus(state)
             return
         if time.monotonic() < getattr(self, "_plus_rest_until", 0.0):
-            self._leave_plus("unavailable")               # failed on its side a moment ago: resting
+            # Failed on its side, or the month was used up, a moment ago: resting.
+            self._leave_plus(getattr(self, "_plus_rest_why", "") or "unavailable")
             return
         if self._backend != BACKEND_LOCAL:
             self._cloud_backend = self._backend
@@ -3206,12 +3209,8 @@ class WhisperTranscriber:
         if not answer.get("ok"):
             sentence = str(answer.get("error") or acct.FAILED)
             why = {"plus_required": "ended", "signed_out": "signed_out",
-                   "offline": "offline", "busy": "unavailable"}.get(answer.get("reason"))
-            if why == "unavailable":
-                # A 5xx: the service's own fault (on 26 Nov its provider key
-                # was refused). Not the plan, not the allowance: this one goes
-                # the other way, and Plus rests a few minutes.
-                self._plus_rest_until = time.monotonic() + PLUS_REST_S
+                   "offline": "offline", "busy": "unavailable",
+                   **dict.fromkeys(acct.PLUS_USED_UP, "used_up")}.get(answer.get("reason"))
             if why:
                 raise _PlusGone(why, sentence)
             raise PlusError(sentence)
@@ -3279,9 +3278,10 @@ class WhisperTranscriber:
         """
         # Waffler Plus is an explicit choice too: a refusal is not retried with
         # the person's key. Only when Plus itself is not there (the plan
-        # ended, this computer was signed out, or the service could not be
-        # reached at all) does this dictation go on below, the way it would
-        # have before Plus; with nothing to use, it is kept.
+        # ended, this month's allowance is used, this computer was signed out,
+        # or the service could not be reached or broke) does this dictation go
+        # on below, the way it would have before Plus; with nothing to use, it
+        # is kept.
         if getattr(self, "_backend", "") == BACKEND_PLUS:
             try:
                 return self._transcribe_plus(audio_bytes)
@@ -3289,7 +3289,15 @@ class WhisperTranscriber:
                 self._leave_plus(gone.why)
                 if self._backend not in LOCAL_BACKENDS and not (
                         self._has_client("groq") or self._has_client("openai")):
+                    self._backend = BACKEND_PLUS     # nothing else was asked: the kept recording says Plus
                     raise PlusError(gone.sentence) from None
+                if gone.why in ("unavailable", "used_up"):
+                    # A 5xx (on 26 Nov the service's provider key was refused),
+                    # or the month is used: the next ones go the other way at
+                    # once for a few minutes, not after waiting on Plus first.
+                    # Only with another way: else each try asks Plus, and says why.
+                    self._plus_rest_until = time.monotonic() + PLUS_REST_S
+                    self._plus_rest_why = gone.why
 
         # On this computer is an explicit choice: the order doesn't apply, and
         # a failure is never retried with a provider (the audio stays here).

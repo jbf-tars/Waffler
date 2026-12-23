@@ -804,7 +804,8 @@ class Service:
                 self._tidy_lines(note_id)
         except Exception as e:  # noqa: BLE001
             if isinstance(e, llm.LLMError) and e.kind == "plus_down":
-                msg = llm.NOTES_PLUS_DOWN          # nothing else here writes: the transcript waits
+                # Nothing else here writes: the transcript waits. The month used up says so itself.
+                msg = str(e) if str(e) in llm._account().PLUS_USED_UP_SAID else llm.NOTES_PLUS_DOWN
             elif isinstance(e, (llm.LLMError, TranscribeError)):
                 msg = str(e)
             else:

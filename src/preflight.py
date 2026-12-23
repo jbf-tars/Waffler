@@ -1144,6 +1144,8 @@ class Check:
     def _engine_refused(self, kind: str, error: str, engine: dict) -> None:
         name = engine.get("name") or "the transcription service"
         keys = {"label": "Open Settings", "do": "page", "target": "keys"}
+        if kind == "plus_down" and "used up" in (error or ""):
+            kind = "plus"                         # the month's allowance, with nothing else here: its own sentence
         if kind == "no_key":
             self._set("mic", FAIL, "Nothing is set up to write your words down yet. Add a key, Waffler Plus or "
                                    "the free model.", keys)

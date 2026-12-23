@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Windows, not iPhone.
 
 ### Fixed
+- **Used up your month? Waffler carries on.** Dictation, meetings and
+  Transforms stopped working when the month's Waffler Plus ran out. They now
+  use your own key or this computer until the next month, and say so once.
 - **A declined card is said plainly.** Waffler Plus showed "Cancelled" when a
   renewal payment failed. It now says the payment didn't go through, with a
   button to update your card, and Plus carries on once it's paid.

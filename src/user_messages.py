@@ -183,6 +183,8 @@ def _rate_limit_parts(reason: str):
 
 PLUS_CLEANUP_USED = ("Today's Waffler Plus clean-ups are used up, so your words went in as "
                      "you said them. There are more tomorrow.")
+PLUS_CLEANUP_MONTH = ("This month's Waffler Plus clean-ups are used up, so your words went in as "
+                      "you said them.")
 PLUS_CLEANUP_FAILED = ("Waffler Plus couldn't do the clean-up this time, so your words went "
                        "in as you said them.")
 
@@ -191,7 +193,7 @@ def plus_gone_message(why: str, local: bool):
     """(heading, body) for the one small pill that says Waffler Plus was not
     there for this dictation, and what was used. ``why`` is "ended" (the
     account no longer has Plus), "payment" (it ended because a payment
-    failed), "signed_out" or "offline" (the service could not be reached);
+    failed), "used_up" (this month's allowance has gone), "signed_out" or "offline" (the service could not be reached);
     ``local``: the model on this computer did the
     work, not a key. The heading is the pill's line: six words at most."""
     using = "this computer" if local else "your key"
@@ -206,6 +208,10 @@ def plus_gone_message(why: str, local: bool):
     if why == "signed_out":
         return (f"Signed out. Using {using}.",
                 f"This computer is signed out of your account, so this dictation used {using}. "
+                f"Your words were pasted as usual.")
+    if why == "used_up":
+        return (f"Plus used up. Using {using}.",
+                f"This month's Waffler Plus is used up, so this dictation used {using}. "
                 f"Your words were pasted as usual.")
     if why == "payment":
         return (f"Payment failed. Using {using}.",
@@ -240,7 +246,8 @@ def cleanup_skipped_message(reason: str):
         # Waffler Plus heard the words but could not tidy them (the day's
         # allowance is used, or its model could not be reached). No provider
         # of the person's own was asked, so none is named and no key advice.
-        return (CLEANUP_SKIPPED, PLUS_CLEANUP_USED if "_cap" in text else PLUS_CLEANUP_FAILED)
+        return (CLEANUP_SKIPPED, PLUS_CLEANUP_MONTH if "month_used" in text
+                else PLUS_CLEANUP_USED if "_cap" in text else PLUS_CLEANUP_FAILED)
     if "MODEL_UNAVAILABLE" in text:
         # The provider has retired the clean-up model (or this key can't reach
         # it). Not a limit, so no "paused" and no Journal banner: it lasts

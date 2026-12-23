@@ -9,8 +9,9 @@ dictation, as no internet already was: the person's key when there is one,
 else the model on this computer, with one quiet line saying so, and the
 recording kept when there is neither. Plus then rests a few minutes, so each
 dictation does not wait on it first, and is tried again by itself after.
-A refusal about the plan or the allowance (402, 429, 413) keeps its own
-sentence and is never sent another way (tests/test_plus_dictation.py).
+A refusal about this recording (429, 413) keeps its own sentence and is never
+sent another way (tests/test_plus_dictation.py); the month used up goes
+another way too (tests/test_plus_month_used.py).
 """
 import sys
 from pathlib import Path

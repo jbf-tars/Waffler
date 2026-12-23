@@ -12,8 +12,8 @@ anywhere, and a failure there is never passed to a provider.
 And "plus": Waffler Plus, when it is the chosen way and the account has it
 (src/account.py). The account service's model writes, from the prompts in
 this file, with no key and no model here; the answer arrives whole. A
-refusal about the plan or the allowance is its own plain sentence and is
-never passed to a key. A fault on the service's own side (its provider key
+refusal about the plan or a day's limit is its own plain sentence and is
+never passed to a key. The month used up, or a fault on the service's own side (its provider key
 refused, its spend ceiling; transcribe.SERVICE_FAULTS) is: the writer this
 computer has without Plus writes instead, when there is one, as for a
 dictation.
@@ -156,7 +156,7 @@ def _plus_complete(system: str, messages: list[dict], max_tokens: int, effort: s
     the app's prompt as it is, the whole text back. Too many in a minute: it
     waits as long as the service says, twice at most (so does the service's
     hourly cap when there is no other writer). A fault on the service's side
-    (transcribe.SERVICE_FAULTS) rests Plus for writing and raises kind
+    (transcribe.SERVICE_FAULTS), or the month used up, rests Plus for writing and raises kind
     "plus_down", with the service's sentence, for the caller to go another
     way. Any other refusal is its one sentence (src/account.py), kind
     "plus"; nobody else is asked instead."""
@@ -171,7 +171,7 @@ def _plus_complete(system: str, messages: list[dict], max_tokens: int, effort: s
         time.sleep(min(max(float(answer.get("wait_s") or 20.0), 1.0), 60.0))
     if not answer.get("ok"):
         sentence = str(answer.get("error") or acct.FAILED)
-        if answer.get("reason") in SERVICE_FAULTS:
+        if answer.get("reason") in SERVICE_FAULTS or answer.get("reason") in acct.PLUS_USED_UP:
             rest_plus("write")
             raise LLMError(sentence, "plus_down")
         raise LLMError(sentence, "plus")
@@ -402,7 +402,7 @@ def complete(system: str, messages: list[dict], settings: dict, max_tokens: int 
             if e.kind != "plus_down" or not fall_back or not _has_own_writer(settings):
                 raise
             provider = _own_provider(settings)
-            _log(f"[meetings] Waffler Plus failed on its side: written with {provider}")
+            _log(f"[meetings] Waffler Plus failed on its side or is used up: written with {provider}")
     if provider == "local":
         reply = _local_complete(system, messages, max_tokens, background, on_text)
         _route.written_by("local")

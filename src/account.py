@@ -108,6 +108,11 @@ BILLING_BUSY = "Payments aren't available just now. Try again in a moment."
 PLUS_REQUIRED = "This account no longer has Waffler Plus."
 PLUS_MINUTES_USED = "This month's Waffler Plus minutes are used up."
 PLUS_MONTH_USED = "This month's Waffler Plus is used up."      # 402 `month_used`: text in and out, by the month
+# The month's allowance has gone, as reasons and as sentences. Waffler then goes
+# on with the person's key or this computer until the next month: the price card
+# and the terms say so. (A day's limit is not in here: it keeps its sentence.)
+PLUS_USED_UP = frozenset({"minutes_cap", "month_used"})
+PLUS_USED_UP_SAID = frozenset({PLUS_MINUTES_USED, PLUS_MONTH_USED})
 PLUS_OFFLINE = "Waffler couldn't reach Waffler Plus. Check your internet connection and try again."
 DICTATE_TOO_OFTEN = "That is too many dictations in a minute. Wait a moment, then try again."
 DICTATE_TOO_LARGE = "That recording is too large to send."

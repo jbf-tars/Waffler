@@ -133,7 +133,7 @@ PIPELINE_METHODS = (
     "_no_cleanup_key",
     # Waffler Plus (src/account.py): the clean-up step of a dictation that went
     # through it, and the one notice when it is gone.
-    "_plus_words", "_plus_gone",
+    "_plus_words", "_plus_gone", "_has_own_cleanup",
     # Double-tap to go hands-free (src/double_tap.py): the setting handed to the listener.
     "apply_double_tap",
     # The microphone (src/mic_supervisor.py): what the supervisor needs from the

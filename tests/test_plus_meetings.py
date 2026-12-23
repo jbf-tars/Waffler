@@ -307,15 +307,15 @@ def test_the_page_can_ask_for_notes_and_never_hears_notes_need_a_key(plus):
 # ── refusals ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("refusal, sentence", [
-    ((402, "The month's minutes are used up.", "minutes_cap"), account.PLUS_MINUTES_USED),
-    ((402, "You have used this month's Waffler Plus.", "month_used"), account.PLUS_MONTH_USED),
+    ((402, "Some other limit.", "some_new_limit"), account.ALLOWANCE_USED),
     ((413, "That recording is too large.", "audio_too_large"), account.DICTATE_TOO_LARGE),
     ((400, "That file is not audio."), account.DICTATE_UNREADABLE),
 ])
 def test_a_recording_the_service_refuses_keeps_its_audio_and_says_why(plus, refusal, sentence):
-    """The plan, the allowance, the recording itself: the service's own
-    sentence, and no key is used instead. (A fault on the service's own
-    side goes another way: tests/test_plus_meetings_service_fault.py.)"""
+    """The plan, the recording itself: the service's own sentence, and no key
+    is used instead. (A fault on the service's own side goes another way:
+    tests/test_plus_meetings_service_fault.py. So does the month being used
+    up: tests/test_plus_month_used.py.)"""
     plus.transcribe_refusals = [refusal]
     service = Service(store=Store())
     note = _meeting(service)

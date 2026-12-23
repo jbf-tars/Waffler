@@ -10201,9 +10201,13 @@ class WafflerPipeline:
         tidied the text in the same request, so no model is asked here.
         ``cleaned`` False with a ``code`` (today's allowance is used, or its
         model could not be reached) is the "pasted without the clean-up"
-        case: the words as said, and the reason for the message."""
+        case: the words as said, and the reason for the message. With the
+        month's writing used up and something else here to clean up with, None
+        too: that does it, as for a dictation without Plus."""
         plus = (info or {}).get("last_plus")
         if not isinstance(plus, dict) or _style_layer.cleanup_is_off(settings):
+            return None
+        if plus.get("code") == "month_used" and not plus.get("cleaned") and self._has_own_cleanup():
             return None
         usage = {"input_tokens": 0, "output_tokens": 0, "api_used": False, "provider": "plus"}
         # Words this computer took out of what was heard (a made-up ending,
@@ -10232,7 +10236,8 @@ class WafflerPipeline:
     def _plus_gone(self, why: str, backend: str = "") -> None:
         """Waffler Plus is the chosen way and was not there for this
         dictation: the account is free again ("ended"), this computer was
-        signed out, or the service could not be reached ("offline"). The
+        signed out, the service could not be reached ("offline") or broke
+        ("unavailable"), or the month is used up ("used_up"). The
         dictation went the way it would have before, and nothing is changed:
         Plus stays the chosen way and is used again by itself when it works.
         So it is said in a small pill once, with what was used, and again
@@ -10263,6 +10268,20 @@ class WafflerPipeline:
         """Is speech to text done on this computer (the local model) rather
         than by a provider? It then gets a longer deadline."""
         return getattr(getattr(self, "transcriber", None), "_backend", "") in ("local", "mlx", "faster")
+
+    def _has_own_cleanup(self) -> bool:
+        """Is there something besides Waffler Plus to clean words up with: a
+        provider with a key, or the writing model on this computer?"""
+        try:
+            s = self.styler
+            if not (hasattr(s, "_use_groq") and hasattr(s, "_use_cerebras") and hasattr(s, "client")):
+                return s is not None
+            if s._use_groq or s._use_cerebras or s.client:
+                return True
+            import local_llm as _lllm
+            return bool(_lllm.should_use(has_key=False))
+        except Exception:
+            return False
 
     def _no_cleanup_key(self, settings=None) -> bool:
         """Speech is turned into text on this computer AND there is nothing

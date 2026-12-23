@@ -15,8 +15,9 @@ this computer there to use. A dictation already went on another way
   transcript) and says so in one line, with "Try again" beside it.
 
 Plus then rests a few minutes and is tried again by itself. A refusal about
-the plan or the allowance, signing out, or no internet keeps today's
-sentence and is never sent another way (tests/test_plus_meetings.py).
+the plan, signing out, or no internet keeps today's sentence and is never
+sent another way (tests/test_plus_meetings.py). The month used up goes
+another way too (tests/test_plus_month_used.py).
 
 The real engine against the stand-in service (tests/_account_fake.py): no
 network, and every provider is a stand-in.
@@ -209,7 +210,7 @@ def test_a_fault_while_plus_still_has_the_rest_waiting_is_caught_on_try_again(pl
 # ── user faults: as before ───────────────────────────────────────────────────
 
 @pytest.mark.parametrize("refusal, sentence", [
-    ((402, "The month's minutes are used up.", "minutes_cap"), account.PLUS_MINUTES_USED),
+    ((402, "Some other limit.", "some_new_limit"), account.ALLOWANCE_USED),
     ((401, "Signed out."), account.SIGNED_OUT),
 ])
 def test_the_allowance_or_signing_out_is_not_a_fault_of_the_service(plus, refusal, sentence):
