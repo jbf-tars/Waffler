@@ -3478,6 +3478,7 @@
     manage: 'Update your card or cancel, in your browser.',
     manageWaiting: 'Opened in your browser. Changes show here when you come back.',
     cancelled: 'Cancelled. Waffler Plus will not renew.',
+    paymentDue: 'Your last payment didn’t go through. Update your card, in your browser.',
   };
   // With pay as you go on sale too, each way to pay says what it means over its
   // own buttons. The service's `note` for pay as you go goes first (it can give
@@ -3487,6 +3488,7 @@
     payg: { title: 'Pay as you go', text: 'No monthly charge. You pay for the time you dictate or record, on one bill a month. Use nothing, pay nothing.' },
   };
   const BILLING_MANAGE = 'Manage subscription';
+  const BILLING_UPDATE_CARD = 'Update card';
   // Under the buttons that buy it: what choosing one agrees to. The payment
   // page cannot carry these words, so they are said here, before it opens.
   const BILLING_TERMS = { page: 'https://wafflerai.com/terms/', before: 'By choosing a plan you agree to the ',
@@ -3518,9 +3520,12 @@
         const end = _planEnd(acct);
         text = end ? `Cancelled. Waffler Plus ends on ${_planDate(end, now)}.` : BILLING_TEXT.cancelled;
       }
+      // A card that was declined: said before anything else, and never as "Cancelled".
+      const due = b.payment_due === true, button = due ? BILLING_UPDATE_CARD : BILLING_MANAGE;
+      if (due) text = BILLING_TEXT.paymentDue;
       if (waiting === 'portal') text = BILLING_TEXT.manageWaiting;
       return { kind: 'manage', title: PLUS_NAME, text,
-               buttons: [{ id: 'manage', label: BILLING_MANAGE, aria: BILLING_MANAGE }] };
+               buttons: [{ id: 'manage', label: button, aria: button }] };
     }
     const plans = _billingPlans(b);
     if (accountHasPlus(acct) || b.selling !== true || !plans.length) return null;

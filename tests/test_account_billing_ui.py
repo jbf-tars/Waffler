@@ -776,3 +776,29 @@ def test_the_row_goes_when_the_account_signs_out():
     got = node("""const h = await boot(ACCTS.renews); h.state.acct = copy(ACCTS.out); await h.reload();
       return h.snap().sheetKids;""", **ALL)
     assert "acctPlusUse" not in got
+
+
+# ── a card that was declined ────────────────────────────────────────────────
+
+DUE_TEXT = "Your last payment didn’t go through. Update your card, in your browser."
+DUE = RENEWS.replace("renews: true", "renews: null, payment_due: true")
+DUE_ENDED = SELLING[:-1].replace("manage: false", "manage: true, payment_due: true") + "}"
+
+
+@needs_node
+def test_a_card_that_was_declined_is_said_and_never_called_cancelled():
+    """The page said "Cancelled" to someone who only needed a new card."""
+    for acct in (DUE, DUE_ENDED, DUE.replace("renews: null", "renews: false")):
+        v = view(acct)
+        assert (v["kind"], v["text"]) == ("manage", DUE_TEXT), acct
+        assert v["buttons"] == [{"id": "manage", "label": "Update card", "aria": "Update card"}]
+    assert view(DUE, "'portal'")["text"] == "Opened in your browser. Changes show here when you come back."
+    assert view(RENEWS)["text"] == MANAGE_TEXT and view(RENEWS)["buttons"][0]["label"] == "Manage subscription"
+    assert js(f"L.accountPlanLine({DUE}, {NOW})") == "Waffler Plus until 12 Jan"
+
+
+@needs_node
+def test_update_card_opens_the_same_page_as_manage():
+    got = node("""const h = await boot(ACCTS.due); h.buttons()[0].fire('click'); await h.settle();
+      return { calls: h.count('account_manage'), text: h.buttons()[0].textContent };""", due=DUE)
+    assert got == {"calls": 1, "text": "Update card"}

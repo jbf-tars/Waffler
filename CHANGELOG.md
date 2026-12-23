@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Settings, Account says when it isn't using the Plus you pay for, with one
   button to switch it on.
 
+### Fixed
+- **A declined card is said plainly.** Waffler Plus showed "Cancelled" when a
+  renewal payment failed. It now says the payment didn't go through, with a
+  button to update your card, and Plus carries on once it's paid.
+
 ## [4.4.0] - 2026-12-23
 
 Pay as you go for Waffler Plus, and your recordings stay yours.

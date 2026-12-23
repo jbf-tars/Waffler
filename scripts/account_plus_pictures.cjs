@@ -86,13 +86,14 @@ const SCENARIOS = {
   "free-error": { billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: [] }, click: "yearly",
                   refuse: { error: "Payments are not available just now. Try again in a few minutes.", reason: "billing_unavailable" } },
   "plus-manage": { plus: { days: 32 }, billing: { selling: true, plans: PLANS, manage: true, renews: true, sources: ["stripe"] } },
+  "plus-declined": { plus: { days: 3 }, billing: { selling: true, plans: BOTH, manage: true, renews: null, sources: ["stripe"], payment_due: true } },
   "plus-unused": { plus: { days: 32 }, unused: true, billing: { selling: true, plans: BOTH, manage: true, renews: true, sources: ["stripe"] } },
   "plus-cancelled": { plus: { days: 19 }, billing: { selling: true, plans: PLANS, manage: true, renews: false, sources: ["stripe"] } },
   "plus-owner": { plus: { days: null }, billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: ["owner"] } },
   "plus-manage-opened": { plus: { days: 32 }, billing: { selling: false, plans: [], manage: true, renews: true, sources: ["stripe"] }, click: "manage" },
 };
 const BEFORE = ["free", "plus-manage", "plus-cancelled", "plus-owner"];
-const AFTER = ["free-selling", "free-both-ways", "payg", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-unused", "plus-cancelled", "plus-owner", "plus-manage-opened"];
+const AFTER = ["free-selling", "free-both-ways", "payg", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-unused", "plus-declined", "plus-cancelled", "plus-owner", "plus-manage-opened"];
 
 // ── The stand-in bridge, run in the page before its own scripts ─────────────
 function bridge({ scenario, theme }) {
@@ -193,7 +194,7 @@ function readCard() {
   const PLAN = STAGE === "before"
     ? { "free": ["wide", "narrow"], "plus-manage": ["wide", "narrow"], "plus-cancelled": ["wide"], "plus-owner": ["wide"] }
     : { "free-selling": ["wide", "narrow"], "free-both-ways": ["wide", "narrow"], "payg": ["wide", "narrow"], "free-checkout": ["wide", "narrow"], "free-error": ["wide"], "selling-off": ["wide"],
-        "plus-manage": ["wide", "narrow"], "plus-unused": ["wide", "narrow"], "plus-cancelled": ["wide", "narrow"], "plus-owner": ["wide"], "plus-manage-opened": ["wide"] };
+        "plus-manage": ["wide", "narrow"], "plus-unused": ["wide", "narrow"], "plus-declined": ["wide", "narrow"], "plus-cancelled": ["wide", "narrow"], "plus-owner": ["wide"], "plus-manage-opened": ["wide"] };
   try {
     for (const [name, sizes] of Object.entries(PLAN)) {
       if (ONLY.length && !ONLY.includes(name)) continue;

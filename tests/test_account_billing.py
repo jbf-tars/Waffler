@@ -121,6 +121,14 @@ def test_what_a_pay_as_you_go_month_comes_to_is_kept_in_the_services_words():
     assert account.billing_of({"billing": account.billing_of({"billing": {"payg": kept}})})["payg"] == kept
 
 
+def test_a_payment_that_failed_is_kept_only_when_the_service_says_exactly_so():
+    said = {"selling": False, "plans": [], "manage": True, "renews": None, "sources": ["stripe"], "payment_due": True}
+    assert account.billing_of({"billing": said}) == said
+    assert account.billing_of({"billing": account.billing_of({"billing": said})}) == said
+    for odd in (False, None, 1, "true", [], {}):
+        assert "payment_due" not in account.billing_of({"billing": {**said, "payment_due": odd}}), odd
+
+
 def test_only_the_plans_that_can_be_drawn_are_kept():
     odd = [{"id": "Monthly", "label": "upper case id"}, {"id": "a b", "label": "a space"}, {"id": "", "label": "none"},
            {"id": 5, "label": "a number"}, {"id": "../x", "label": "a path"}, {"id": "q" * 33, "label": "too long an id"},

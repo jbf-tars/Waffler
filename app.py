@@ -10244,6 +10244,8 @@ class WafflerPipeline:
             return
         try:
             local = backend in ("local", "mlx", "faster")
+            if why == "ended" and _account_mod().billing().get("payment_due"):
+                why = "payment"                          # a new card brings it back: say that
             _log_to_file(f"[plus] not there ({why}); using {backend or 'nothing'}")
             if backend and getattr(self, "_plus_gone_said", "") != why:
                 heading, body = _user_messages.plus_gone_message(why, local)

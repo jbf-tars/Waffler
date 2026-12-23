@@ -802,7 +802,8 @@ def billing_of(answer) -> dict:
                                                  # "note" too when it sends one: what the plan means
        "manage": bool,                           # a subscription this account can manage
        "renews": True | False | None,            # paid Plus renews by itself | is cancelled | none
-       "sources": [word]}                        # where the running Plus comes from ("owner", "stripe")
+       "sources": [word],                        # where the running Plus comes from ("owner", "stripe")
+       "payment_due": True}                      # only while a payment has failed, or a bill is owed
     Anything missing or not as expected is the safe answer: not selling,
     nothing to manage. A plan with an odd id or a label that is not a short
     plain string is left out, and with no plan left nothing is on sale. The
@@ -824,7 +825,9 @@ def billing_of(answer) -> dict:
     return {"selling": selling, "plans": plans[:BILLING_PLANS_MAX] if selling else [],
             "manage": raw.get("manage") is True,
             "renews": raw["renews"] if isinstance(raw.get("renews"), bool) else None,
-            "sources": sources[:8], **_payg_of(raw.get("payg"))}
+            "sources": sources[:8],
+            **({"payment_due": True} if raw.get("payment_due") is True else {}),
+            **_payg_of(raw.get("payg"))}
 
 
 def _payg_of(raw) -> dict:

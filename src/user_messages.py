@@ -190,8 +190,9 @@ PLUS_CLEANUP_FAILED = ("Waffler Plus couldn't do the clean-up this time, so your
 def plus_gone_message(why: str, local: bool):
     """(heading, body) for the one small pill that says Waffler Plus was not
     there for this dictation, and what was used. ``why`` is "ended" (the
-    account no longer has Plus), "signed_out" or "offline" (the service
-    could not be reached); ``local``: the model on this computer did the
+    account no longer has Plus), "payment" (it ended because a payment
+    failed), "signed_out" or "offline" (the service could not be reached);
+    ``local``: the model on this computer did the
     work, not a key. The heading is the pill's line: six words at most."""
     using = "this computer" if local else "your key"
     if why == "unavailable":
@@ -206,6 +207,10 @@ def plus_gone_message(why: str, local: bool):
         return (f"Signed out. Using {using}.",
                 f"This computer is signed out of your account, so this dictation used {using}. "
                 f"Your words were pasted as usual.")
+    if why == "payment":
+        return (f"Payment failed. Using {using}.",
+                f"Your last Waffler Plus payment didn't go through, so this dictation used {using}. "
+                f"Your words were pasted as usual. Update your card in Settings, Account.")
     return (f"Plus ended. Using {using}.",
             f"This account no longer has Waffler Plus, so this dictation used {using}. "
             f"Your words were pasted as usual.")

@@ -11,6 +11,7 @@ The real transcriber and the real _process run here (tests/_pipeline_harness.py)
 against a stand-in for the account service (tests/_account_fake.py): no
 network, no provider, no model.
 """
+import ast
 import io
 import json
 import sys
@@ -348,3 +349,21 @@ def test_words_that_are_or_sound_like_everyday_words_are_not_sent_for_the_clean_
     t, _ = transcriber(monkeypatch)
     t.transcribe_sync(wav())
     assert plus.dictations[0]["words"] == "Zebra\nquartz"
+
+
+@pytest.mark.parametrize("why,due,heading", [
+    ("ended", True, "Payment failed. Using your key."), ("ended", False, "Plus ended. Using your key."),
+    ("offline", True, "Plus unreachable. Using your key."), ("signed_out", True, "Signed out. Using your key.")])
+def test_a_plus_that_ended_over_a_declined_card_says_so(why, due, heading):
+    said = []
+    ns = {"_account_mod": lambda: types.SimpleNamespace(billing=lambda: {"payment_due": True} if due else {}),
+          "_account_plan_soon": lambda: None, "_log_to_file": lambda m: None, "_user_messages": um}
+    node = next(n for n in H._PIPELINE.body if isinstance(n, ast.FunctionDef) and n.name == "_plus_gone")
+    exec(compile(ast.Module([node], []), "<app.py>", "exec"), ns)
+    fn = ns["_plus_gone"]
+    me = types.SimpleNamespace(_toast_allowed=lambda k: True, overlay=types.SimpleNamespace(
+        show_toast=lambda **kw: said.append((kw["heading"], kw["body"]))))
+    fn(me, why, "api")
+    fn(me, why, "api")
+    assert [h for h, _ in said] == [heading], "once"
+    assert ("Settings, Account" in said[0][1]) == (why == "ended" and due)
