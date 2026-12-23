@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-23
+
+Waffler Plus carries on when the month runs out, and works on every computer.
+
 ### Added
 - **Your Waffler Plus, on every computer.** Sign in on a second computer and
   Settings, Account says when it isn't using the Plus you pay for, with one
