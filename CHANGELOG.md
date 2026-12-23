@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   Settings, Account says when it isn't using the Plus you pay for, with one
   button to switch it on.
 
+### Changed
+- **Where Waffler Plus works is said before you buy.** It's for Mac and
+  Windows, not iPhone.
+
 ### Fixed
 - **A declined card is said plainly.** Waffler Plus showed "Cancelled" when a
   renewal payment failed. It now says the payment didn't go through, with a

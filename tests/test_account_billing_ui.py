@@ -34,7 +34,7 @@ CANCELLED = PLUS + ", billing: {selling: false, plans: [], manage: true, renews:
 OWNER = PLUS + f", billing: {{selling: true, plans: {PLANS}, manage: false, renews: null, sources: ['owner']}}}}"
 OUT = f"{{ok: true, available: true, signed_in: false, billing: {{selling: true, plans: {PLANS}, manage: true}}}}"
 
-BUY_TEXT = "No setup. Speech and AI on Waffler’s service, up to 10 hours a month."
+BUY_TEXT = "No setup. Speech and AI on Waffler’s service, up to 10 hours a month. For Mac and Windows, not iPhone."
 WAITING_TEXT = "Finish in your browser. Waffler Plus shows here once it’s paid."
 MANAGE_TEXT = "Update your card or cancel, in your browser."
 
@@ -51,7 +51,8 @@ def test_a_free_account_the_service_sells_to_is_offered_each_plan_in_the_service
     assert v == {"kind": "buy", "title": "Waffler Plus", "text": BUY_TEXT, "buttons": [
         {"id": "monthly", "label": "£2.99 a month", "aria": "Get Waffler Plus, £2.99 a month"},
         {"id": "yearly", "label": "£29.99 a year", "aria": "Get Waffler Plus, £29.99 a year"}]}
-    assert len(BUY_TEXT.split()) <= 14 and "—" not in BUY_TEXT and "–" not in BUY_TEXT
+    # 20, not 14: where it works (not on the iPhone) is said before anyone pays.
+    assert len(BUY_TEXT.split()) <= 20 and "—" not in BUY_TEXT and "–" not in BUY_TEXT
 
 
 @needs_node
@@ -183,7 +184,7 @@ def test_pay_as_you_go_says_what_the_month_comes_to_and_only_for_an_account_on_i
 def test_with_pay_as_you_go_on_sale_the_offer_says_both_ways():
     both = SELLING.replace("}]", "}, {id: 'payg', label: '99p an hour, billed monthly'}]")
     v = view(both)
-    assert v["text"] == "No setup. Speech and AI on Waffler’s service. Two ways to pay:"
+    assert v["text"] == "No setup. Speech and AI on Waffler’s service. For Mac and Windows, not iPhone. Two ways to pay:"
     assert [(w["title"], w["ids"]) for w in v["ways"]] == [("Monthly or yearly", ["monthly", "yearly"]), ("Pay as you go", ["payg"])]
     assert "10 hours" in v["ways"][0]["text"] and "No monthly charge" in v["ways"][1]["text"]
     assert not re.search(r"[£$€\d]p?\d*p?", v["ways"][1]["text"]), "no price is written in the page"

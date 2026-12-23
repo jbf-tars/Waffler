@@ -3472,8 +3472,10 @@
   //   browser is open on the payment provider's page, and changes what the
   //   row says; the button for that stays, to open the page again.
   const BILLING_TEXT = {
-    buy: 'No setup. Speech and AI on Waffler’s service, up to 10 hours a month.',
-    buyEither: 'No setup. Speech and AI on Waffler’s service. Two ways to pay:',
+    // Plus bought here does not unlock the iPhone app (Apple's guideline 3.1.3(b)), so the
+    // offer says so before anyone pays. Change both when the iPhone app sells it too.
+    buy: 'No setup. Speech and AI on Waffler’s service, up to 10 hours a month. For Mac and Windows, not iPhone.',
+    buyEither: 'No setup. Speech and AI on Waffler’s service. For Mac and Windows, not iPhone. Two ways to pay:',
     buyWaiting: 'Finish in your browser. Waffler Plus shows here once it’s paid.',
     manage: 'Update your card or cancel, in your browser.',
     manageWaiting: 'Opened in your browser. Changes show here when you come back.',
