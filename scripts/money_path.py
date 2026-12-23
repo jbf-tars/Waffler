@@ -1,6 +1,6 @@
 """Waffler's own account and meeting code against the real account service, from sign-up to the
 bill, on this computer: a new person signs in, pays, records a call, dictates, sees what it
-cost, is billed, carries on, cancels.
+cost, uses the month up and goes on with their own key, is billed, carries on, cancels.
 
     python scripts/money_path.py SERVICE_FOLDER [SERVICE_PYTHON]
 
@@ -9,12 +9,14 @@ the speech provider are stand-ins there; everything between them and this app is
 Nothing outside this computer is reached and nothing of the person's is read.
 """
 import contextlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +42,56 @@ def check(what, ok, seen=""):
 def speech(seconds, pitch=220):
     t = np.arange(int(seconds * RATE)) / RATE
     return (0.2 * np.sin(2 * np.pi * pitch * t) * (np.sin(2 * np.pi * 0.8 * t) > -0.3)).astype(np.float32)
+
+
+def dictation(key):
+    """What one dictation comes to: (its words, or the sentence that says why not; how it went).
+    `key`: this person has their own Groq key, which hears "from my own key"."""
+    import transcribe_whisper as tw
+    tw.WhisperTranscriber._transcribe_groq = lambda self, audio: "from my own key"
+    t = tw.WhisperTranscriber(api_key="", groq_api_key="gsk_not_a_real_key" if key else "")
+    if key:
+        t._groq_client = object()
+    t.plus_allowed = True
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes((speech(4) * 32767).astype(np.int16).tobytes())
+    try:
+        return t.transcribe_sync(sound.getvalue()), t.last_plus_gone
+    except tw.PlusError as e:
+        return str(e), "not sent"
+
+
+def month_used_up(plan, email, do, account, call):
+    """The promise on the price card: Waffler carries on with your device, or your own key."""
+    import local_llm
+    import local_stt
+    from meetings import transcribe as mt
+    local_stt._is_ready = lambda *a, **k: False              # no model on this computer, whichever one this is
+    local_llm.should_use = lambda *a, **k: False
+    said, how = dictation(key=True)
+    check("a dictation goes through Plus, key or no key", said.startswith("This is sentence") and how == "", said)
+    do("use_up", email)
+    account.refresh_plan()
+    if plan == "payg":
+        so_far = ((account.status()["billing"] or {}).get("payg") or {}).get("so_far")
+        check("a month never comes to more than it says", so_far == "£19.80", so_far)
+    said, how = dictation(key=False)
+    check("used up, with nothing else here: a dictation is kept and says why", "used up" in said and how == "not sent", said)
+    note = call(60, ("mic",), used_up=True)
+    check("and so is a meeting", "used up" in note["error"] and note["audio"] and not note["segments"], note["error"])
+    said, how = dictation(key=True)
+    check("used up, with a key: the dictation goes on", (said, how) == ("from my own key", "used_up"), f"{said}; {how}")
+    mt._rest_until.clear()
+    mt._call_openai_compatible = lambda *a, **k: [{"start": 0.5, "end": 2.0, "text": "From my own key."}]
+    os.environ["GROQ_API_KEY"] = "gsk_not_a_real_key"
+    note = call(60, ("mic",), used_up=True)
+    check("and so does the meeting", [s["text"] for s in note["segments"]] == ["From my own key."], note["error"] or "its words are there")
+    os.environ["GROQ_API_KEY"] = ""
+    mt._rest_until.clear()                                    # the few minutes before Plus is asked again
 
 
 def journey(plan, do):
@@ -75,7 +127,7 @@ def journey(plan, do):
     account.bought_done()
     check("once", not account.bought_here())
 
-    def call(seconds, sides=("mic", "system")):
+    def call(seconds, sides=("mic", "system"), used_up=False):
         before = do("seen", email)
         service = Service(store=Store())
         note = service.store.create_note(template_id="general")["id"]
@@ -91,7 +143,10 @@ def journey(plan, do):
         rec._jobs.put(("done", note))
         done = wait_until(lambda: service.store.get_note(note)["status"] == "ready", timeout=60)
         got, after = service.store.get_note(note, with_segments=True), do("seen", email)
+        got["audio"] = service.has_audio(note)
         service.close()
+        if used_up:
+            return got
         check(f"a {seconds} s recording ({' and '.join(sides)}) has its words and its notes",
               done and got["segments"] and got["summary"] and not got["error"], got["error"] or got["title"])
         return {k: round(after[k] - before[k], 1) for k in after}
@@ -111,10 +166,12 @@ def journey(plan, do):
     if plan == "payg":
         so_far = ((seen["billing"] or {}).get("payg") or {}).get("so_far")
         check("the app says what it comes to", so_far == "£0.10", so_far)
+    month_used_up(plan, email, do, account, call)
     check("the month turns and the bill is paid", do("bill", email)["status"] == 200)
     account.refresh_plan()
     seen = account.status()
     check("Plus carries on", seen["plan"] == "plus" and seen["billing"]["renews"] is True)
+    call(60, ("mic",))
     if plan == "payg":
         so_far = ((seen["billing"] or {}).get("payg") or {}).get("so_far")
         check("the new month starts at nothing", so_far == "£0.00", so_far)
