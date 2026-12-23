@@ -20,6 +20,12 @@ Waffler Plus carries on when the month runs out, and works on every computer.
   Windows, not iPhone.
 
 ### Fixed
+- **Only listened to a call? Their words are safe.** With Waffler Plus, a
+  microphone that caught a cough and no words could cost you the other side
+  of the call too. Each side now stands on its own.
+- **A missing stretch says so.** When a piece of a long meeting came back
+  empty through Waffler Plus, nothing told you. Waffler now asks for it once
+  more, then marks the place, with Try again.
 - **Used up your month? Waffler carries on.** Dictation, meetings and
   Transforms stopped working when the month's Waffler Plus ran out. They now
   use your own key or this computer until the next month, and say so once.

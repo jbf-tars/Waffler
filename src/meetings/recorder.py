@@ -27,8 +27,8 @@ import numpy as np
 from . import audioproc, speakers
 from .audioproc import RATE
 from .paths import audio_dir, data_dir, safe_note_id
-from .transcribe import (SPEECH_NEEDS_SETUP, TranscribeError, one_stretch, part_seconds, transcribe, unpacked,
-                         uses_plus)
+from .transcribe import (SPEECH_NEEDS_SETUP, TranscribeError, blank_pieces, one_stretch, part_seconds, transcribe,
+                         unpacked, uses_plus)
 
 CHUNK_MIN_S = 15.0
 CHUNK_MAX_S = 28.0
@@ -2365,16 +2365,27 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     settle_written(store, note_id, keep)
     passed: dict[str, TranscribeError] = {}    # parts refused on this pass, and why: the rest go on without them
     refused: TranscribeError | None = None
+    blank: set[str] = set()                    # chunks that came back with no words in a longer part
+
+    def left() -> list:
+        """What is still waiting, in parts. A blank one goes by itself, last:
+        with others, their words would hide that it is blank again."""
+        files = waiting_files(note_id)
+        return _parts([f for f in files if _stem(f) not in blank], part_seconds(settings)) + \
+            [p for f in files if _stem(f) in blank for p in _parts([f], 0)]
     while True:
         # Worked out again for each part: after a fault the rest go in chunks.
-        parts = [p for p in _parts(waiting_files(note_id), part_seconds(settings)) if _part_key(p) not in passed]
+        parts = [p for p in left() if _part_key(p) not in passed]
         if not parts:
             break
         session_n, start_s, sources = parts[0]
         if progress is not None:
             progress(done + 1, done + len(parts))
+        missed: set[str] = set()
+        silent: dict[str, TranscribeError] = {}
         try:
-            per_source = _write_part(sources, start_s, session_n, settings, backend)
+            per_source = _write_part(sources, start_s, session_n, settings, backend, missed=missed,
+                                     silent=silent, second=_part_key(parts[0]) in blank)
         except TranscribeError as e:
             if e.kind == "plus_down" and not part_seconds(settings):
                 continue                       # Plus rests now: this part again, the other way
@@ -2388,8 +2399,21 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
                 continue                       # the rest of the meeting goes on without it
             raise
         done += 1
-        if "mic" in per_source and "system" in per_source:
-            per_source["mic"] = drop_echo(per_source["mic"], per_source["system"])
+        blank |= missed                            # not written down yet: they go once more
+        if silent:                                 # one side blank, asked twice: set aside below, alone
+            refused = next(iter(silent.values()))
+            blank |= set(silent)
+            passed.update(silent)
+            missed |= set(silent)
+        sources = {source: kept for source, chunks in sources.items()
+                   if (kept := [(at, f) for at, f in chunks if _stem(f) not in missed])}
+        if _part_key(parts[0]) in blank:           # its second try: a neighbour's line may have run into it
+            per_source = {source: _not_yet_said(store, note_id, source, segs) for source, segs in per_source.items()}
+        if "mic" in per_source:
+            # The microphone's chunk may go without the other side's (it was
+            # blank, or set aside): their lines of that time are stored then.
+            per_source["mic"] = drop_echo(per_source["mic"], per_source.get("system")
+                                          or _stored_near(store, note_id, "system", per_source["mic"]))
         speakers.label_chunk(store, note_id, per_source, _pieces(sources, per_source, settings), settings)
         total += len(store.add_chunk_lines(note_id, [s for segs in per_source.values() for s in segs],
                                            [_stem(f) for chunks in sources.values() for _, f in chunks]))
@@ -2412,7 +2436,7 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     works = done > 0 or bool(store.db.execute("SELECT 1 FROM segments WHERE note_id=? LIMIT 1",
                                               (note_id,)).fetchone())
     if works:
-        for part in _parts(waiting_files(note_id), part_seconds(settings)):
+        for part in left():
             key = _part_key(part)
             why = passed.get(key)
             if why is None:
@@ -2428,6 +2452,23 @@ def _finish_waiting(store, note_id: str, backend, progress) -> int:
     if waiting_files(note_id):
         raise refused
     return total
+
+
+def _not_yet_said(store, note_id: str, source: str, segs: list[dict]) -> list[dict]:
+    """These lines without those whose middle a stored line of the same side covers."""
+    said = _stored_near(store, note_id, source, segs)
+    return [s for s in segs
+            if not any(o["start_s"] <= (s["start_s"] + s["end_s"]) / 2 <= o["end_s"] for o in said)]
+
+
+def _stored_near(store, note_id: str, source: str, segs: list[dict]) -> list[dict]:
+    """One side's stored lines around the time of these (drop_echo looks 3 s either side)."""
+    if not segs:
+        return []
+    lo, hi = min(s["start_s"] for s in segs) - 3, max(s["end_s"] for s in segs) + 3
+    return [{"start_s": r[0], "end_s": r[1], "text": r[2]} for r in store.db.execute(
+        "SELECT start_s, end_s, text FROM segments WHERE note_id=? AND source=? "
+        "AND start_s<=? AND end_s>=? ORDER BY start_s", (note_id, source, hi, lo))]
 
 
 # What a meeting says while part of it is set aside (refused, or no words for
@@ -2554,9 +2595,18 @@ def _pieces(sources: dict, per_source: dict, settings: dict) -> dict:
     return out
 
 
-def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, backend) -> dict:
+def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, backend,
+                missed: set | None = None, second: bool = False, silent: dict | None = None) -> dict:
     """One part's sources written down, each line's times put back on the
-    note's clock. Nothing is stored here."""
+    note's clock. Nothing is stored here. The names of chunks someone clearly
+    speaks in that came back with no words, among others that have them, go
+    in `missed`; `second`: this is such a chunk, asked for once more.
+
+    One side of a call that comes back with no words (kind "empty") does not
+    take the other side's with it: its chunks go in `silent`, {name: why}. Of
+    several chunks, only those someone clearly speaks in: a listener's breaths
+    add up over twelve minutes. No side with words: the error is raised."""
+    empty: dict[str, TranscribeError] = {}
     per_source: dict[str, list[dict]] = {}
     packed = {source: _packed(chunks, start_s) for source, chunks in sources.items()}
     # Both sides of a call are the same minutes: Waffler Plus is told so, and
@@ -2570,11 +2620,26 @@ def _write_part(sources: dict, start_s: float, session_n: int, settings: dict, b
         stretch = (hashlib.sha256("\n".join(names).encode()).hexdigest()[:32], end - begin)
     for source, (audio, spans) in packed.items():
         with one_stretch(*stretch) if stretch else contextlib.nullcontext():
-            segs = transcribe(audio, settings, backend=backend, fall_back=False)
+            try:
+                segs = transcribe(audio, settings, backend=backend, fall_back=False,
+                                  **({"second": True} if second else {}))
+            except TranscribeError as e:
+                if e.kind != "empty" or silent is None or len(packed) < 2:
+                    raise
+                empty[source] = e
+                continue
+        if missed is not None:
+            missed.update(_stem(sources[source][i][1]) for i in blank_pieces(segs, audio, spans))
         per_source[source] = [
             {"start_s": start_s + unpacked(s["start_s"], spans),
              "end_s": start_s + max(unpacked(s["end_s"], spans, end=True), unpacked(s["start_s"], spans)),
              "text": s["text"], "source": source, "session_n": session_n} for s in segs]
+    if empty and not any(per_source.values()):
+        raise next(iter(empty.values()))
+    for source, why in empty.items():
+        audio, spans = packed[source]
+        for i in blank_pieces([], audio, spans) if len(spans) > 1 else [0]:
+            silent[_stem(sources[source][i][1])] = why
     return per_source
 
 
@@ -2627,7 +2692,7 @@ def _retranscribe(store, note_id: str, backend, progress) -> int:
                 f.replace(f.with_name(f.name[:-len(".flac")] + ".wait.flac"))
         store.rewrite_done(note_id)                    # the .wait files say what is left from here
         total = finish_waiting(store, note_id, backend=backend, progress=progress)
-        store.update_note(note_id, error="")
+        store.update_note(note_id, error=PART_SET_ASIDE if store.aside(note_id) else "")
         return total
     chunks: dict[tuple[int, float], dict[str, list[dict]]] = {}
     heard: dict[tuple[int, float], dict] = {}          # the files, read again to tell voices apart

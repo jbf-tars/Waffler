@@ -157,7 +157,7 @@ def test_the_services_hourly_cap_with_nothing_else_is_waited_out_as_before(plus,
 
 def test_a_long_meeting_part_way_goes_on_with_the_key_a_chunk_at_a_time(plus, key, monkeypatch):
     monkeypatch.setattr(mt, "PLUS_PART_S", 60.0)
-    plus.hear = lambda seconds, n: [{"start_s": 1.0, "end_s": 2.0, "text": "From Plus."}]
+    plus.hear = lambda seconds, n: [{"start_s": 1.0, "end_s": seconds, "text": "From Plus."}]
     plus.transcribe_refusals = [None, PROVIDER_DOWN]
     service = Service(store=Store())
     said = []
