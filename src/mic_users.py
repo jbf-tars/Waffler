@@ -220,6 +220,22 @@ def registry_holders(reg=None) -> list:
         return []
 
 
+def windows_mic_blocked(reg=None, machine_reg=None) -> bool:
+    """A switch on Windows' microphone page keeps desktop apps from it: the
+    whole computer's ("Microphone access"), this person's, or the one for
+    desktop apps. For explaining a recording that came back silent, never for
+    refusing one: some programs are heard whatever these say. Never raises."""
+    desktop = CONSENT_KEY + "\\NonPackaged"
+    try:
+        for where in (reg or WinRegistry(), machine_reg or _machine_registry()):
+            for path in (CONSENT_KEY, desktop):
+                if str(where.value(path, "Value") or "").strip().lower() == "deny":
+                    return True
+    except Exception:       # noqa: BLE001 - not Windows, or not readable: nothing is known
+        pass
+    return False
+
+
 def _machine_registry():
     import winreg
     return WinRegistry(winreg.HKEY_LOCAL_MACHINE)

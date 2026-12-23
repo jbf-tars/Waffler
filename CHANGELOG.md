@@ -32,6 +32,13 @@ Waffler Plus carries on when the month runs out, and works on every computer.
   model's download until you pressed a button, and closing Waffler left it
   unfinished. It now waits and carries on by itself, and picks up again next
   time you open Waffler. A full disk is no longer blamed on your connection.
+- **A blocked microphone is said plainly.** When Windows keeps the microphone
+  from Waffler, it said your microphone might be muted. It now says it's
+  switched off, with a button to the setting. In setup, the practice is ready
+  again by itself once you allow it.
+- **Setup's practice no longer blames a key you don't have.** Free on this
+  computer, or with Waffler Plus, a practice that failed talked about an
+  OpenAI key.
 
 ## [4.4.0] - 2026-12-23
 

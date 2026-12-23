@@ -7213,7 +7213,7 @@ async function wizStartPractice() {
       return;
     }
     _wizardHotkeyTestActive = false;
-    if (r && r.mic === 'denied') { wizSetState('try', 'nomic'); return; }
+    if (r && r.mic === 'denied') { wizNoMic(); return; }
     wizPracticeError((r && r.error) || "Couldn't start the practice. Try again, or skip for now.");
   } catch (e) {
     console.warn('wizStartPractice error:', e);
@@ -7450,6 +7450,45 @@ window.wizOnSilentRecording = function() {
 };
 
 window.wizOnPracticeError = function(message) { wizPracticeError(message); };
+
+// The microphone is switched off for Waffler (app.py _push_wizard_silent).
+window.wizOnMicBlocked = function() {
+  const hold = document.getElementById('obHoldKey');
+  if (hold) hold.classList.remove('is-down');
+  wizStopRecTimer();
+  wizSetMeter(0);
+  wizNoMic();
+};
+
+function wizNoMic() {
+  const where = document.getElementById('obNoMicWhere');
+  if (where) {
+    where.textContent = isMacPlatform ? 'Allow it in System Settings, then come back.'
+      : 'Turn on microphone access, and let desktop apps use it, then come back.';
+  }
+  wizSetState('try', 'nomic');
+  clearTimeout(_wizMicWatch);
+  _wizMicWatch = setTimeout(wizWatchMic, 1500);
+}
+
+// "Then come back": the practice is ready again by itself once it is allowed.
+let _wizMicWatch = null;
+async function wizWatchMic() {
+  const waiting = () => {
+    const sec = _wizSection('try');
+    return _wizardShown && _wizardStep === 'try' && !!sec && sec.dataset.state === 'nomic';
+  };
+  if (!waiting()) return;
+  let r = null;
+  try { r = await pywebview.api.check_permissions(); } catch (_) {}
+  if (!waiting()) return;
+  if (r && r.mic_granted && !r.mic_blocked) {
+    wizSetState('try', 'wait');
+    wizStartPractice();
+    return;
+  }
+  _wizMicWatch = setTimeout(wizWatchMic, 1500);
+}
 
 function wizPracticeError(message) {
   const el = document.getElementById('obPracticeError');

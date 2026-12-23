@@ -1017,7 +1017,7 @@ class Check:
             if self.deps.mic_permission is not None:
                 return str(self.deps.mic_permission() or "")
             if self.deps.platform != "darwin":
-                return "not_applicable"
+                return "denied" if _import("mac_permissions").windows_mic_blocked() else "not_applicable"
             return str(_import("mac_permissions").microphone_status())
         except Exception:  # noqa: BLE001
             return "unknown"

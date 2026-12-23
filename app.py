@@ -5095,6 +5095,8 @@ class Api:
             "input_monitoring_granted": input_monitoring,
             "mic_granted": mic,
             "mic_status": mic_status,
+            # Windows' own switch (src/mic_users.py): it explains silence, and is no reason to wait.
+            "mic_blocked": _mac_perms.mic_blocked(),
             "all_granted": accessibility and input_monitoring and mic,
         }
 
@@ -5875,7 +5877,17 @@ def _wizard_on_press():
     _wizard_recording = True
     _wizard_result = None
     if _wizard_recorder:
-        _wizard_recorder.start()
+        try:
+            _wizard_recorder.start()
+        except Exception as e:
+            # Said now: without this the page waited and then "heard silence".
+            _wizard_recording = False
+            _log_to_file(f"Wizard: the microphone did not open: {type(e).__name__}")
+            if _mac_perms.mic_blocked():
+                _push_wizard_js("wizOnMicBlocked", None)
+            else:
+                _push_wizard_error(_user_messages.PRACTICE_MIC_FAILED)
+            return
     _log_to_file("Wizard: recording started")
     # Show overlay pill
     if _wizard_overlay:
@@ -5960,6 +5972,11 @@ def _wizard_on_release():
                         break
                 if is_silent:
                     _log_to_file("Wizard: no speech window detected")
+                    if not len(audio_arr) or float(np.max(np.abs(audio_arr))) < 1.0:
+                        # Not one sample of sound: a stream opened while the
+                        # microphone was blocked (or gone) stays like that, so
+                        # the next hold opens a new one.
+                        _wizard_recorder.force_rebuild()
             except Exception:
                 pass
 
@@ -5972,8 +5989,7 @@ def _wizard_on_release():
             transcript = _wizard_transcriber.transcribe_sync(audio_bytes) if _wizard_transcriber else ""
         except Exception as e:
             _log_to_file(f"Wizard transcription error: {type(e).__name__}: {str(e)[:160]}")
-            provider = "Groq" if os.getenv("GROQ_API_KEY") else "OpenAI"
-            _push_wizard_error(key_check_error(provider, e))
+            _push_wizard_error(_wizard_practice_error(e))
             return
         transcript = (transcript or "").strip()
         _wizard_result = transcript or "(Empty transcription)"
@@ -5990,7 +6006,24 @@ def _wizard_on_release():
     except Exception as e:
         _wizard_result = None
         _log_to_file(f"Wizard practice error: {type(e).__name__}: {e}")
-        _push_wizard_error("Something went wrong with that one. Hold the keys and try again.")
+        _push_wizard_error(_user_messages.PRACTICE_FAILED)
+
+
+def _wizard_practice_error(exc) -> str:
+    """What to say when the practice couldn't be turned into text: about the
+    way that was chosen. Free on this computer and Waffler Plus have no key,
+    so neither is told that a key was refused."""
+    if _local_stt.mode_is_local():
+        return _local_stt.plain_reason(exc) or _local_stt.TRANSCRIBE_FAILED
+    try:
+        sentence = _account_mod().plus_sentence(exc)
+    except Exception:
+        sentence = ""
+    if sentence:
+        return sentence
+    if _plus_chosen_here():
+        return _user_messages.PRACTICE_FAILED
+    return key_check_error("Groq" if os.getenv("GROQ_API_KEY") else "OpenAI", exc)
 
 
 def _wizard_plus_words(transcriber):
@@ -6080,12 +6113,9 @@ def _push_wizard_error(message: str):
 
 
 def _push_wizard_silent():
-    """Push 'no audio' notification to JS during wizard."""
-    if _window:
-        try:
-            _window.evaluate_js("window.wizOnSilentRecording && window.wizOnSilentRecording()")
-        except Exception:
-            pass
+    """Nothing was heard in setup's practice: because the microphone is
+    switched off for Waffler when that is known, else silence."""
+    _push_wizard_js("wizOnMicBlocked" if _mac_perms.mic_blocked() else "wizOnSilentRecording", None)
 
 
 def _pipeline_running_or_starting() -> bool:
@@ -8995,6 +9025,16 @@ class WafflerPipeline:
         recording is already over.
         """
         try:
+            # Windows' own switch is off: that is why, and there is a button
+            # for it, so it is said even after the message during the take.
+            if _mac_perms.windows_mic_blocked():
+                if self._toast_allowed("no_audio"):
+                    heading, body = _user_messages.PERMISSION_MESSAGES["microphone_windows"]
+                    self.overlay.show_toast(
+                        style="error", heading=heading, body=body,
+                        buttons=[{"label": "Open Settings", "action": "open_mic_settings", "kind": "primary"},
+                                 {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
+                return
             # Already told, during the take itself, that the microphone could
             # not be heard (src/mic_supervisor.py): once is enough.
             mic = getattr(self, "_mic", None)
@@ -9316,7 +9356,10 @@ class WafflerPipeline:
                         # wrong with the microphone, nothing was said.
                         self._say_stopped_listening()
                     elif recording_duration >= 1.0:
-                        if rms_is_dead:
+                        if rms_is_dead and _mac_perms.windows_mic_blocked():
+                            # Not a sleeping microphone: Windows is keeping it from Waffler.
+                            threading.Thread(target=self._show_no_audio_toast, daemon=True).start()
+                        elif rms_is_dead:
                             if self._toast_allowed("mic_reset"):
                                 threading.Thread(
                                     target=lambda: self.overlay.show_toast(

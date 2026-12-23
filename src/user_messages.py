@@ -78,6 +78,12 @@ def classify_request_error(exc) -> str:
     return "other"
 
 
+# Setup's practice, when it is nothing to do with a key.
+PRACTICE_FAILED = "Something went wrong with that one. Hold the keys and try again."
+PRACTICE_MIC_FAILED = ("Waffler couldn't open your microphone. Check it's connected, or pick another "
+                       "above, then hold the keys again.")
+
+
 def key_check_error(provider: str, exc) -> str:
     """The message for a failed key check with ``provider`` ("Groq", ...)."""
     return _KEY_MESSAGES[classify_request_error(exc)].format(p=provider)
@@ -595,6 +601,9 @@ PERMISSION_MESSAGES = {
     "microphone": ("Microphone is off",
                    "Waffler can't hear you. Turn Waffler on in System Settings > Privacy & "
                    "Security > Microphone, then try again."),
+    "microphone_windows": ("Microphone is off",
+                           "Windows is keeping it from Waffler. Turn on microphone access, and let "
+                           "desktop apps use it, then try again."),
     "microphone_restricted": ("Microphone is restricted",
                               "A Screen Time or device rule is blocking the microphone. Check "
                               "Privacy & Security > Microphone."),
