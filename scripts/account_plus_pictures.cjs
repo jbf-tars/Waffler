@@ -86,12 +86,13 @@ const SCENARIOS = {
   "free-error": { billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: [] }, click: "yearly",
                   refuse: { error: "Payments are not available just now. Try again in a few minutes.", reason: "billing_unavailable" } },
   "plus-manage": { plus: { days: 32 }, billing: { selling: true, plans: PLANS, manage: true, renews: true, sources: ["stripe"] } },
+  "plus-unused": { plus: { days: 32 }, unused: true, billing: { selling: true, plans: BOTH, manage: true, renews: true, sources: ["stripe"] } },
   "plus-cancelled": { plus: { days: 19 }, billing: { selling: true, plans: PLANS, manage: true, renews: false, sources: ["stripe"] } },
   "plus-owner": { plus: { days: null }, billing: { selling: true, plans: PLANS, manage: false, renews: null, sources: ["owner"] } },
   "plus-manage-opened": { plus: { days: 32 }, billing: { selling: false, plans: [], manage: true, renews: true, sources: ["stripe"] }, click: "manage" },
 };
 const BEFORE = ["free", "plus-manage", "plus-cancelled", "plus-owner"];
-const AFTER = ["free-selling", "free-both-ways", "payg", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-cancelled", "plus-owner", "plus-manage-opened"];
+const AFTER = ["free-selling", "free-both-ways", "payg", "free-checkout", "free-error", "selling-off", "plus-manage", "plus-unused", "plus-cancelled", "plus-owner", "plus-manage-opened"];
 
 // ── The stand-in bridge, run in the page before its own scripts ─────────────
 function bridge({ scenario, theme }) {
@@ -110,7 +111,7 @@ function bridge({ scenario, theme }) {
     return { ok: true, available: true, signed_in: true, email: "ada@example.com", device_name: "Ada’s MacBook",
       device_id: "0123456789abcdef", notice: "", offer_dismissed: false,
       plan: plus ? "plus" : "free", plus_until: plus && plus.days ? at(plus.days) : null,
-      plus_state: plus ? "ready" : "ended", plus_chosen: false,
+      plus_state: plus ? "ready" : "ended", plus_chosen: !!plus && !sc.unused,
       plus_usage: plus ? { seconds: 3.5 * 3600, minutes_limit: 60 * (sc.hours || 10), chars: 12000, chars_limit: 100000 } : null,
       billing, sync: { syncing: false, last_synced_at: new Date(now - 3 * 60000).toISOString(), error: "" } };
   }
@@ -192,7 +193,7 @@ function readCard() {
   const PLAN = STAGE === "before"
     ? { "free": ["wide", "narrow"], "plus-manage": ["wide", "narrow"], "plus-cancelled": ["wide"], "plus-owner": ["wide"] }
     : { "free-selling": ["wide", "narrow"], "free-both-ways": ["wide", "narrow"], "payg": ["wide", "narrow"], "free-checkout": ["wide", "narrow"], "free-error": ["wide"], "selling-off": ["wide"],
-        "plus-manage": ["wide", "narrow"], "plus-cancelled": ["wide", "narrow"], "plus-owner": ["wide"], "plus-manage-opened": ["wide"] };
+        "plus-manage": ["wide", "narrow"], "plus-unused": ["wide", "narrow"], "plus-cancelled": ["wide", "narrow"], "plus-owner": ["wide"], "plus-manage-opened": ["wide"] };
   try {
     for (const [name, sizes] of Object.entries(PLAN)) {
       if (ONLY.length && !ONLY.includes(name)) continue;

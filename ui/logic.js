@@ -3423,6 +3423,7 @@
     const on = p.billed_on ? new Date(p.billed_on) : null;
     return `${p.so_far} so far this month${on && !isNaN(on.getTime()) ? `, billed on ${_planDate(on, now)}` : ''}.`;
   }
+  const PLUS_USED_UP = 'This month\u2019s Waffler Plus is used up.';
   function accountUsageLines(acct, now) {
     const u = accountHasPlus(acct) && acct.plus_usage;
     if (!u || typeof u !== 'object') return [];
@@ -3430,7 +3431,7 @@
     const secs = num(u.seconds), mins = num(u.minutes_limit), chars = num(u.chars), cap = num(u.chars_limit);
     const hasTime = secs !== null && mins !== null && mins > 0;
     const hasWriting = chars !== null && cap !== null && cap > 0;
-    if ((hasTime && secs >= mins * 60) || (hasWriting && chars >= cap)) return ["This month\u2019s Waffler Plus is used up."];
+    if ((hasTime && secs >= mins * 60) || (hasWriting && chars >= cap)) return [PLUS_USED_UP];
     const lines = [];
     const bill = _paygLine(acct, now);
     if (bill) lines.push(bill);
@@ -3440,6 +3441,14 @@
     }
     if (hasWriting && chars >= cap * 0.8) lines.push('Writing is nearly used up.');
     return lines;
+  }
+
+  // Settings, Account: does the account have Plus while dictation on this
+  // computer runs another way (bought on one computer, signed in on the next)?
+  // Only when the app says so outright, and there is some of this month left.
+  function plusUnused(acct, now) {
+    return accountHasPlus(acct) && acct.plus_chosen === false && acct.plus_state !== 'ended'
+      && acct.plus_state !== 'signed_out' && !accountUsageLines(acct, now).includes(PLUS_USED_UP);
   }
 
   // Keys and providers: the third way (howitruns.js), or null when this
@@ -3939,7 +3948,7 @@
     heatLevel, heatmapView, heatMove,
     COLLAPSE_OVER, COLLAPSE_SHOW, COLLAPSE_MIN, COLLAPSE_MAX, collapseView,
     searchMarks, searchCount, isFindKey, enterRunsDefault, copyWorked, platformText,
-    accountHasPlus, accountPlanLine, accountUsageLines, plusCardView, privacyWay, privacyText,
+    accountHasPlus, accountPlanLine, accountUsageLines, plusUnused, plusCardView, privacyWay, privacyText,
     accountBillingView, BILLING_TERMS, accountPayWaiting, ACCOUNT_PAY_POLL_MS, ACCOUNT_PAY_WAIT_MS,
     accountView, accountDigits, accountCode, accountCodeReady, accountCodeLabel, accountCodeExample, accountBadCode, accountAgo, accountSyncLine, accountDeviceLine, accountClaudeView,
     ACCOUNT_RESEND_S, accountCodeLine, accountResendView, accountSignedInLine,

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- **Your Waffler Plus, on every computer.** Sign in on a second computer and
+  Settings, Account says when it isn't using the Plus you pay for, with one
+  button to switch it on.
+
 ## [4.4.0] - 2026-12-23
 
 Pay as you go for Waffler Plus, and your recordings stay yours.

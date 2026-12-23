@@ -295,7 +295,7 @@ async function boot(acct) {
   const sync = new El('div'); sync.className = 'row';
   const scratch = new El('div');
   main.append(who); row.append(main); sheet.append(row, sync); body.append(sheet, scratch);
-  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices', 'acctBillingTerms']);
+  const DYNAMIC = new Set(['acctPlan', 'acctBilling', 'acctBillingTitle', 'acctBillingText', 'acctBillingChoices', 'acctBillingTerms', 'acctPlusUse']);
   const doc = {
     activeElement: null,
     getElementById(id) {
@@ -309,13 +309,15 @@ async function boot(acct) {
   const timers = [], toasts = [], calls = [], winOn = {};
   let timerId = 0;
   const h = { body, calls, toasts, timers, doc, state: { acct: copy(acct), hold: null,
-    checkout: () => ({ ok: true, opened: true }), manage: () => ({ ok: true, opened: true }) } };
+    checkout: () => ({ ok: true, opened: true }), manage: () => ({ ok: true, opened: true }),
+    save: () => { h.state.acct.plus_chosen = true; return { ok: true }; } } };
   const api = {
     account_status: async () => { calls.push(['account_status']); return copy(h.state.acct); },
     account_devices: async () => ({ ok: true, devices: [] }),
     account_connector: async () => ({ ok: true, exists: false }),
     account_checkout: async (plan) => { calls.push(['account_checkout', plan]); if (h.state.hold) await h.state.hold; return h.state.checkout(plan); },
     open_url: async (url) => { calls.push(['open_url', url]); },
+    save_settings: async (v) => { calls.push(['save_settings', v]); return h.state.save(v); },
     account_manage: async () => { calls.push(['account_manage']); if (h.state.hold) await h.state.hold; return h.state.manage(); },
   };
   const win = {
@@ -391,12 +393,12 @@ def test_the_row_is_there_for_exactly_the_accounts_the_service_sells_to_or_that_
       return out;""", **ALL)
     for name in ("off", "older", "owner", "out"):
         assert got[name]["row"] is None, name
-        assert "acctBilling" not in got[name]["sheetKids"] and got[name]["sheetKids"] == ["row", "row"], name
+        assert [k for k in got[name]["sheetKids"] if k != "acctPlusUse"] == ["row", "row"], name
     for name, kind in (("free", "buy"), ("renews", "manage"), ("cancelled", "manage")):
         row = got[name]["row"]
         assert row and row["title"] == "Waffler Plus" and row["last"] is True, "the last row of the account card"
         assert row["group"] == "group" and row["labelledby"] == "acctBillingTitle" and row["textRole"] == "status"
-        assert row["cls"] == "row" and got[name]["sheetKids"] == ["row", "row", "acctBilling"]
+        assert row["cls"] == "row" and [k for k in got[name]["sheetKids"] if k != "acctPlusUse"] == ["row", "row", "acctBilling"]
         assert all(b["type"] == "button" and b["disabled"] is False for b in row["buttons"])
         assert {b["holder"] for b in row["buttons"]} == ({"tx-add"} if kind == "buy" else {"row"}), \
             "the choices of a purchase under what it says; the one button to manage at the end of the row"
@@ -511,7 +513,8 @@ def test_once_it_is_paid_the_row_becomes_the_subscriptions_and_the_window_stops_
     assert paid["row"]["text"] == MANAGE_TEXT and [b["text"] for b in paid["row"]["buttons"]] == ["Manage subscription"]
     assert paid["plan"] == "Waffler Plus, renews 12 Jan"
     assert paid["toasts"] == [["You have Waffler Plus now.", "success"]] and paid["pay"] == 0 and got["quiet"] is True
-    assert paid["row"]["last"] is True and paid["sheetKids"] == ["row", "row", "acctBilling"], "one row, not two"
+    assert paid["row"]["last"] is True and paid["sheetKids"] == ["row", "acctPlusUse", "row", "acctBilling"], \
+        "one row for the subscription, not two (and, while this computer still runs another way, the row that says so)"
 
 
 @needs_node
@@ -719,3 +722,57 @@ def test_each_way_to_pay_says_what_it_means_over_its_own_buttons():
     assert got["same"] is True and got["asked"] == [["account_checkout", "payg"]]
     assert got["text"] == WAITING_TEXT and got["waiting"] == got["first"]
     assert got["changed"] == "New words." and got["after"] == [] and got["terms"] == TERMS_TEXT
+
+
+# ── Plus on the account, and another way in use on this computer ────────────
+
+CHOSEN = RENEWS.replace("plus_chosen: false", "plus_chosen: true")
+ENDED = RENEWS.replace("plus_state: 'ready'", "plus_state: 'ended'")
+USED_UP = RENEWS[:-1] + ", plus_usage: {seconds: 36000, minutes_limit: 600, chars: 0, chars_limit: 100}}"
+
+
+@needs_node
+def test_a_computer_that_does_not_use_the_plus_its_account_has_says_so():
+    """Bought on one computer, signed in on the next: that one kept its own
+    key or its own model, and nothing said the Plus being paid for was idle."""
+    for acct in (RENEWS, CANCELLED, OWNER):
+        assert js(f"L.plusUnused({acct}, {NOW})") is True, acct
+    unknown = RENEWS.replace("plus_chosen: false", "plus_chosen: undefined")
+    for acct in (CHOSEN, ENDED, USED_UP, SELLING, OFF, OLDER, OUT, unknown, "null"):
+        assert js(f"L.plusUnused({acct}, {NOW})") is False, acct
+
+
+@needs_node
+def test_one_click_makes_plus_the_way_this_computer_runs():
+    got = node("""const h = await boot(ACCTS.renews);
+      const row = h.body.find('acctPlusUse'), before = h.snap();
+      const texts = row.all().map((k) => k.own).filter(Boolean), button = row.all().find((k) => k.tag === 'button');
+      const asked = h.count('save_settings');
+      button.fire('click'); button.fire('click');
+      await h.settle(); await h.settle(); await h.settle();
+      return { texts, asked, type: button.type, kids: before.sheetKids,
+        saved: h.calls.filter((c) => c[0] === 'save_settings'), toasts: h.toasts, after: h.snap() };""", **ALL)
+    assert got["texts"] == ["Waffler Plus isn’t in use on this computer",
+                            "Your account has it. Dictation and meetings here run another way.", "Use it here"]
+    assert got["asked"] == 0, "nothing changes until it is asked for: the other way may be on purpose"
+    assert got["type"] == "button" and got["kids"] == ["row", "acctPlusUse", "row", "acctBilling"], "under who is signed in"
+    assert got["saved"] == [["save_settings", {"dictation_plus": True}]], "once, however often it is pressed"
+    assert got["toasts"] == [["Dictation and meetings use Waffler Plus now.", "success"]]
+    assert got["after"]["sheetKids"] == ["row", "row", "acctBilling"], "and the row is gone"
+
+
+@needs_node
+def test_a_choice_that_was_not_saved_says_why_and_can_be_pressed_again():
+    got = node("""const h = await boot(ACCTS.renews);
+      h.state.save = () => ({ ok: false, error: 'No room.' });
+      const button = h.body.find('acctPlusUse').all().find((k) => k.tag === 'button');
+      button.fire('click'); await h.settle(); await h.settle(); await h.settle();
+      return { toasts: h.toasts, off: button.disabled, kids: h.snap().sheetKids };""", **ALL)
+    assert got == {"toasts": [["No room.", "error"]], "off": False, "kids": ["row", "acctPlusUse", "row", "acctBilling"]}
+
+
+@needs_node
+def test_the_row_goes_when_the_account_signs_out():
+    got = node("""const h = await boot(ACCTS.renews); h.state.acct = copy(ACCTS.out); await h.reload();
+      return h.snap().sheetKids;""", **ALL)
+    assert "acctPlusUse" not in got

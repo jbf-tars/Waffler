@@ -154,6 +154,7 @@
       drawSync();
     }
     drawPlan(s);
+    drawPlusUse(s);
     drawBilling(s);
     if (window.wafflerPlusChanged) window.wafflerPlusChanged(s);   // Keys and providers: its third card
     if (window.wizAccountChanged) window.wizAccountChanged(s);     // setup, still on its first screen
@@ -176,6 +177,38 @@
     L.accountUsageLines(s).forEach((t) => {      // this month's use, quieter lines under it
       const d = document.createElement('div'); d.className = 'acct-use'; d.textContent = t; plan.append(d);
     });
+  }
+
+  // The account has Plus and this computer runs another way (logic.js
+  // plusUnused): one row under who is signed in says so, with the button that
+  // changes it. Never changed without being asked: the other way (a key, the
+  // model on this computer) may be on purpose.
+  function drawPlusUse(s) {
+    let row = $('acctPlusUse');
+    if (!L.plusUnused(s)) { if (row) row.remove(); return; }
+    if (row) return;
+    row = document.createElement('div'); row.id = 'acctPlusUse'; row.className = 'row';
+    const main = document.createElement('div'); main.className = 'row-main';
+    const title = document.createElement('div'); title.className = 'row-t';
+    title.textContent = 'Waffler Plus isn’t in use on this computer';
+    const text = document.createElement('div'); text.className = 'row-d';
+    text.textContent = 'Your account has it. Dictation and meetings here run another way.';
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'btn btn-sm btn-pri'; button.textContent = 'Use it here';
+    button.setAttribute('aria-label', 'Use Waffler Plus on this computer');
+    button.addEventListener('click', () => usePlusHere(button));
+    main.append(title, text); row.append(main, button);
+    $('acctWho').closest('.row').after(row);
+  }
+
+  async function usePlusHere(button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    const r = await call('save_settings', { dictation_plus: true });
+    button.disabled = false;
+    if (!r.ok) { showToast(r.error || FAILED, 'error'); return; }
+    showToast('Dictation and meetings use Waffler Plus now.', 'success');
+    refresh();
   }
 
   // Waffler Plus, bought or managed: one row at the end of the account card
