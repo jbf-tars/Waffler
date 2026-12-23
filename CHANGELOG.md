@@ -28,6 +28,10 @@ Waffler Plus carries on when the month runs out, and works on every computer.
 - **A declined card is said plainly.** Waffler Plus showed "Cancelled" when a
   renewal payment failed. It now says the payment didn't go through, with a
   button to update your card, and Plus carries on once it's paid.
+- **The free download looks after itself.** A Wi-Fi drop stopped the speech
+  model's download until you pressed a button, and closing Waffler left it
+  unfinished. It now waits and carries on by itself, and picks up again next
+  time you open Waffler. A full disk is no longer blamed on your connection.
 
 ## [4.4.0] - 2026-12-23
 

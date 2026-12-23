@@ -295,7 +295,8 @@ def test_status_goes_from_not_downloaded_through_downloading_to_ready(llm):
     assert (local_llm.model_dir("test") / "model.gguf").read_bytes() == BIG
 
 
-def test_a_dropped_connection_is_a_plain_sentence_and_the_retry_carries_on(llm):
+def test_a_dropped_connection_is_a_plain_sentence_and_the_retry_carries_on(llm, monkeypatch):
+    monkeypatch.setattr(local_llm._stt, "_RETRY_AFTER_S", ())      # carrying on by itself: tests/test_download_keeps_going.py
     llm.server.fail_after["model.gguf"] = 300 * 1024
     first = local_llm.download()
     assert first["ok"] is False and first["error"] == local_llm.DOWNLOAD_FAILED

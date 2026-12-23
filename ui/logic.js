@@ -1173,7 +1173,8 @@
     const size = modelSize(s.bytes_total);
     const percent = Math.max(0, Math.min(100, Math.round(Number(s.percent) || 0)));
     if (s.state === 'downloading') {
-      return { ...none, bar: true, stop: true, percent, state: `Downloading, ${percent}%${size ? ` of ${size}` : ''}` };
+      return { ...none, bar: true, stop: true, percent,
+        state: s.waiting ? `Waiting for the internet at ${percent}%. It carries on by itself.` : `Downloading, ${percent}%${size ? ` of ${size}` : ''}` };
     }
     if (s.state === 'ready') {
       const here = modelSize(s.size_on_disk || s.bytes_total);
@@ -1295,7 +1296,8 @@
     const of = size ? ` of ${size}` : '';
     const line = {
       idle: '',
-      downloading: `Downloading: ${percent}%${of}. Carry on with setup while it arrives.`,
+      downloading: s.waiting ? `Waiting for the internet at ${percent}%. It carries on by itself.`
+        : `Downloading: ${percent}%${of}. Carry on with setup while it arrives.`,
       stopped: `Stopped at ${percent}%. It carries on from where it stopped.`,
       failed: String(s.error || ''),
       ready: chosen ? 'Downloaded and ready. No key, no account.'
@@ -1309,7 +1311,7 @@
     // slower, but free and private. One too small for it keeps its own, plainer
     // sentence (`slow`, the page as written).
     const warn = s.suits_machine !== false && s.machine_reason === 'cpu' ? LOCAL_SLOWER : '';
-    return { rec, state, percent, size, slow: s.suits_machine === false, warn, line, button,
+    return { rec, state, percent, size, waiting: state === 'downloading' && s.waiting === true, slow: s.suits_machine === false, warn, line, button,
       canStop: state === 'downloading', canChoose: true,
       done: chosen && (state === 'ready' || state === 'downloading') };
   }
@@ -1365,7 +1367,8 @@
     if (v.state === 'ready') return none;
     const of = v.size ? ` of ${v.size}` : '';
     const line = {
-      downloading: `The speech model is still downloading: ${v.percent}%${of}. You can talk as soon as it's here.`,
+      downloading: v.waiting ? `Waiting for the internet at ${v.percent}%. You can talk as soon as the speech model is here.`
+        : `The speech model is still downloading: ${v.percent}%${of}. You can talk as soon as it's here.`,
       stopped: `The speech model stopped downloading at ${v.percent}%. It carries on from where it stopped.`,
       failed: v.line,
       idle: "The speech model isn't downloaded yet.",

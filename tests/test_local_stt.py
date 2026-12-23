@@ -138,6 +138,7 @@ def stt(monkeypatch):
     monkeypatch.setattr(local_stt, "_engine_key", None)
     monkeypatch.setattr(local_stt, "_idle_unload_s", 0.0)
     monkeypatch.setattr(local_stt, "_idle_timer", None)
+    monkeypatch.setattr(local_stt, "_RETRY_AFTER_S", ())       # carrying on by itself: tests/test_download_keeps_going.py
     monkeypatch.setattr(local_stt, "_dl_thread", None)
     monkeypatch.setattr(local_stt, "_dl", {"active": False, "model": "", "done": 0, "total": 0,
                                            "error": "", "cancelled": False})

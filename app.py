@@ -1100,6 +1100,21 @@ def _local_stt_changed():
         pass
 
 
+def _finish_model_download(api, delay_s: float = 0.0) -> None:
+    """"On this computer" was chosen and Waffler closed before its model had
+    arrived: carry on, in the background, rather than leave every dictation
+    saying it isn't downloaded (src/local_stt.py unfinished). Never raises."""
+    def run():
+        try:
+            time.sleep(delay_s)
+            if _local_stt.unfinished(api._load_settings_file()):
+                _log_to_file("[local-stt] carrying on with an unfinished download")
+                api.local_stt_download()
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[local-stt] unfinished download not looked for: {type(e).__name__}")
+    threading.Thread(target=run, daemon=True, name="ModelDownloadResume").start()
+
+
 def _gpu_pack_changed():
     """NVIDIA's libraries' download moved or ended: hand the page its state."""
     try:
@@ -2813,7 +2828,7 @@ class Api:
         """The model on this computer: {"ok", "mode", "available", "engine",
         "model", "label", "state" ("not_downloaded" | "downloading" | "ready"),
         "percent", "bytes_done", "bytes_total", "size_on_disk", "error",
-        "cancelled", "loaded", ..., "suits_machine", "machine_reason"}. Cheap:
+        "cancelled", "waiting", "loaded", ..., "suits_machine", "machine_reason"}. Cheap:
         the page may poll it.
 
         ``suits_machine``: is this computer a good one for it (Apple Silicon,
@@ -12502,6 +12517,8 @@ def main():
     _account_begin_sync(delay_s=5.0)
     # Meetings left unfinished (Waffler closed during one) are finished now.
     _warm_up_meetings(delay_s=3.0)
+    # So is the speech model's download, when dictation waits for it.
+    _finish_model_download(api, delay_s=4.0)
     # A newer Waffler: checked a little after opening and every six hours,
     # and said once with an Update button (src/update_check.py).
     _start_update_notice()

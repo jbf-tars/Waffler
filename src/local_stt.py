@@ -74,6 +74,7 @@ MODE_UNKNOWN = "Waffler doesn't know that way of turning speech into text. Choos
 CLOUD_NEEDS_KEY = "Cloud transcription needs a Groq or OpenAI key. Add one first, or stay on this computer."
 NOT_DOWNLOADED = ("The speech model for this computer isn't downloaded yet. "
                   "Download it in Settings, then try again.")
+STILL_DOWNLOADING = "The speech model for this computer is still downloading. Try again when it has finished."
 NOT_INSTALLED = "This copy of Waffler can't turn speech into text on this computer."
 DOWNLOAD_FAILED = ("The speech model couldn't be downloaded. Check you're online and try again: "
                    "it carries on from where it stopped.")
@@ -84,7 +85,7 @@ LOAD_FAILED = "The speech model on this computer couldn't be opened. Remove it i
 TRANSCRIBE_FAILED = "Speech couldn't be turned into text on this computer. Nothing was sent anywhere."
 
 
-_PLAIN = (NOT_DOWNLOADED, NOT_INSTALLED, LOAD_FAILED, TRANSCRIBE_FAILED)
+_PLAIN = (NOT_DOWNLOADED, STILL_DOWNLOADING, NOT_INSTALLED, LOAD_FAILED, TRANSCRIBE_FAILED)
 
 
 def plain_reason(reason) -> str:
@@ -213,6 +214,7 @@ MODELS: dict = {
 }
 
 _READY_MARK = ".ready"
+_STOPPED_MARK = ".stopped"      # the person pressed Stop: not carried on by itself (unfinished)
 _PART = ".part"
 
 
@@ -429,8 +431,52 @@ def _bytes_here(folder: Path, f: ModelFile) -> int:
         return 0
 
 
+# These files are hundreds of megabytes, on whatever Wi-Fi there is: a dropped
+# connection is waited out and carried on, not handed to the person as a
+# button to press. How long to wait before each new try, starting again from
+# the first whenever more of the file has arrived. Before anything has arrived
+# there is one new try only: someone who is simply offline is told soon.
+_RETRY_AFTER_S = (2, 5, 10, 20, 30, 60)
+_FIRST_TRIES = 1
+
+
+class _Dropped(LocalSTTError):
+    """The connection went, or the server was busy: worth trying again."""
+
+    def __init__(self):
+        super().__init__(DOWNLOAD_FAILED, "download")
+
+
 def _fetch(f: ModelFile, folder: Path, note: Callable[[str, int], None],
-           cancel: threading.Event, get=None) -> None:
+           cancel: threading.Event, get=None, waiting: Optional[Callable[[bool], None]] = None) -> None:
+    """Bring one file here (_fetch_once), carrying on by itself after a
+    connection that dropped. ``waiting(True)`` while it waits to try again,
+    ``waiting(False)`` when it does."""
+    start = best = _bytes_here(folder, f)
+    tries = 0
+    while True:
+        try:
+            return _fetch_once(f, folder, note, cancel, get)
+        except _Dropped:
+            here = _bytes_here(folder, f)
+            if here > best:                     # more arrived than ever before: count afresh
+                best, tries = here, 0
+            allowed = _RETRY_AFTER_S if best > start else _RETRY_AFTER_S[:_FIRST_TRIES]
+            if tries >= len(allowed):
+                raise
+            if waiting is not None:
+                waiting(True)
+            try:
+                if cancel.wait(allowed[tries]):
+                    raise _Cancelled() from None
+            finally:
+                if waiting is not None:
+                    waiting(False)
+            tries += 1
+
+
+def _fetch_once(f: ModelFile, folder: Path, note: Callable[[str, int], None],
+                cancel: threading.Event, get=None) -> None:
     """Bring one file here: resumed from its part-file, checked, then given its
     name. A file already here at full size was checked when it arrived.
     ``get`` is the streamed GET to use (src/local_llm.py passes its own)."""
@@ -451,13 +497,15 @@ def _fetch(f: ModelFile, folder: Path, note: Callable[[str, int], None],
         try:
             resp = (get or _http_get)(f.url, {"Range": f"bytes={have}-"} if have else {})
         except Exception as e:      # noqa: BLE001 - offline, DNS, TLS: one sentence for all
-            raise LocalSTTError(DOWNLOAD_FAILED, "download") from e
+            raise _Dropped() from e
         try:
             status = getattr(resp, "status_code", 200)
             if status == 416:               # the part-file is not a prefix of this file
                 part.unlink(missing_ok=True)
                 note(f.name, 0)
-                raise LocalSTTError(DOWNLOAD_FAILED, "download")
+                raise _Dropped()
+            if status in (408, 429) or status >= 500:
+                raise _Dropped()
             if status not in (200, 206):
                 raise LocalSTTError(DOWNLOAD_FAILED, "download")
             if status == 200 and have:      # the server sent the whole file again
@@ -465,28 +513,30 @@ def _fetch(f: ModelFile, folder: Path, note: Callable[[str, int], None],
                 note(f.name, 0)
             out = open(part, "ab") if have else open(part, "wb")
             with out:
-                try:
-                    for chunk in resp.iter_content(_CHUNK):
-                        if cancel.is_set():
-                            raise _Cancelled()
-                        if not chunk:
-                            continue
-                        out.write(chunk)
-                        have += len(chunk)
-                        note(f.name, min(have, f.size))
-                        if have > f.size:
-                            break
-                except (_Cancelled, LocalSTTError):
-                    raise
-                except Exception as e:      # noqa: BLE001 - the connection dropped mid-file
-                    raise LocalSTTError(DOWNLOAD_FAILED, "download") from e
+                chunks = iter(resp.iter_content(_CHUNK))
+                while True:
+                    try:
+                        chunk = next(chunks, None)
+                    except Exception as e:      # noqa: BLE001 - the connection dropped mid-file
+                        raise _Dropped() from e
+                    if chunk is None:
+                        break
+                    if cancel.is_set():
+                        raise _Cancelled()
+                    if not chunk:
+                        continue
+                    out.write(chunk)            # a full disk is an OSError, and is said as one
+                    have += len(chunk)
+                    note(f.name, min(have, f.size))
+                    if have > f.size:
+                        break
         finally:
             try:
                 resp.close()
             except Exception:       # noqa: BLE001
                 pass
-    if have < f.size:
-        raise LocalSTTError(DOWNLOAD_FAILED, "download")
+    if have < f.size:                   # the server hung up early, without an error
+        raise _Dropped()
     if have > f.size or _sha256(part, cancel) != f.sha256:
         part.unlink(missing_ok=True)
         note(f.name, 0)
@@ -504,7 +554,7 @@ def _begin_download(name: str) -> Optional[dict]:
         if _dl["active"]:
             return {**_status_locked(_dl["model"]), "ok": False, "error": DOWNLOAD_BUSY}
         _dl.update(active=True, model=name, done=_dir_size(model_dir(name)), total=spec.size,
-                   error="", cancelled=False)
+                   error="", cancelled=False, waiting=False)
         _dl_cancel.clear()
     return None
 
@@ -523,8 +573,13 @@ def _run_download(name: str, progress_cb) -> dict:
     except Exception:               # noqa: BLE001 - never let a download take a thread down
         error = DOWNLOAD_FAILED
     finally:
+        if cancelled:
+            try:                    # before it counts as over: remove_model() waits for that
+                (model_dir(name) / _STOPPED_MARK).touch()
+            except OSError:
+                pass
         with _dl_lock:
-            _dl.update(active=False, error=error, cancelled=cancelled)
+            _dl.update(active=False, error=error, cancelled=cancelled, waiting=False)
     with _dl_lock:
         status = _status_locked(name)
     return {**status, "ok": status["state"] == "ready", "cancelled": cancelled}
@@ -553,6 +608,7 @@ def _download(name: str, spec: ModelSpec, progress_cb) -> None:
         _note_progress(spec.size, spec.size, progress_cb, [None])
         return
     (folder / _READY_MARK).unlink(missing_ok=True)
+    (folder / _STOPPED_MARK).unlink(missing_ok=True)
     try:
         free = shutil.disk_usage(folder).free
     except OSError:
@@ -568,10 +624,19 @@ def _download(name: str, spec: ModelSpec, progress_cb) -> None:
         per_file[file_name] = n
         _note_progress(sum(per_file.values()), spec.size, progress_cb, last)
 
+    def waiting(on: bool) -> None:
+        with _dl_lock:
+            _dl["waiting"] = on
+        if progress_cb is not None and last[0] is not None:
+            try:                                # the page is told, at the percentage it has
+                progress_cb(last[0], sum(per_file.values()), spec.size)
+            except Exception:       # noqa: BLE001 - as in _note_progress
+                pass
+
     for f in spec.files:
         if _dl_cancel.is_set():
             raise _Cancelled()
-        _fetch(f, folder, note, _dl_cancel)
+        _fetch(f, folder, note, _dl_cancel, waiting=waiting)
     (folder / _READY_MARK).write_text(
         json.dumps({"model": name, "files": {f.name: f.size for f in spec.files}}),
         encoding="utf-8")
@@ -615,6 +680,24 @@ def start_download(progress_cb=None, done_cb=None) -> dict:
         status = _status_locked(name)
     thread.start()
     return {**status, "ok": True, "started": True}
+
+
+def _not_here(name: str) -> LocalSTTError:
+    """The model isn't here: on its way, or never asked for."""
+    with _dl_lock:
+        coming = _dl["active"] and _dl["model"] == name
+    return LocalSTTError(STILL_DOWNLOADING if coming else NOT_DOWNLOADED, "not_downloaded")
+
+
+def unfinished(stored=None) -> bool:
+    """On this computer is the way chosen, and its model was on its way when
+    Waffler closed: it should carry on. Not one the person stopped, nor one
+    never started (or removed: its folder goes)."""
+    if not mode_is_local(stored) or not is_available():
+        return False
+    name = selected_model(stored)
+    folder = model_dir(name)
+    return folder.is_dir() and not _is_ready(name) and not (folder / _STOPPED_MARK).exists()
 
 
 def cancel_download() -> bool:
@@ -683,6 +766,7 @@ def _status_locked(name: str) -> dict:
         "size_on_disk": size_on_disk,
         "error": "" if (downloading or ready) else (_dl["error"] if _dl["model"] == name else ""),
         "cancelled": bool(_dl["cancelled"]) and _dl["model"] == name and not downloading and not ready,
+        "waiting": downloading and bool(_dl.get("waiting")),    # the connection dropped: it carries on by itself
         "loaded": _engine_key == name and _engine is not None,
         "device": _last["device"],            # what the last transcription ran on, or None
         "load_s": _last["load_s"],
@@ -948,7 +1032,7 @@ def transcribe_segments(audio, language: Optional[str] = None, prompt: Optional[
         raise LocalSTTError(NOT_INSTALLED, "unavailable")
     name = selected_model()
     if not _is_ready(name):
-        raise LocalSTTError(NOT_DOWNLOADED, "not_downloaded")
+        raise _not_here(name)
     if len(samples) == 0:
         return []
     language = None if language in (None, "", "auto") else str(language)
@@ -1010,7 +1094,7 @@ def transcribe_live(audio, language: Optional[str] = None, times: bool = False) 
         raise LocalSTTError(NOT_INSTALLED, "unavailable")
     name = selected_model()
     if not _is_ready(name):
-        raise LocalSTTError(NOT_DOWNLOADED, "not_downloaded")
+        raise _not_here(name)
     if len(samples) == 0:
         return []
     language = None if language in (None, "", "auto") else str(language)
