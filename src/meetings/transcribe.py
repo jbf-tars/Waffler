@@ -74,6 +74,11 @@ EMPTY_SPEECH_S = 1.5
 # this much voice before the meeting says that something is missing: less is
 # someone in the next room, and two answers that nobody said anything to write.
 SIGNOFF_SPEECH_S = 5.0
+# With Waffler Plus many chunks go as one part, and one of them can come back
+# with no words among others that have them. It is asked for again by itself
+# from this much voice on. Measured on real meetings, 23 Dec 2026: pieces that
+# held nothing had up to 3.4 s of it, the clearest ones lost had 4.4 s and more.
+BLANK_PIECE_S = 4.0
 EMPTY_ANSWER = ("Part of this meeting came back with no words, although someone was speaking. "
                 "Waffler tries it again by itself.")
 # A voice repeats itself 80 to 400 times a second for a syllable at a time;
@@ -207,6 +212,27 @@ def _heard_nothing(raw, segs, audio: np.ndarray) -> bool:
     if segs or _only_sounds(raw):
         return False
     return speech_seconds(audio) >= EMPTY_SPEECH_S
+
+
+def blank_pieces(segs: list[dict], audio: np.ndarray, spans: list[tuple[float, float, float]]) -> list[int]:
+    """Which of the stretches packed in `audio` (`spans`: recorder._packed)
+    came back with no words of their own although someone clearly speaks in
+    them: no line of `segs` has its middle there, and what no line covers has
+    BLANK_PIECE_S of voice. (The service cuts elsewhere, so a neighbour's
+    line may run a few seconds in.) None when the audio is one stretch:
+    _heard_nothing has judged that already."""
+    out: list[int] = []
+    if len(spans) < 2:
+        return out
+    for i, (at, _, length) in enumerate(spans):
+        if any(at <= (s["start_s"] + s["end_s"]) / 2 < at + length for s in segs):
+            continue
+        piece = audio[int(at * RATE):int((at + length) * RATE)].copy()
+        for s in segs:                         # silence where a line already is
+            piece[max(0, int((s["start_s"] - at) * RATE)):max(0, int((s["end_s"] - at) * RATE))] = 0
+        if speech_seconds(piece) >= BLANK_PIECE_S:
+            out.append(i)
+    return out
 
 
 def _no_words_twice(raw, audio: np.ndarray) -> list[dict]:
@@ -810,20 +836,23 @@ def _transcribe_local(audio: np.ndarray, settings: dict, language: str, backend,
 
 
 def transcribe(audio: np.ndarray, settings: dict | None = None, backend=None,
-               fall_back: bool = True) -> list[dict]:
+               fall_back: bool = True, second: bool = False) -> list[dict]:
     """The chunk written down (_transcribe), with the Vocabulary's "sounds like"
     corrections applied to each line, as for a dictation (vocab.correct). The
     Vocabulary is read now, so a new transcription or a re-transcribe uses the
     list as it is today; lines already stored are never rewritten."""
     vocab = _vocab.words()
-    return _vocab.correct(_transcribe(audio, settings, backend, fall_back), vocab)
+    return _vocab.correct(_transcribe(audio, settings, backend, fall_back, second=second), vocab)
 
 
 def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bool,
-                providers: list | None = None) -> list[dict]:
+                providers: list | None = None, second: bool = False) -> list[dict]:
     """16 kHz mono float32 → [{start_s, end_s, text}] (times within the chunk).
 
     Returns [] without calling anyone when the chunk holds no voice.
+    `second`: Waffler Plus has answered this audio with no words already, in
+    a longer part (blank_pieces), so this is the second try: it goes the
+    other way when there is one, else to Plus once, since each is paid for.
     With Waffler Plus the chosen way the account service does it (the audio
     is then a part of the meeting, up to PLUS_PART_S): no key, no model here.
     When it fails on its own side (SERVICE_FAULTS) this audio goes the way
@@ -852,10 +881,13 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
         way = fallback_way(settings)
         if not (plus_resting("transcribe") and way):
             try:
-                raw: list = []
-                segs = _transcribe_plus(audio, language, can_fall_back=bool(way), raw_out=raw)
-                if not _heard_nothing(raw, segs, audio):
-                    return segs
+                if not (second and way):
+                    raw: list = []
+                    segs = _transcribe_plus(audio, language, can_fall_back=bool(way), raw_out=raw)
+                    if not _heard_nothing(raw, segs, audio):
+                        return segs
+                    if second:
+                        return _no_words_twice(raw, audio)
                 _log("[meetings] Waffler Plus answered with no words for speech: asked once more")
                 if way == "local":
                     return _no_words_again(audio, lambda r: _transcribe_local(

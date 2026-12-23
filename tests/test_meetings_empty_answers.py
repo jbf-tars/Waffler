@@ -389,3 +389,18 @@ def test_a_sign_off_twice_says_something_is_missing_only_when_someone_clearly_sp
     far = murmur(26.0, 5.0)
     assert mt.EMPTY_SPEECH_S <= mt.speech_seconds(far) < mt.SIGNOFF_SPEECH_S
     assert mt._transcribe(far, settings, whole_signoff, True, providers=providers) == []
+
+
+def test_one_side_of_a_call_with_no_words_does_not_take_the_other_with_it(cloud, monkeypatch):
+    """Both sides of the same twenty seconds wait together: one blank, one not."""
+    store = Store()
+    note = store.create_note()
+    for source, seconds in (("mic", 4.0), ("system", 20.0)):
+        rec._save(audio_dir(note["id"]) / (chunk_name(1, 0.0, source) + ".wait.flac"), speech(seconds))
+
+    def backend(audio, provider, model, language):
+        return [] if len(audio) < 6 * RATE else [{"start": 1.0, "end": 15.0, "text": "Everything they said."}]
+    rec.finish_waiting(store, note["id"], backend=backend)
+    lines = [(s["source"], s["text"]) for s in store.get_note(note["id"], with_segments=True)["segments"]]
+    assert ("system", "Everything they said.") in lines
+    assert [s for s, t in lines if "couldn't be transcribed" in t] == ["mic"]

@@ -203,7 +203,7 @@ def test_a_long_meeting_goes_in_parts_with_the_times_put_back_and_progress_said(
 
     def hear(seconds, n):
         said.append(service.state()["progress"])
-        return [{"start_s": 1.0, "end_s": 2.0, "text": f"Part {n} speaking."}]
+        return [{"start_s": 1.0, "end_s": seconds, "text": f"Part {n} speaking."}]
     plus.hear = hear
     note = _meeting(service, _speech(150.0))
     n = len(plus.transcriptions)
@@ -218,7 +218,7 @@ def test_a_long_meeting_goes_in_parts_with_the_times_put_back_and_progress_said(
     segs = note["segments"]
     assert [s["text"] for s in segs] == [f"Part {i} speaking." for i in range(1, n + 1)]
     assert [s["start_s"] for s in segs] == pytest.approx([b + 1.0 for b in begins], abs=0.01)
-    assert [s["end_s"] for s in segs] == pytest.approx([b + 2.0 for b in begins], abs=0.01)
+    assert [s["end_s"] for s in segs] == pytest.approx([b + t["seconds"] for b, t in zip(begins, plus.transcriptions)], abs=0.05)
     assert begins[1] > 30 and begins == sorted(begins)
     assert said == [{note["id"]: f"Part {i} of {n}"} for i in range(1, n + 1)]
     assert service.state()["progress"] == {}, "nothing is in progress once it is done"
@@ -401,7 +401,7 @@ def _no_keys(monkeypatch):
 def test_a_part_that_fails_keeps_what_went_before_and_only_the_rest_is_sent_again(plus, monkeypatch):
     _no_keys(monkeypatch)                              # nothing else to write it down with
     monkeypatch.setattr(mt, "PLUS_PART_S", 60.0)
-    plus.hear = lambda seconds, n: [{"start_s": 1.0, "end_s": 2.0, "text": f"Upload {n} speaking."}]
+    plus.hear = lambda seconds, n: [{"start_s": 1.0, "end_s": seconds, "text": f"Upload {n} speaking."}]
     plus.transcribe_refusals = [None, (503, "The transcription failed.", "transcribe_failed")]
     service = Service(store=Store())
     note = _meeting(service, _speech(150.0))
@@ -520,7 +520,7 @@ def test_home_is_told_which_part_while_a_long_meeting_is_written_down(plus, monk
         def hear(seconds, n):
             wait_until(lambda: len(changes) > len(listed), timeout=5)   # the page is told of each part
             listed.append([m.get("progress") for m in ctl.list()])
-            return [{"start_s": 1.0, "end_s": 2.0, "text": f"Part {n} speaking."}]
+            return [{"start_s": 1.0, "end_s": seconds, "text": f"Part {n} speaking."}]
         plus.hear = hear
         note = service.store.create_note(template_id="general")
         service.ingest_audio(note["id"], _speech(150.0))

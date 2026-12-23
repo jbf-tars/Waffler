@@ -93,7 +93,7 @@ def test_the_meetings_page_is_told_which_part_from_the_place_home_reads(plus, mo
             nid = rows[0]["id"]
             seen.append((rows[0].get("progress"), call(ctl, "GET", f"/notes/{nid}")["body"].get("progress"),
                          ctl.list()[0].get("progress")))
-            return [{"start_s": 1.0, "end_s": 2.0, "text": f"Part {n} speaking."}]
+            return [{"start_s": 1.0, "end_s": seconds, "text": f"Part {n} speaking."}]
         plus.hear = hear
         note = service.store.create_note(template_id="general")
         service.ingest_audio(note["id"], _speech(150.0))
