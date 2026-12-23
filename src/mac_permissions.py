@@ -35,6 +35,7 @@ all, so the press that would tell us never arrives (PermissionPrecheck).
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import threading
@@ -55,6 +56,9 @@ PANES = {
     "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "keyboard": "x-apple.systempreferences:com.apple.preference.keyboard",
 }
+
+# Windows has one page that matters here (the "microphone" of PANES).
+WINDOWS_PANES = {"microphone": "ms-settings:privacy-microphone"}
 
 # The toast buttons that open one of the panes above (app.py _on_toast_action).
 PANE_ACTIONS = {
@@ -79,8 +83,18 @@ def is_mac(platform: str | None = None) -> bool:
     return (platform or sys.platform) == "darwin"
 
 
-def open_pane(name: str, runner=subprocess.run) -> dict:
-    """Open one System Settings pane. Returns {"ok": bool}."""
+def open_pane(name: str, runner=subprocess.run, platform: str | None = None, start=None) -> dict:
+    """Open one System Settings pane (on Windows, its microphone page).
+    Returns {"ok": bool}."""
+    if (platform or sys.platform) == "win32":
+        url = WINDOWS_PANES.get(name)
+        if not url:
+            return {"ok": False}
+        try:
+            (start or os.startfile)(url)        # noqa: S606 - one of WINDOWS_PANES
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
     url = PANES.get(name)
     if not url:
         return {"ok": False}
@@ -107,12 +121,38 @@ def microphone_status(avf=None, platform: str | None = None) -> str:
         return "unknown"
 
 
-def request_microphone(avf=None, platform: str | None = None, runner=subprocess.run) -> dict:
+def windows_mic_blocked(platform: str | None = None, read=None) -> bool:
+    """Windows' own settings keep desktop apps from the microphone
+    (src/mic_users.py). False anywhere else, and when it can't be read."""
+    if (platform or sys.platform) != "win32":
+        return False
+    try:
+        if read is None:
+            try:
+                from mic_users import windows_mic_blocked as read
+            except ImportError:  # imported as src.mac_permissions
+                from src.mic_users import windows_mic_blocked as read
+        return bool(read())
+    except Exception:
+        return False
+
+
+def mic_blocked() -> bool:
+    """The microphone is known to be switched off for Waffler, on either
+    system: why a recording came back silent or would not open."""
+    return microphone_status() in ("denied", "restricted") or windows_mic_blocked()
+
+
+def request_microphone(avf=None, platform: str | None = None, runner=subprocess.run,
+                       start=None, blocked=None) -> dict:
     """Show macOS's microphone prompt, or the pane when it was refused before.
 
     The prompt's answer arrives later; setup's 1-second check picks it up.
     """
     status = microphone_status(avf, platform)
+    if status == "not_applicable" and (blocked or (lambda: windows_mic_blocked(platform)))():
+        open_pane("microphone", runner, platform, start)
+        return {"ok": True, "status": "denied", "prompted": False, "opened_settings": True}
     if status in ("not_applicable", "granted"):
         return {"ok": True, "status": status, "prompted": False}
     if status in ("denied", "restricted"):

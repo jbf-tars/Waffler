@@ -1100,6 +1100,21 @@ def _local_stt_changed():
         pass
 
 
+def _finish_model_download(api, delay_s: float = 0.0) -> None:
+    """"On this computer" was chosen and Waffler closed before its model had
+    arrived: carry on, in the background, rather than leave every dictation
+    saying it isn't downloaded (src/local_stt.py unfinished). Never raises."""
+    def run():
+        try:
+            time.sleep(delay_s)
+            if _local_stt.unfinished(api._load_settings_file()):
+                _log_to_file("[local-stt] carrying on with an unfinished download")
+                api.local_stt_download()
+        except Exception as e:  # noqa: BLE001
+            _log_to_file(f"[local-stt] unfinished download not looked for: {type(e).__name__}")
+    threading.Thread(target=run, daemon=True, name="ModelDownloadResume").start()
+
+
 def _gpu_pack_changed():
     """NVIDIA's libraries' download moved or ended: hand the page its state."""
     try:
@@ -2813,7 +2828,7 @@ class Api:
         """The model on this computer: {"ok", "mode", "available", "engine",
         "model", "label", "state" ("not_downloaded" | "downloading" | "ready"),
         "percent", "bytes_done", "bytes_total", "size_on_disk", "error",
-        "cancelled", "loaded", ..., "suits_machine", "machine_reason"}. Cheap:
+        "cancelled", "waiting", "loaded", ..., "suits_machine", "machine_reason"}. Cheap:
         the page may poll it.
 
         ``suits_machine``: is this computer a good one for it (Apple Silicon,
@@ -4268,7 +4283,8 @@ class Api:
         import subprocess
         try:
             if _platform.system() == "Darwin":
-                subprocess.Popen(["/usr/bin/open", "-a", "TextEdit"])
+                page = _practice_page()
+                subprocess.Popen(["/usr/bin/open", "-a", "TextEdit"] + ([str(page)] if page else []))
             elif _platform.system() == "Windows":
                 subprocess.Popen(["notepad.exe"])
             else:
@@ -5080,6 +5096,8 @@ class Api:
             "input_monitoring_granted": input_monitoring,
             "mic_granted": mic,
             "mic_status": mic_status,
+            # Windows' own switch (src/mic_users.py): it explains silence, and is no reason to wait.
+            "mic_blocked": _mac_perms.mic_blocked(),
             "all_granted": accessibility and input_monitoring and mic,
         }
 
@@ -5860,7 +5878,17 @@ def _wizard_on_press():
     _wizard_recording = True
     _wizard_result = None
     if _wizard_recorder:
-        _wizard_recorder.start()
+        try:
+            _wizard_recorder.start()
+        except Exception as e:
+            # Said now: without this the page waited and then "heard silence".
+            _wizard_recording = False
+            _log_to_file(f"Wizard: the microphone did not open: {type(e).__name__}")
+            if _mac_perms.mic_blocked():
+                _push_wizard_js("wizOnMicBlocked", None)
+            else:
+                _push_wizard_error(_user_messages.PRACTICE_MIC_FAILED)
+            return
     _log_to_file("Wizard: recording started")
     # Show overlay pill
     if _wizard_overlay:
@@ -5945,6 +5973,11 @@ def _wizard_on_release():
                         break
                 if is_silent:
                     _log_to_file("Wizard: no speech window detected")
+                    if not len(audio_arr) or float(np.max(np.abs(audio_arr))) < 1.0:
+                        # Not one sample of sound: a stream opened while the
+                        # microphone was blocked (or gone) stays like that, so
+                        # the next hold opens a new one.
+                        _wizard_recorder.force_rebuild()
             except Exception:
                 pass
 
@@ -5957,8 +5990,7 @@ def _wizard_on_release():
             transcript = _wizard_transcriber.transcribe_sync(audio_bytes) if _wizard_transcriber else ""
         except Exception as e:
             _log_to_file(f"Wizard transcription error: {type(e).__name__}: {str(e)[:160]}")
-            provider = "Groq" if os.getenv("GROQ_API_KEY") else "OpenAI"
-            _push_wizard_error(key_check_error(provider, e))
+            _push_wizard_error(_wizard_practice_error(e))
             return
         transcript = (transcript or "").strip()
         _wizard_result = transcript or "(Empty transcription)"
@@ -5975,7 +6007,24 @@ def _wizard_on_release():
     except Exception as e:
         _wizard_result = None
         _log_to_file(f"Wizard practice error: {type(e).__name__}: {e}")
-        _push_wizard_error("Something went wrong with that one. Hold the keys and try again.")
+        _push_wizard_error(_user_messages.PRACTICE_FAILED)
+
+
+def _wizard_practice_error(exc) -> str:
+    """What to say when the practice couldn't be turned into text: about the
+    way that was chosen. Free on this computer and Waffler Plus have no key,
+    so neither is told that a key was refused."""
+    if _local_stt.mode_is_local():
+        return _local_stt.plain_reason(exc) or _local_stt.TRANSCRIBE_FAILED
+    try:
+        sentence = _account_mod().plus_sentence(exc)
+    except Exception:
+        sentence = ""
+    if sentence:
+        return sentence
+    if _plus_chosen_here():
+        return _user_messages.PRACTICE_FAILED
+    return key_check_error("Groq" if os.getenv("GROQ_API_KEY") else "OpenAI", exc)
 
 
 def _wizard_plus_words(transcriber):
@@ -6065,12 +6114,25 @@ def _push_wizard_error(message: str):
 
 
 def _push_wizard_silent():
-    """Push 'no audio' notification to JS during wizard."""
-    if _window:
-        try:
-            _window.evaluate_js("window.wizOnSilentRecording && window.wizOnSilentRecording()")
-        except Exception:
-            pass
+    """Nothing was heard in setup's practice: because the microphone is
+    switched off for Waffler when that is known, else silence."""
+    _push_wizard_js("wizOnMicBlocked" if _mac_perms.mic_blocked() else "wizOnSilentRecording", None)
+
+
+def _practice_page():
+    """An empty page for TextEdit to open in setup, or None. Opened with
+    nothing, TextEdit shows iCloud's file picker on most Macs, not a page. In
+    the temporary folder; what was dictated into it is kept if it is opened
+    again."""
+    import tempfile
+    try:
+        page = Path(tempfile.gettempdir()) / "Waffler" / "Try Waffler here.txt"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.touch(exist_ok=True)
+        return page
+    except OSError as e:
+        _log_to_file(f"[setup] no practice page: {type(e).__name__}")
+        return None
 
 
 def _pipeline_running_or_starting() -> bool:
@@ -6095,9 +6157,34 @@ def _initialize_pipeline():
             _pipeline_initialising = False
 
 
+# A start that failed: tried once more by itself, then said (it was only ever
+# a line in the log, under a "Waffler is ready").
+_PIPELINE_RETRY_S = 3.0
+_pipeline_start_failures = 0
+
+
+def _dictation_did_not_start() -> None:
+    """WafflerPipeline could not be made. The first time, try again in a
+    moment (a sound system or a disk still waking up); after that bring the
+    window up and say so, or the shortcut would do nothing, unexplained."""
+    global _pipeline_start_failures
+    _pipeline_start_failures += 1
+    if _pipeline_start_failures == 1:
+        again = threading.Timer(_PIPELINE_RETRY_S, _initialize_pipeline)
+        again.daemon = True
+        again.start()
+        return
+    try:
+        if _window is not None:
+            _window.show()
+    except Exception as e:
+        _log_to_file(f"[start] window not shown: {type(e).__name__}")
+    _post_js("window.waffler_not_listening && window.waffler_not_listening()")
+
+
 def _build_pipeline():
     """The body of _initialize_pipeline; only ever runs under its guard."""
-    global _pipeline
+    global _pipeline, _pipeline_start_failures
 
     _config.reload_env()
 
@@ -6107,8 +6194,13 @@ def _build_pipeline():
 
     try:
         _log_to_file("Creating WafflerPipeline...")
-        pipeline = WafflerPipeline(_config)
+        try:
+            pipeline = WafflerPipeline(_config)
+        except Exception:
+            _dictation_did_not_start()
+            raise                       # logged below, as ever
         _pipeline = pipeline
+        _pipeline_start_failures = 0
         _refresh_tray_menu()    # "Paste last" can now see the last result
         _log_to_file("Pipeline created, starting hotkey thread...")
 
@@ -8980,6 +9072,16 @@ class WafflerPipeline:
         recording is already over.
         """
         try:
+            # Windows' own switch is off: that is why, and there is a button
+            # for it, so it is said even after the message during the take.
+            if _mac_perms.windows_mic_blocked():
+                if self._toast_allowed("no_audio"):
+                    heading, body = _user_messages.PERMISSION_MESSAGES["microphone_windows"]
+                    self.overlay.show_toast(
+                        style="error", heading=heading, body=body,
+                        buttons=[{"label": "Open Settings", "action": "open_mic_settings", "kind": "primary"},
+                                 {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
+                return
             # Already told, during the take itself, that the microphone could
             # not be heard (src/mic_supervisor.py): once is enough.
             mic = getattr(self, "_mic", None)
@@ -9301,7 +9403,10 @@ class WafflerPipeline:
                         # wrong with the microphone, nothing was said.
                         self._say_stopped_listening()
                     elif recording_duration >= 1.0:
-                        if rms_is_dead:
+                        if rms_is_dead and _mac_perms.windows_mic_blocked():
+                            # Not a sleeping microphone: Windows is keeping it from Waffler.
+                            threading.Thread(target=self._show_no_audio_toast, daemon=True).start()
+                        elif rms_is_dead:
                             if self._toast_allowed("mic_reset"):
                                 threading.Thread(
                                     target=lambda: self.overlay.show_toast(
@@ -11216,6 +11321,10 @@ class WafflerPipeline:
             _log_to_file(f"start_hotkey CRASHED: {e}")
             import traceback
             traceback.print_exc()
+            heading, body = _user_messages.SHORTCUT_NOT_STARTED
+            self._show_toast_safe("error", heading, body, buttons=[
+                {"label": "Restart Waffler", "action": _pill.RESTART_ACTION, "kind": "primary"},
+                {"label": "Dismiss", "action": "dismiss", "kind": "secondary"}])
 
 
 # ── System Tray ──────────────────────────────────────────────────────
@@ -12502,6 +12611,8 @@ def main():
     _account_begin_sync(delay_s=5.0)
     # Meetings left unfinished (Waffler closed during one) are finished now.
     _warm_up_meetings(delay_s=3.0)
+    # So is the speech model's download, when dictation waits for it.
+    _finish_model_download(api, delay_s=4.0)
     # A newer Waffler: checked a little after opening and every six hours,
     # and said once with an Update button (src/update_check.py).
     _start_update_notice()

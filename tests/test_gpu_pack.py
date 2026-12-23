@@ -195,7 +195,8 @@ def test_the_machine_is_read_again_once_the_files_are_here(pack, monkeypatch):
     assert local_stt._machine_cache == [] and local_stt._default_cache == {}
 
 
-def test_a_download_cut_short_carries_on_from_where_it_stopped(pack):
+def test_a_download_cut_short_carries_on_from_where_it_stopped(pack, monkeypatch):
+    monkeypatch.setattr(gpu_pack._stt, "_RETRY_AFTER_S", ())       # carrying on by itself: tests/test_download_keeps_going.py
     pack.cut_after = 2048
     r = gpu_pack.download()
     assert r["ok"] is False and r["error"] == gpu_pack.DOWNLOAD_FAILED and r["state"] == "not_downloaded"

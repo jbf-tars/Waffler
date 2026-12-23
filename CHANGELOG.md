@@ -6,20 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-## [Unreleased]
-
-### Added
-- Setup's first step has a line for someone whose way is their Waffler
-  account: "Create account or sign in", under the two cards. An account that
-  has Waffler Plus is then ready with no key and no download; while Plus is
-  on sale it can be bought right there. Before, a new computer had to set up
-  a download or a key first and find Settings, Account afterwards.
-
 ## [4.5.0] - 2026-12-23
 
 Waffler Plus carries on when the month runs out, and works on every computer.
 
 ### Added
+- **Sign in on the very first screen.** Setup has a line for your Waffler
+  account: "Create account or sign in". If you have Waffler Plus you're ready
+  to talk, with no key and no download. While Plus is on sale you can buy it
+  there too.
 - **Your Waffler Plus, on every computer.** Sign in on a second computer and
   Settings, Account says when it isn't using the Plus you pay for, with one
   button to switch it on.
@@ -37,6 +32,22 @@ Waffler Plus carries on when the month runs out, and works on every computer.
 - **A declined card is said plainly.** Waffler Plus showed "Cancelled" when a
   renewal payment failed. It now says the payment didn't go through, with a
   button to update your card, and Plus carries on once it's paid.
+- **The free download looks after itself.** A Wi-Fi drop stopped the speech
+  model's download until you pressed a button, and closing Waffler left it
+  unfinished. It now waits and carries on by itself, and picks up again next
+  time you open Waffler. A full disk is no longer blamed on your connection.
+- **A blocked microphone is said plainly.** When Windows keeps the microphone
+  from Waffler, it said your microphone might be muted. It now says it's
+  switched off, with a button to the setting. In setup, the practice is ready
+  again by itself once you allow it.
+- **Setup's practice no longer blames a key you don't have.** Free on this
+  computer, or with Waffler Plus, a practice that failed talked about an
+  OpenAI key.
+- **"Open TextEdit and try it" opens a page.** On many Macs it showed a file
+  picker, with nowhere to type.
+- **If Waffler can't start listening, it says so.** The shortcut did nothing
+  and only a log knew why. It tries again by itself, then tells you to restart
+  Waffler.
 
 ## [4.4.0] - 2026-12-23
 
