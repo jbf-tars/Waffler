@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
-## [4.5.0] - 2026-12-23
+## [4.5.0] - 2026-12-25
 
 Waffler Plus carries on when the month runs out, and works on every computer.
 
