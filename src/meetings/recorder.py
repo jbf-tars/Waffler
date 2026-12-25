@@ -922,7 +922,7 @@ def save_chunks(note_id: str, session_n: int, start_s, audio: dict) -> tuple[dic
     files, unsaved = {}, {}
     for name, samples in audio.items():
         try:
-            if audioproc.voiced_seconds(samples) < 0.3:
+            if audioproc.voiced_seconds(samples) < 0.3 and audioproc.can_judge(samples):
                 continue                               # silence is never kept or sent
         except Exception:  # noqa: BLE001 - cannot tell: kept, as if it had voice
             pass
@@ -1875,7 +1875,7 @@ class Recorder:
             # Named as the source's next chunk will be: where its buffer begins.
             path = folder / (chunk_name(self._state.session_n, self._start_s(name), name) + ".tail")
             try:
-                if len(buf) < RATE or audioproc.voiced_seconds(buf) < 0.3:
+                if len(buf) < RATE or (audioproc.voiced_seconds(buf) < 0.3 and audioproc.can_judge(buf)):
                     continue
                 _save(path, buf)
                 saved.add(path)

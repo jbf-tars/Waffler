@@ -137,6 +137,28 @@ def voiced_mask(audio: np.ndarray, rate: int = RATE) -> np.ndarray:
     return rms > max(floor * 3.0, 0.005 / _lift(rms, audio, rate))
 
 
+# A loud, steady room (a train, a car, a fan) hides the voice in it: speech less
+# than three times the noise is not counted by voiced_mask, so there its silence
+# proves nothing. Measured with real voice notes under train-like noise: 84% of
+# the talk counts as voice in a quiet room, 37% with the talk 10 dB over the
+# noise, 3% with the two level. On 24 Dec 2026 that lost over half of a
+# conversation on a train. The room is loud when its floor is over -50 dBFS and
+# the take's loud end (95th percentile, so one bang does not count) stands less
+# than 26 dB over it. The hosted service's `can_judge`.
+_LOUD_ROOM = 10 ** (-50 / 20)
+_CLEAR_OF_ROOM = 10 ** (26 / 20)
+
+
+def can_judge(audio: np.ndarray, rate: int = RATE) -> bool:
+    """Whether this audio can say that nobody spoke. False in a loud, steady
+    room: nothing is held back and no line dropped on the audio's word alone."""
+    rms = window_rms(audio, rate)
+    if len(rms) == 0:
+        return True
+    floor = float(np.percentile(rms, 10))
+    return floor < _LOUD_ROOM or float(np.percentile(rms, 95)) >= floor * _CLEAR_OF_ROOM
+
+
 def voiced_seconds(audio: np.ndarray, rate: int = RATE) -> float:
     return float(voiced_mask(audio, rate).sum()) * _WIN_S
 

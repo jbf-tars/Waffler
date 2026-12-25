@@ -1003,7 +1003,7 @@ class LiveWords:
             segs = _vocab.correct(segs, s.vocab) if s.vocab else segs
         except Exception:  # noqa: BLE001
             pass
-        if T.invented(_joined(segs), max(0.15, audioproc.voiced_seconds(audio))):
+        if audioproc.can_judge(audio) and T.invented(_joined(segs), max(0.15, audioproc.voiced_seconds(audio))):
             return []                                     # the window as a whole: a loop across its lines
         return [{"start_s": at + float(x["start_s"]), "end_s": at + float(x["end_s"]),
                  "text": " ".join(str(x.get("text") or "").split()), "logprob": float(x.get("logprob", 0.0) or 0.0)}

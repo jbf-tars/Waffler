@@ -33,7 +33,7 @@ import numpy as np
 from . import keys, route as _route, vocab as _vocab
 # window_rms is not used in this file: dictation reaches it through this
 # module (src/transcribe_whisper.py, m.window_rms). Do not remove it.
-from .audioproc import RATE, to_flac, voiced_between, voiced_mask, window_rms  # noqa: F401
+from .audioproc import RATE, can_judge, to_flac, voiced_between, voiced_mask, window_rms  # noqa: F401
 
 try:
     import languages            # the app's own copy: src/ is on its path
@@ -341,8 +341,12 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
     """Model segments → [{start_s, end_s, text}], hallucinations removed.
     A line dropped only for having no voice under its time (the model dated
     it wrong) is moved onto voice no kept line covers, when it fits there
-    (_moved_onto_voice): a real line, not an invented one."""
+    (_moved_onto_voice): a real line, not an invented one.
+
+    In a loud, steady room (`can_judge`) no line goes for want of voice under
+    it: only the model's own doubt, a loop and a glued sign-off count."""
     mask = voiced_mask(audio)
+    judges = can_judge(audio)
     out: list[dict] = []
     homeless: list[dict] = []                 # no voice under its time: perhaps only misdated
     repeats = 0
@@ -360,20 +364,20 @@ def clean_segments(raw_segments, audio: np.ndarray) -> list[dict]:
         # fairly unsure and it thinks nobody spoke (its standard thresholds).
         if logprob < -1.0 or (no_speech > 0.6 and logprob < -0.5):
             continue
-        if is_outro(text) and (voiced < _SEGMENT_MIN_VOICED_S or no_speech > _NO_SPEECH_PROB):
+        if is_outro(text) and ((judges and voiced < _SEGMENT_MIN_VOICED_S) or no_speech > _NO_SPEECH_PROB):
             continue
-        if _stretched_signoff(text, end - start, voiced):
+        if judges and _stretched_signoff(text, end - start, voiced):
             continue
         near = voiced_between(mask, start - _EDGE_S, end + _EDGE_S)
         # Dated from the start of the audio, with no voice there: perhaps the
         # model's way with a line said after a silence (_moved_onto_voice).
-        misdated = start <= _MISDATED_FROM_S and near < _SEGMENT_MIN_VOICED_S and not is_outro(text) \
+        misdated = judges and start <= _MISDATED_FROM_S and near < _SEGMENT_MIN_VOICED_S and not is_outro(text) \
             and _loop_ratio(text) <= _LOOP_RATIO
         if voiced < _SEGMENT_MIN_VOICED_S and no_speech > 0.8:
             if misdated:
                 homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
-        if invented(text, near):
+        if (invented(text, near) if judges else _loop_ratio(text) > _LOOP_RATIO):
             if misdated:
                 homeless.append({"start_s": start, "text": text, "logprob": logprob})
             continue
@@ -481,7 +485,7 @@ def _voiced_only(audio: np.ndarray) -> tuple[np.ndarray, list]:
     try:
         mask = voiced_mask(audio)
         idx = np.flatnonzero(mask)
-        if not len(idx):
+        if not len(idx) or not can_judge(audio):     # a loud room: nothing is cut out
             return whole
         w = 0.03
         runs = [[idx[0], idx[0]]]
@@ -872,7 +876,7 @@ def _transcribe(audio: np.ndarray, settings: dict | None, backend, fall_back: bo
     tests; `providers`, the providers to ask in order (tests).
     """
     settings = settings or {}
-    if len(audio) == 0 or voiced_mask(audio).sum() * 0.03 < MIN_VOICED_S:
+    if len(audio) == 0 or (voiced_mask(audio).sum() * 0.03 < MIN_VOICED_S and can_judge(audio)):
         return []
     # The person's pick; "auto" (Detect automatically) sends none, on purpose;
     # unset or empty sends this computer's own language, never a guess.
