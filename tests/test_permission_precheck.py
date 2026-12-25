@@ -132,7 +132,7 @@ def test_the_pane_actions_open_the_exact_privacy_panes():
     assert mp.PANES["input_monitoring"].endswith("Privacy_ListenEvent")
     opened = []
     for action, pane in mp.PANE_ACTIONS.items():
-        mp.open_pane(pane, runner=lambda cmd, **kw: opened.append(cmd))
+        mp.open_pane(pane, runner=lambda cmd, **kw: opened.append(cmd), platform="darwin")
     assert [c[1] for c in opened] == [mp.PANES[p] for p in mp.PANE_ACTIONS.values()]
     assert all(c[0] == "/usr/bin/open" for c in opened)
 

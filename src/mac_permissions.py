@@ -156,7 +156,7 @@ def request_microphone(avf=None, platform: str | None = None, runner=subprocess.
     if status in ("not_applicable", "granted"):
         return {"ok": True, "status": status, "prompted": False}
     if status in ("denied", "restricted"):
-        open_pane("microphone", runner)
+        open_pane("microphone", runner, platform)
         return {"ok": True, "status": status, "prompted": False, "opened_settings": True}
     try:
         if avf is None:
@@ -165,7 +165,7 @@ def request_microphone(avf=None, platform: str | None = None, runner=subprocess.
             avf.AVMediaTypeAudio, lambda granted: None)
         return {"ok": True, "status": status, "prompted": True}
     except Exception:
-        open_pane("microphone", runner)
+        open_pane("microphone", runner, platform)
         return {"ok": True, "status": status, "prompted": False, "opened_settings": True}
 
 
@@ -194,11 +194,11 @@ def request_input_monitoring(cg=None, platform: str | None = None, runner=subpro
             return {"ok": True, "granted": True, "prompted": False}
         granted = bool(cg.CGRequestListenEventAccess())
         if not granted and already_asked:
-            open_pane("input_monitoring", runner)
+            open_pane("input_monitoring", runner, platform)
             return {"ok": True, "granted": False, "prompted": True, "opened_settings": True}
         return {"ok": True, "granted": granted, "prompted": True}
     except Exception:
-        open_pane("input_monitoring", runner)
+        open_pane("input_monitoring", runner, platform)
         return {"ok": True, "granted": False, "prompted": False, "opened_settings": True}
 
 
@@ -217,11 +217,11 @@ def request_accessibility(hiservices=None, platform: str | None = None, runner=s
         key = getattr(hiservices, "kAXTrustedCheckOptionPrompt", "AXTrustedCheckOptionPrompt")
         granted = bool(hiservices.AXIsProcessTrustedWithOptions({key: True}))
         if not granted and already_asked:
-            open_pane("accessibility", runner)
+            open_pane("accessibility", runner, platform)
             return {"ok": True, "granted": False, "prompted": True, "opened_settings": True}
         return {"ok": True, "granted": granted, "prompted": not granted}
     except Exception:
-        open_pane("accessibility", runner)
+        open_pane("accessibility", runner, platform)
         return {"ok": True, "granted": False, "prompted": False, "opened_settings": True}
 
 

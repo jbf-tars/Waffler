@@ -128,6 +128,32 @@ def _windows_copies_through_pyperclip(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_microphone_switch(monkeypatch):
+    """Windows' own microphone switch is this computer's setting, and it is off
+    on some (GitHub's Windows machines): a silent take there is rightly said to
+    be blocked (src/mic_users.py). A test must not read it. One that is about
+    the switch hands in its own stand-in for the record."""
+    import sys
+    from pathlib import Path
+    src = str(Path(__file__).resolve().parent.parent / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    import mic_users  # noqa: F401 - so the name below is always replaced
+
+    for name in ("mic_users", "src.mic_users"):
+        mod = sys.modules.get(name)
+        real = getattr(mod, "windows_mic_blocked", None)
+        if real is None:
+            continue
+
+        def with_a_stand_in_only(reg=None, machine_reg=None, _real=real):
+            return _real(reg, machine_reg) if reg is not None else False
+
+        monkeypatch.setattr(mod, "windows_mic_blocked", with_a_stand_in_only)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_history_state():
     """Two things app.py keeps in memory for a whole run, so a test must not
     inherit them from the one before: the highest entry id handed out
