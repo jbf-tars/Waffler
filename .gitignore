@@ -53,8 +53,10 @@ session.json
 *.sqlite
 .worktrees/
 
-# Claude Code agent session state (locks, scheduled-task metadata, etc.)
-.claude/
+# Claude Code agent session state (locks, scheduled-task metadata, etc.);
+# the project's own skills are shared.
+.claude/*
+!.claude/skills/
 
 # The worktree-local virtualenv used to develop on-device speech to text.
 .venv-offline/
