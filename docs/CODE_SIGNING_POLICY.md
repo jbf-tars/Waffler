@@ -176,9 +176,13 @@ history and keys survive a reinstall. Delete that folder to remove everything.
 
 Waffler installs to the per-user application directory and adds a Start Menu
 entry, plus a desktop shortcut if you tick that option during setup
-(`installer/windows/Waffler.iss`). It does **not** add a launch-at-login or
-Startup entry, does not write to the `Run` registry key, installs no drivers
-or services, and does not modify system-wide settings. The global hotkey is
+(`installer/windows/Waffler.iss`). Waffler can start when you sign in: setup
+switches this on by default, and Settings turns it off. On Windows it is a
+value named `Waffler` in your own `Run` registry key, which uninstalling
+removes; on macOS it is the file
+`~/Library/LaunchAgents/com.waffler.app.login.plist` (`src/login_item.py`).
+Waffler installs no drivers or services, and does not modify system-wide
+settings. The global hotkey is
 registered by the running process and released when you quit.
 
 Material changes are recorded in [CHANGELOG.md](../CHANGELOG.md).
