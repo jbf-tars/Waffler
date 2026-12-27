@@ -70,6 +70,14 @@ Open an issue using the **Feature Request** template. Describe the problem you'r
 4. If your change touches `prompts/normal.txt` or the styler, run the prompt-regression harness too (see below)
 5. Open a PR with a clear description of what changed and why
 
+### How this project decides things
+
+Read the one that fits your change first:
+
+- [docs/PRODUCT.md](docs/PRODUCT.md): who Waffler is for, what it promises, and how trade-offs are settled
+- [docs/DESIGN.md](docs/DESIGN.md): how it looks, behaves and speaks
+- [docs/SECURITY.md](docs/SECURITY.md): what is protected, what is trusted, and what is deliberate
+
 ### Code Style
 
 - Python code follows standard PEP 8 conventions
