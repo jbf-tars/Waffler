@@ -21,7 +21,10 @@ What is a stand-in (scripts/e2e/server.py says why): the capture helpers
 (no microphone or Screen Recording permission is used), speech to text (it
 knows the script) and the notes' writer. No paid service is called.
 
-    python scripts/e2e_meeting_check.py [--speed 3] [--keep] [--no-ui]
+    python scripts/e2e_meeting_check.py [--speed 3] [--keep] [--no-ui] [--only PART]
+
+--only meeting (1, 6 and 12), quit or kill (2) runs one part, each with its own
+folder and port, so the three can run at once.
 
 Exit code 0 when every check passed. On a Mac or on Windows: the voices are
 the computer's own (scripts/e2e/make_audio.py), "kill -9" is TerminateProcess
@@ -334,6 +337,10 @@ def check_restart(server: Server, script: dict, speed: float, how: str) -> None:
         server.quit()
     else:
         server.kill9()
+    # Where the meeting had really got to when Waffler went: later than cut_at
+    # when the start, the quit or the computer was slow. Up to there it was said.
+    clock = json.loads((server.run / "control" / "clock.json").read_text())
+    gone_at = (time.time() - clock["t0"]) * clock["speed"]
     folder = server.run / "meetings" / "audio" / nid
     on_disk = sorted(p.name for p in folder.iterdir()) if folder.exists() else []
     check("audio is on disk after the app went", any(n.endswith((".flac", ".tail")) for n in on_disk),
@@ -354,9 +361,10 @@ def check_restart(server: Server, script: dict, speed: float, how: str) -> None:
         check("says it was cut short", note["error"].startswith("Waffler closed while this was recording"),
               note["error"])
     check("no line twice", len(texts) == len(set(texts)), f"{len(texts)} lines")
-    check("lines said before the cut are kept", set(expected) <= set(texts),
-          f"{len(set(expected) - set(texts))} of {len(expected)} missing")
-    check("nothing after the cut was invented", all(by[t]["start_s"] < cut_at + 2 for t in texts if t in by))
+    missing = [t for t in expected if t not in texts]
+    check("lines said before the cut are kept", not missing,
+          f"{len(missing)} of {len(expected)} missing" + "".join(f"; {t[:60]!r}" for t in missing))
+    check("nothing after the cut was invented", all(by[t]["start_s"] < gone_at + 2 for t in texts if t in by))
     check("notes written", bool(note["summary"].strip()))
 
 
@@ -367,6 +375,7 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--keep", action="store_true", help="keep the run folder")
     ap.add_argument("--no-ui", action="store_true")
+    ap.add_argument("--only", choices=("meeting", "quit", "kill"), help="run one part (default: all)")
     ap.add_argument("--live", action="store_true", help="live words on throughout, with a stand-in as heavy as a decode")
     args = ap.parse_args()
     if args.live:
@@ -383,11 +392,13 @@ def main() -> int:
     try:
         took = server.start()
         check("engine and page start", True, f"{took:.1f} s")
-        nid = check_record_and_finish(server.client, script, args.speed)
-        check_links(server.client, nid, script, run, not args.no_ui, args.speed)
-        check_edit_delete(server.client, nid, script, run)
-        check_restart(server, script, args.speed, "quit")
-        check_restart(server, script, args.speed, "kill")
+        if args.only in (None, "meeting"):
+            nid = check_record_and_finish(server.client, script, args.speed)
+            check_links(server.client, nid, script, run, not args.no_ui, args.speed)
+            check_edit_delete(server.client, nid, script, run)
+        for how in ("quit", "kill"):
+            if args.only in (None, how):
+                check_restart(server, script, args.speed, how)
     except Exception as e:  # noqa: BLE001
         check("the check ran to the end", False, f"{type(e).__name__}: {e}")
     finally:
