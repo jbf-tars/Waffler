@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [4.5.1] - 2026-12-27
+
+Meetings in loud places keep what was said.
+
 ### Fixed
 - **A meeting on a train, in a car or by a fan is no longer lost as silence.**
   Where steady noise was about as loud as the voices, Waffler judged that
