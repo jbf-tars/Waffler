@@ -488,7 +488,6 @@ def test_send_later_keeps_the_recording_for_later(tmp_path, limits):
     assert wait_for(lambda: p.overlay.toasts(), timeout=2)
     p._on_toast_action(pw.SEND_LATER)
     worker.join(2)
-    hang.release.set()
     assert not worker.is_alive()
     [entry] = history(p)
     assert entry["failed"] and entry["not_sent_reason"] == "later"
@@ -496,6 +495,7 @@ def test_send_later_keeps_the_recording_for_later(tmp_path, limits):
     assert len(list((tmp_path / "unsent").glob("recording-*.wav"))) == 1, "the recording is kept"
     shown = _as_pill(p.overlay.toasts()[-1])
     assert (shown.kind, shown.text, shown.click) == ("done", "Saved for later", "open_journal")
+    hang.release.set()                 # only now: the late words fill the card, and then the recording goes
 
 
 def test_left_alone_the_offer_keeps_waiting_and_the_dictation_then_finishes(tmp_path, limits):

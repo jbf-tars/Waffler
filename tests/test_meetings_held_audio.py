@@ -12,6 +12,7 @@ it stays in memory: never dropped.
 """
 import errno
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -76,11 +77,21 @@ def _in_memory(r):
 
 
 def _saved_seconds(note_id):
-    total = 0.0
-    for f in audio_dir(note_id).glob("*.flac"):
-        info = sf.info(str(f))
-        total += info.frames / info.samplerate
-    return total
+    # A chunk's file is renamed once it is written down (.wait.flac to .flac):
+    # when one goes between the listing and the reading, count them all again.
+    for _ in range(50):
+        total = 0.0
+        files = list(audio_dir(note_id).glob("*.flac"))
+        try:
+            for f in files:
+                info = sf.info(str(f))
+                total += info.frames / info.samplerate
+            return total
+        except sf.LibsndfileError:
+            if all(f.exists() for f in files):
+                raise                      # still there and not readable: a real fault
+            time.sleep(0.02)
+    raise AssertionError("the files never stopped changing")
 
 
 def test_audio_held_in_memory_takes_half_the_room(monkeypatch, held):
