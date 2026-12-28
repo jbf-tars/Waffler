@@ -14,6 +14,7 @@ both local models raise if asked: Plus chosen means none of them is touched.
 """
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -86,10 +87,30 @@ def plus(monkeypatch, _isolated_data_dir, tmp_path):
     monkeypatch.setattr(local_stt, "transcribe_segments", _never)
     monkeypatch.setattr(local_llm, "chat", _never)
     fake.slept = []                                    # the long waits the service asked for, not taken
-    nap = mt.time.sleep
-    monkeypatch.setattr(mt.time, "sleep", lambda s: fake.slept.append(s) if s >= 1 else nap(s))
+    # Only the transcriber's and the writer's own waits. time.sleep itself is
+    # everyone's, and the meeting watcher an earlier test left running (1.5 s a
+    # time) got in.
+    clock = _EnginesClock(fake.slept)
+    for engine in (mt, llm, meetings_ctl._engine("transcribe"), meetings_ctl._engine("llm")):
+        monkeypatch.setattr(engine, "time", clock)
     fake.write_reply = lambda body: NOTES
     return fake
+
+
+class _EnginesClock:
+    """`time` as the transcriber and the writer see it: a wait of a second or more is noted, not taken."""
+
+    def __init__(self, slept):
+        self._slept = slept
+
+    def sleep(self, seconds):
+        if seconds >= 1:
+            self._slept.append(seconds)
+        else:
+            time.sleep(seconds)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 def _meeting(service, audio=None, wait=True):
